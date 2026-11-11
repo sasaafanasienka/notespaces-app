@@ -152,6 +152,10 @@ const main = () => {
   // Первые строки — ровно те импорты, которых ждёт Uniwind: без них приложение не соберётся.
   css.push("@import 'tailwindcss';");
   css.push("@import 'uniwind';");
+  // Стили кита — сразу после `uniwind` и ДО наших токенов (AD-52, AD-53): кит приносит
+  // свои служебные классы и `--color-*`-алиасы, а наши `@theme`/`@layer theme` ниже
+  // перекрывают их семантикой проекта, поэтому кит наследует палитру, а не наоборот.
+  css.push("@import 'heroui-native/styles';");
   css.push('');
   css.push('/*');
   css.push(` * СГЕНЕРИРОВАНО ${GENERATED_SOURCE} из tokens/tokens.json — ${DO_NOT_EDIT}.`);

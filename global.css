@@ -1,5 +1,6 @@
 @import 'tailwindcss';
 @import 'uniwind';
+@import 'heroui-native/styles';
 
 /*
  * СГЕНЕРИРОВАНО scripts/gen-tokens.mjs из tokens/tokens.json — не редактировать вручную — do not edit.

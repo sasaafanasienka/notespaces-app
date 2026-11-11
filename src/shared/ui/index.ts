@@ -1,3 +1,13 @@
-// Публичный API среза `shared/ui`.
-// Компоненты-обёртки появятся в Story 1.3; пока срез экспортирует только токены (Story 1.2).
+/**
+ * Публичный API среза `shared/ui` (AD-52, NFR4).
+ *
+ * Наружу уходят только наши обёртки: ни один файл вне `shared/ui` не
+ * импортирует `heroui-native` и не создаёт `StyleSheet`. Замена кита —
+ * изменение этого среза, а не экранов.
+ */
+export * from './box';
+export * from './button';
+export * from './provider';
+export * from './screen';
 export * from './tokens';
+export * from './text';
