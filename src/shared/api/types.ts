@@ -17,6 +17,34 @@ import type { components } from './contract';
 /** Тело `200` ответа `GET /notes/{noteId}/content`. */
 export type NoteContentBody = components['schemas']['NoteContent'];
 
+/** Пара токенов `register`/`login`/`refresh` (E2-S2, AD-36). */
+export type AuthTokenPair = components['schemas']['TokenPair'];
+
+/** `GET /me` — принципал сессии (E2-S2, AD-36). */
+export type AuthUser = components['schemas']['User'];
+
+/**
+ * Тело `POST /auth/register` и `POST /auth/login` (E2-S2, AD-13).
+ *
+ * Локальный алиас поверх схемы контракта: пароль — транспортный вход, а не
+ * поле проекции, поэтому хранить его где-либо, кроме тела запроса, нельзя.
+ */
+export interface PasswordAuthInput {
+  readonly email: string;
+  readonly password: string;
+}
+
+/**
+ * Тело `POST /auth/refresh` (E2-S2, AD-12).
+ *
+ * `requestId` — ULID из `shared/lib/core/ulid`: сервер принимает повтор с тем же
+ * `requestId` и тем же refresh-токеном только внутри 30-секундного окна.
+ */
+export interface RefreshTokenInput {
+  readonly refreshToken: string;
+  readonly requestId: string;
+}
+
 /** Документ `application/problem+json` как есть. */
 export type ProblemDocument = components['schemas']['Problem'];
 

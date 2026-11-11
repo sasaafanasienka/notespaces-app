@@ -15,7 +15,7 @@
 
 export { openAppDatabase } from './db/openDatabase';
 export { SchemaNewerThanAppError } from './db/driver';
-export type { Db, SqlDriver } from './db/driver';
+export type { Db, SqlDriver, SqlValue } from './db/driver';
 export { count, insertMany, listByWorkspace } from './repositories/notesRepository';
 export type {
   CountNotesOptions,

@@ -16,7 +16,7 @@ export {
   type GetNoteContentInput,
   type Sleep,
 } from './client';
-export { noteContentPath } from './endpoints';
+export { authPaths, noteContentPath } from './endpoints';
 export {
   ApiError,
   isProblemCode,
@@ -53,7 +53,11 @@ export {
   type TransportErrorKind,
 } from './transport';
 export type {
+  AuthTokenPair,
+  AuthUser,
   NoteContentBody,
   NoteContentResponse,
+  PasswordAuthInput,
   ProblemDocument,
+  RefreshTokenInput,
 } from './types';

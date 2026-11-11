@@ -7,6 +7,8 @@ import {
   useNotesList,
   type NoteProjection,
 } from '@/entities/note';
+import { SessionNotice } from '@/entities/session';
+import { SignOutButton } from '@/features/auth';
 import { Box, Button, Screen, Text } from '@/shared/ui';
 
 import { NotesListEmpty } from './NotesListEmpty';
@@ -107,9 +109,19 @@ export function NotesListPage() {
     <Screen testID="notes-list-screen">
       <Box padding="md" gap="sm">
         <Text variant="title">Заметки</Text>
-        <Text variant="caption" tone="muted" testID="notes-list-total">
-          {total === null ? 'Локальная база' : `Всего: ${total}`}
-        </Text>
+        <Box className="flex-row" justify="between" align="center">
+          <Text variant="caption" tone="muted" testID="notes-list-total">
+            {total === null ? 'Локальная база' : `Всего: ${total}`}
+          </Text>
+          {/* Явный выход живёт в `features/auth` (AC6): на устройстве его
+              нужно нажать, чтобы проверить wipe и возврат на экран входа.
+              Отдельная строка под заголовком — чтобы подтверждение выхода не
+              наезжало на заголовок; финальная подача шапки — E2-S7. */}
+          <SignOutButton />
+        </Box>
+        {/* `DEGRADED` не выкидывает из приложения (AC8), но объясняет, почему
+            изменения недоступны: баннер приходит из `entities/session`. */}
+        <SessionNotice />
       </Box>
 
       {status === 'empty' ? (

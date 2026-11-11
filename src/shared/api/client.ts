@@ -20,7 +20,7 @@ import {
   HTTP_BASE_DELAY_MS,
   HTTP_MAX_ATTEMPTS,
 } from '../config';
-import { noteContentPath } from './endpoints';
+import { authPaths, noteContentPath } from './endpoints';
 import {
   ApiError,
   parseProblemResponse,
@@ -36,7 +36,14 @@ import {
   type HttpResponse,
   type HttpTransport,
 } from './transport';
-import type { NoteContentBody, NoteContentResponse } from './types';
+import type {
+  AuthTokenPair,
+  AuthUser,
+  NoteContentBody,
+  NoteContentResponse,
+  PasswordAuthInput,
+  RefreshTokenInput,
+} from './types';
 
 /** Пауза между попытками; заменяется в тестах на записывающую (AC5). */
 export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -73,11 +80,45 @@ export interface GetNoteContentInput {
 
 export interface ApiClient {
   getNoteContent(input: GetNoteContentInput): Promise<NoteContentResponse>;
+  /**
+   * `POST /auth/register` — создаёт аккаунт и возвращает пару токенов (E2-S2).
+   *
+   * Авторизация не отправляется, а `401` не запускает refresh: у запроса ещё
+   * нет сессии, и `401` здесь — «неверные данные», а не «истёк токен».
+   */
+  register(input: PasswordAuthInput): Promise<AuthTokenPair>;
+  /** `POST /auth/login` — то же, что `register`, но для существующего аккаунта. */
+  login(input: PasswordAuthInput): Promise<AuthTokenPair>;
+  /**
+   * `POST /auth/refresh` — ротация пары (AD-12, AD-36).
+   *
+   * Токен берётся из тела, а не из `Authorization`: refresh-токен не является
+   * доступом к ресурсам, и отправлять его заголовком значило бы смешать две
+   * разные учётные данные. `requestId` приходит от вызывающего: движок сессии
+   * обязан переиспользовать его внутри 30-секундного окна.
+   */
+  refresh(input: RefreshTokenInput): Promise<AuthTokenPair>;
+  /**
+   * `POST /auth/logout` — отзывает семейство текущей сессии.
+   *
+   * `401` здесь не повод обновлять токен: сессия уже недействительна, и
+   * движок сессии всё равно очистит данные. Поэтому refresh не запускается, а
+   * ошибка отдаётся вызывающему как есть — он решает, best-effort это или нет.
+   */
+  logout(): Promise<void>;
+  /** `GET /me` — принципал сессии для `userId` и подписи (AD-36). */
+  getCurrentUser(): Promise<AuthUser>;
 }
 
 interface SendOptions {
   readonly headers?: HttpHeaders;
   readonly signal?: AbortSignal;
+  /** Тело запроса как JSON-строка; вместе с ним ставится `Content-Type`. */
+  readonly body?: string;
+  /** Отправлять ли `Authorization` (по умолчанию — да). */
+  readonly authenticated?: boolean;
+  /** Запускать ли single-flight refresh на `401` (по умолчанию — да). */
+  readonly reauthorize?: boolean;
 }
 
 function toApiError(error: unknown): ApiError {
@@ -107,16 +148,21 @@ function isNoteContentBody(value: unknown): value is NoteContentBody {
   );
 }
 
-function parseNoteContentBody(transport: HttpResponse): NoteContentBody {
-  let parsed: unknown;
+/**
+ * Разбирает тело ответа как JSON-объект; не-JSON — ошибка контракта, а не
+ * «пустой ответ»: вызывающему нечего применить, и молчаливая подмена скрыла бы
+ * расхождение с контрактом (AD-38).
+ */
+function parseJsonBody(transport: HttpResponse, what: string): unknown {
   try {
-    parsed = JSON.parse(transport.text);
+    return JSON.parse(transport.text);
   } catch {
-    throw ApiError.invalidResponse(
-      transport.status,
-      'note content body is not JSON',
-    );
+    throw ApiError.invalidResponse(transport.status, `${what} body is not JSON`);
   }
+}
+
+function parseNoteContentBody(transport: HttpResponse): NoteContentBody {
+  const parsed = parseJsonBody(transport, 'note content');
 
   if (!isNoteContentBody(parsed)) {
     throw ApiError.invalidResponse(
@@ -128,9 +174,68 @@ function parseNoteContentBody(transport: HttpResponse): NoteContentBody {
   return parsed;
 }
 
+function isTokenPair(value: unknown): value is AuthTokenPair {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+
+  const pair = value as Readonly<Record<string, unknown>>;
+
+  return (
+    typeof pair['accessToken'] === 'string' &&
+    typeof pair['accessTokenExpiresAt'] === 'string' &&
+    typeof pair['refreshToken'] === 'string' &&
+    typeof pair['refreshTokenExpiresAt'] === 'string' &&
+    pair['tokenType'] === 'Bearer'
+  );
+}
+
+function parseTokenPair(transport: HttpResponse): AuthTokenPair {
+  const parsed = parseJsonBody(transport, 'token pair');
+
+  if (!isTokenPair(parsed)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'token pair body does not match TokenPair',
+    );
+  }
+
+  return parsed;
+}
+
+function isAuthUser(value: unknown): value is AuthUser {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+
+  const user = value as Readonly<Record<string, unknown>>;
+
+  return (
+    typeof user['id'] === 'string' &&
+    typeof user['email'] === 'string' &&
+    typeof user['emailVerified'] === 'boolean' &&
+    typeof user['createdAt'] === 'string'
+  );
+}
+
+function parseAuthUser(transport: HttpResponse): AuthUser {
+  const parsed = parseJsonBody(transport, 'user');
+
+  if (!isAuthUser(parsed)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'user body does not match User',
+    );
+  }
+
+  return parsed;
+}
+
 /**
- * Создаёт клиент. Возвращается только то, что нужно потребителям: bootstrap
- * контента. Расширение набора методов — задача следующей стори и её AC.
+ * Создаёт клиент: транспорт и методы контракта, без кэша (AD-51).
+ *
+ * Клиент не решает, когда обновлять сессию: `onUnauthorized` принадлежит
+ * движку сессии (E2-S2), а клиент лишь ждёт его и один раз повторяет запрос.
  */
 export function createApiClient(options: ApiClientOptions): ApiClient {
   const { transport, onUnauthorized } = options;
@@ -141,14 +246,22 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
   const baseDelayMs = options.baseDelayMs ?? HTTP_BASE_DELAY_MS;
   const getAccessToken = options.getAccessToken ?? (() => null);
 
-  function buildHeaders(headers: HttpHeaders | undefined): HttpHeaders {
+  function buildHeaders(
+    headers: HttpHeaders | undefined,
+    authenticated: boolean,
+    hasBody: boolean,
+  ): HttpHeaders {
     const merged: Record<string, string> = {
       Accept: 'application/json',
       ...headers,
     };
 
+    if (hasBody) {
+      merged['Content-Type'] = 'application/json';
+    }
+
     const token = getAccessToken();
-    if (token !== null && token.length > 0) {
+    if (authenticated && token !== null && token.length > 0) {
       merged['Authorization'] = `Bearer ${token}`;
     }
 
@@ -188,7 +301,12 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       const request: HttpRequest = {
         method,
         url: `${apiOrigin}${path}`,
-        headers: buildHeaders(sendOptions.headers),
+        headers: buildHeaders(
+          sendOptions.headers,
+          sendOptions.authenticated ?? true,
+          sendOptions.body !== undefined,
+        ),
+        body: sendOptions.body,
         signal: sendOptions.signal,
       };
 
@@ -209,8 +327,16 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         const problem = parseProblemResponse(response);
         // Повторный `401` — терминальный отказ сессии, а не повод для третьей
         // попытки: второй раз обновлять токен бессмысленно, сервер уже
-        // отказал (AC6).
-        if (reauthorized || onUnauthorized === undefined) throw problem;
+        // отказал (AC6). У запросов без сессии (`login`, `register`,
+        // `refresh`) refresh не запускается вовсе: `401` там — отказ в
+        // учётных данных, а не истёкший access-токен (AC7).
+        if (
+          sendOptions.reauthorize === false ||
+          reauthorized ||
+          onUnauthorized === undefined
+        ) {
+          throw problem;
+        }
 
         reauthorized = true;
         await onUnauthorized();
@@ -259,6 +385,52 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       }
 
       return { kind: 'content', etag, body: parseNoteContentBody(response) };
+    },
+
+    async register(input: PasswordAuthInput): Promise<AuthTokenPair> {
+      const response = await send('POST', authPaths.register, {
+        body: JSON.stringify({ email: input.email, password: input.password }),
+        authenticated: false,
+        reauthorize: false,
+      });
+
+      return parseTokenPair(response);
+    },
+
+    async login(input: PasswordAuthInput): Promise<AuthTokenPair> {
+      const response = await send('POST', authPaths.login, {
+        body: JSON.stringify({ email: input.email, password: input.password }),
+        authenticated: false,
+        reauthorize: false,
+      });
+
+      return parseTokenPair(response);
+    },
+
+    async refresh(input: RefreshTokenInput): Promise<AuthTokenPair> {
+      const response = await send('POST', authPaths.refresh, {
+        body: JSON.stringify({
+          refreshToken: input.refreshToken,
+          requestId: input.requestId,
+        }),
+        authenticated: false,
+        // Отказ на refresh (`401`/`409`) терминален: повторять его внутри
+        // клиента значило бы самому организовать replay и отозвать семейство
+        // токенов (AD-36, AC3).
+        reauthorize: false,
+      });
+
+      return parseTokenPair(response);
+    },
+
+    async logout(): Promise<void> {
+      await send('POST', authPaths.logout, { reauthorize: false });
+    },
+
+    async getCurrentUser(): Promise<AuthUser> {
+      const response = await send('GET', authPaths.me);
+
+      return parseAuthUser(response);
     },
   };
 }

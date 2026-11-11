@@ -14,3 +14,18 @@
 export function noteContentPath(noteId: string): string {
   return `/notes/${encodeURIComponent(noteId)}/content`;
 }
+
+/**
+ * Пути сессии (E2-S2).
+ *
+ * Пути не собираются из строк-шаблонов по месту: `authPaths` — единственный
+ * список, и тест `client.test.ts` сравнивает URL целиком, поэтому опечатка в
+ * пути видна как расхождение с контрактом, а не как `404` на устройстве.
+ */
+export const authPaths = {
+  register: '/auth/register',
+  login: '/auth/login',
+  refresh: '/auth/refresh',
+  logout: '/auth/logout',
+  me: '/me',
+} as const;
