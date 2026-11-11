@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { SchemaNewerThanAppError, type Db, type SqlDriver } from '../../db/driver';
 import { openNodeDatabase } from '../../db/nodeDriver';
 import { openDatabase } from '../../db/openDatabase';
-import { MIGRATIONS, type Migration } from '../index';
+import { LATEST_SCHEMA_VERSION, MIGRATIONS, type Migration } from '../index';
 import { applyMigrations } from '../migrate';
 
 /**
@@ -45,6 +45,21 @@ const SYNC_STATE_COLUMNS = [
   { name: 'cursor', type: 'TEXT', notnull: 0, dflt: null, pk: 0 },
   { name: 'watermark', type: 'TEXT', notnull: 0, dflt: null, pk: 0 },
   { name: 'authorization_generation', type: 'INTEGER', notnull: 1, dflt: '0', pk: 0 },
+];
+
+/**
+ * Колонки `yjs_snapshot` из AD-55 (v2): `state` — BLOB, `etag` — NULL-able
+ * (строка без валидатора валидна), `applied_seq` — DEFAULT 0, PK — по
+ * `(note_id, generation)`, потому что строки старой generation сохраняются
+ * (AD-35).
+ */
+const YJS_SNAPSHOT_COLUMNS = [
+  { name: 'note_id', type: 'TEXT', notnull: 1, dflt: null, pk: 1 },
+  { name: 'generation', type: 'INTEGER', notnull: 1, dflt: null, pk: 2 },
+  { name: 'state', type: 'BLOB', notnull: 1, dflt: null, pk: 0 },
+  { name: 'applied_seq', type: 'INTEGER', notnull: 1, dflt: '0', pk: 0 },
+  { name: 'etag', type: 'TEXT', notnull: 0, dflt: null, pk: 0 },
+  { name: 'last_used_at', type: 'INTEGER', notnull: 1, dflt: null, pk: 0 },
 ];
 
 const openedHandles: Opened[] = [];
@@ -85,6 +100,24 @@ async function readSyncStateColumns(db: Db): Promise<unknown[]> {
   }));
 }
 
+async function readYjsSnapshotColumns(db: Db): Promise<unknown[]> {
+  const rows = await db.driver.getAll<TableInfoRow>('PRAGMA table_info(yjs_snapshot)');
+  return rows.map(({ name, type, notnull, dflt_value, pk }) => ({
+    name,
+    type,
+    notnull,
+    dflt: dflt_value,
+    pk,
+  }));
+}
+
+async function readTableNames(db: Db): Promise<string[]> {
+  const rows = await db.driver.getAll<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+  );
+  return rows.map(({ name }) => name);
+}
+
 async function readUserVersion(db: Db): Promise<number> {
   const rows = await db.driver.getAll<{ user_version: number }>('PRAGMA user_version');
   return rows[0]?.user_version ?? -1;
@@ -109,16 +142,17 @@ afterEach(async () => {
 });
 
 describe('storage migrations', () => {
-  it('applies migrations from scratch and lands on schema version 1', async () => {
+  it('applies migrations from scratch and lands on schema version 2', async () => {
     const db = await openTrackedDatabase(await createTemporaryDatabasePath());
 
-    expect(db.schemaVersion).toBe(1);
-    expect(await readUserVersion(db)).toBe(1);
+    expect(db.schemaVersion).toBe(2);
+    expect(await readUserVersion(db)).toBe(2);
 
-    const tables = await db.driver.getAll<{ name: string }>(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-    );
-    expect(tables.map(({ name }) => name)).toEqual(['notes', 'sync_state']);
+    expect(await readTableNames(db)).toEqual([
+      'notes',
+      'sync_state',
+      'yjs_snapshot',
+    ]);
   });
 
   it('turns on WAL and a busy timeout for the connection', async () => {
@@ -171,6 +205,110 @@ describe('storage migrations', () => {
     expect(rows[0]?.count).toBe(0);
   });
 
+  it('creates yjs_snapshot with the exact AD-55 columns and a last_used_at index (AC8)', async () => {
+    const db = await openTrackedDatabase(await createTemporaryDatabasePath());
+
+    expect(await readYjsSnapshotColumns(db)).toEqual(YJS_SNAPSHOT_COLUMNS);
+
+    const indexes = await db.driver.getAll<{ name: string }>(
+      "PRAGMA index_list('yjs_snapshot')",
+    );
+    expect(indexes.map(({ name }) => name)).toContain(
+      'idx_yjs_snapshot_last_used_at',
+    );
+
+    const indexColumns = await db.driver.getAll<{
+      seqno: number;
+      name: string | null;
+      key: number;
+    }>("PRAGMA index_xinfo('idx_yjs_snapshot_last_used_at')");
+
+    expect(
+      indexColumns.filter(({ key }) => key === 1).map(({ name }) => name),
+    ).toEqual(['last_used_at']);
+
+    // До realtime-эпика у контента ровно одна таблица (инвариант 6): таблица
+    // tail-апдейтов появится своей миграцией вместе с ним.
+    expect(
+      (await readTableNames(db)).filter((name) => name.startsWith('yjs_')),
+    ).toEqual(['yjs_snapshot']);
+
+    // `state` — байты: `length()` считает байты, `applied_seq` по умолчанию 0,
+    // `etag` может отсутствовать (AD-55).
+    await db.driver.run(
+      'INSERT INTO yjs_snapshot (note_id, generation, state, last_used_at) VALUES (?, ?, ?, ?)',
+      ['01JNOTE', 1, new Uint8Array([0x00, 0x01]), 1],
+    );
+
+    const rows = await db.driver.getAll<{
+      bytes: number;
+      applied_seq: number;
+      etag: string | null;
+    }>('SELECT length(state) AS bytes, applied_seq, etag FROM yjs_snapshot');
+
+    expect(rows[0]).toEqual({ bytes: 2, applied_seq: 0, etag: null });
+  });
+
+  it('upgrades a v1 database to v2 without losing projection rows (AC8)', async () => {
+    const path = await createTemporaryDatabasePath();
+    const raw = await openNodeDatabase(path);
+    openedHandles.push(raw);
+
+    // Ровно состояние базы Epic 1: применена только миграция v1.
+    await applyMigrations(raw.driver, 0, [MIGRATIONS[0]]);
+    const versions = await raw.driver.getAll<{ user_version: number }>(
+      'PRAGMA user_version',
+    );
+    expect(versions[0]?.user_version).toBe(1);
+
+    await raw.driver.run(
+      `INSERT INTO notes (
+        id, workspace_id, title, type, lifecycle,
+        note_generation, version, raw_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['01JNOTE', '01JWORKSPACE', 'Title', 'TEXT', 'READY', 1, 3, '{"id":"01JNOTE"}', '2026-11-11T00:00:00.000Z'],
+    );
+    await raw.driver.run(
+      'INSERT INTO sync_state (user_id, cursor, watermark, authorization_generation) VALUES (?, ?, ?, ?)',
+      ['01JUSER', 'cursor-1', 'watermark-1', 7],
+    );
+    await raw.close();
+
+    const db = await openTrackedDatabase(path);
+
+    expect(db.schemaVersion).toBe(2);
+    expect(await readUserVersion(db)).toBe(2);
+    expect(await readYjsSnapshotColumns(db)).toEqual(YJS_SNAPSHOT_COLUMNS);
+
+    const notes = await db.driver.getAll<{ id: string; title: string }>(
+      'SELECT id, title FROM notes',
+    );
+    expect(notes).toEqual([{ id: '01JNOTE', title: 'Title' }]);
+
+    const syncState = await db.driver.getAll<{
+      user_id: string;
+      cursor: string;
+      watermark: string;
+      authorization_generation: number;
+    }>(
+      'SELECT user_id, cursor, watermark, authorization_generation FROM sync_state',
+    );
+    expect(syncState).toEqual([
+      {
+        user_id: '01JUSER',
+        cursor: 'cursor-1',
+        watermark: 'watermark-1',
+        authorization_generation: 7,
+      },
+    ]);
+
+    // Новая таблица пуста: миграция создаёт схему, а не данные.
+    const snapshots = await db.driver.getAll<{ count: number }>(
+      'SELECT COUNT(*) AS count FROM yjs_snapshot',
+    );
+    expect(snapshots[0]?.count).toBe(0);
+  });
+
   it('does not migrate a second time when the database is reopened (AC5)', async () => {
     const path = await createTemporaryDatabasePath();
     const first = await openTrackedDatabase(path);
@@ -191,8 +329,8 @@ describe('storage migrations', () => {
 
     const second = await openTrackedDatabase(path);
 
-    expect(second.schemaVersion).toBe(1);
-    expect(await readUserVersion(second)).toBe(1);
+    expect(second.schemaVersion).toBe(2);
+    expect(await readUserVersion(second)).toBe(2);
 
     const schemaAfter = await second.driver.getAll<{ schema_version: number }>(
       'PRAGMA schema_version',
@@ -223,7 +361,7 @@ describe('storage migrations', () => {
 
     expect(thrown).toBeInstanceOf(SchemaNewerThanAppError);
     expect((thrown as SchemaNewerThanAppError).schemaVersion).toBe(99);
-    expect((thrown as SchemaNewerThanAppError).supportedVersion).toBe(1);
+    expect((thrown as SchemaNewerThanAppError).supportedVersion).toBe(2);
 
     // Неудачное открытие закрывает соединение, чтобы не держать файл.
     await expect(handle.driver.getAll('PRAGMA user_version')).rejects.toThrow();
@@ -325,5 +463,10 @@ describe('storage migrations', () => {
       expect(Object.keys(migration)).not.toContain('down');
       expect(typeof migration.up).toBe('function');
     }
+  });
+
+  it('reports the latest schema version as 2 (AC8)', () => {
+    expect(LATEST_SCHEMA_VERSION).toBe(2);
+    expect(MIGRATIONS.map(({ name }) => name)).toEqual(['init', 'yjs_snapshot']);
   });
 });

@@ -11,5 +11,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts'],
+    // AC10: запрет сети действует на все тесты, а не на те, где о нём вспомнили.
+    setupFiles: ['src/test/setup.ts'],
   },
 });

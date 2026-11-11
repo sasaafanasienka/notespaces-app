@@ -1,0 +1,403 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { API_ORIGIN, HTTP_MAX_ATTEMPTS } from '@/shared/config';
+
+import { createApiClient, type ApiClientOptions } from '../client';
+import { TransportError } from '../transport';
+import { FakeTransport } from './fakeTransport';
+import {
+  EMPTY_DOCUMENTS,
+  ETAG_VECTORS,
+} from './contractFixtures';
+
+/**
+ * Клиент: Bearer, `304`/`200`, разбор `Problem`, повторы и single-flight `401`
+ * (AC3–AC7). Все ответы объявлены `FakeTransport`, часы и генератор
+ * случайности подставлены — реальных запросов и ожиданий нет.
+ */
+
+const NOTE_ID = ETAG_VECTORS[0]?.noteId ?? '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
+const ETAG = ETAG_VECTORS[0]?.etag ?? '"ncb1.x"';
+const EMPTY_TEXT = EMPTY_DOCUMENTS[0];
+const CONTENT_URL = `https://api.test/v1/notes/${NOTE_ID}/content`;
+
+/** Тело `NoteContent` из фикстуры: base64 пустого TEXT-документа. */
+function fixtureBody(): string {
+  return JSON.stringify({
+    noteId: NOTE_ID,
+    noteGeneration: 3,
+    schemaVersion: 1,
+    stateVector: EMPTY_TEXT?.stateVectorBase64,
+    update: EMPTY_TEXT?.updateBase64,
+  });
+}
+
+interface Harness {
+  readonly transport: FakeTransport;
+  readonly sleeps: number[];
+  readonly client: ReturnType<typeof createApiClient>;
+}
+
+function makeHarness(
+  steps: ConstructorParameters<typeof FakeTransport>[0],
+  options: Partial<ApiClientOptions> = {},
+): Harness {
+  const transport = new FakeTransport(steps);
+  const sleeps: number[] = [];
+
+  const client = createApiClient({
+    transport,
+    apiOrigin: 'https://api.test/v1',
+    random: () => 0.5,
+    baseDelayMs: 100,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+    ...options,
+  });
+
+  return { transport, sleeps, client };
+}
+
+describe('api client', () => {
+  it('sends the access token as a Bearer header (AC3)', async () => {
+    const { transport, client } = makeHarness(
+      [{ status: 200, headers: { ETag: ETAG }, body: fixtureBody() }],
+      { getAccessToken: () => 'access-1' },
+    );
+
+    await client.getNoteContent({ noteId: NOTE_ID });
+
+    expect(transport.requests).toHaveLength(1);
+    expect(transport.requests[0]?.headers['Authorization']).toBe(
+      'Bearer access-1',
+    );
+    expect(transport.requests[0]?.url).toBe(CONTENT_URL);
+    expect(transport.requests[0]?.method).toBe('GET');
+    expect(transport.requests[0]?.headers['Accept']).toBe('application/json');
+  });
+
+  it('omits Authorization when there is no token', async () => {
+    const { transport, client } = makeHarness([
+      { status: 200, headers: { ETag: ETAG }, body: fixtureBody() },
+    ]);
+
+    await client.getNoteContent({ noteId: NOTE_ID });
+
+    expect(transport.requests[0]?.headers['Authorization']).toBeUndefined();
+  });
+
+  it('returns the fixture content body with its ETag (AC7)', async () => {
+    const { client } = makeHarness([
+      { status: 200, headers: { ETag: ETAG }, body: fixtureBody() },
+    ]);
+
+    const result = await client.getNoteContent({ noteId: NOTE_ID });
+
+    expect(result).toEqual({
+      kind: 'content',
+      etag: ETAG,
+      body: {
+        noteId: NOTE_ID,
+        noteGeneration: 3,
+        schemaVersion: 1,
+        stateVector: 'AQEC',
+        update: EMPTY_TEXT?.updateBase64,
+      },
+    });
+  });
+
+  it('returns notModified on 304 without parsing any body (AC7)', async () => {
+    const { client } = makeHarness([
+      { status: 304, headers: { ETag: ETAG }, body: 'this is not json' },
+    ]);
+
+    const result = await client.getNoteContent({ noteId: NOTE_ID });
+
+    expect(result).toEqual({ kind: 'notModified', etag: ETAG });
+  });
+
+  it('sends If-None-Match when an ETag is known (AC7)', async () => {
+    const { transport, client } = makeHarness([
+      { status: 304, headers: { ETag: ETAG } },
+    ]);
+
+    await client.getNoteContent({ noteId: NOTE_ID, etag: ETAG });
+
+    expect(transport.requests[0]?.headers['If-None-Match']).toBe(ETAG);
+  });
+
+  it('fails with an INVALID_REQUEST-class error when 200 has no ETag (AC7)', async () => {
+    const { client } = makeHarness([
+      { status: 200, headers: {}, body: fixtureBody() },
+    ]);
+
+    await expect(client.getNoteContent({ noteId: NOTE_ID })).rejects.toMatchObject({
+      kind: 'invalid-response',
+      code: 'INVALID_REQUEST',
+      status: 200,
+      retryable: false,
+    });
+  });
+
+  it('fails with an INVALID_REQUEST-class error when 304 has no ETag', async () => {
+    const { client } = makeHarness([{ status: 304, headers: {} }]);
+
+    await expect(client.getNoteContent({ noteId: NOTE_ID })).rejects.toMatchObject({
+      kind: 'invalid-response',
+      code: 'INVALID_REQUEST',
+      status: 304,
+    });
+  });
+
+  it('fails with INVALID_REQUEST when the body is not a NoteContent', async () => {
+    const { client } = makeHarness([
+      {
+        status: 200,
+        headers: { ETag: ETAG },
+        body: JSON.stringify({ update: 'AQEC' }),
+      },
+    ]);
+
+    await expect(client.getNoteContent({ noteId: NOTE_ID })).rejects.toMatchObject({
+      kind: 'invalid-response',
+      code: 'INVALID_REQUEST',
+    });
+  });
+
+  it('does not retry a 404 and reports a typed, non-retryable problem (AC4, AC5)', async () => {
+    const { transport, sleeps, client } = makeHarness([
+      {
+        status: 404,
+        headers: { 'Content-Type': 'application/problem+json' },
+        body: JSON.stringify({
+          type: 'about:blank',
+          title: 'Not found',
+          status: 404,
+          code: 'NOT_FOUND',
+          traceId: 'trace-404',
+        }),
+      },
+    ]);
+
+    await expect(client.getNoteContent({ noteId: NOTE_ID })).rejects.toMatchObject({
+      kind: 'problem',
+      code: 'NOT_FOUND',
+      status: 404,
+      traceId: 'trace-404',
+      retryable: false,
+    });
+
+    expect(transport.requests).toHaveLength(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it(`retries a 503 up to HTTP_MAX_ATTEMPTS with jittered delays (AC5)`, async () => {
+    const step = {
+      status: 503,
+      headers: { 'Content-Type': 'application/problem+json' },
+      body: JSON.stringify({ code: 'SERVICE_UNAVAILABLE', traceId: 't' }),
+    };
+    const { transport, sleeps, client } = makeHarness([step, step, step]);
+
+    await expect(client.getNoteContent({ noteId: NOTE_ID })).rejects.toMatchObject({
+      kind: 'problem',
+      code: 'SERVICE_UNAVAILABLE',
+      retryable: true,
+    });
+
+    expect(HTTP_MAX_ATTEMPTS).toBe(3);
+    expect(transport.requests).toHaveLength(3);
+    // base 100, random 0.5 → 50, 100; третьей паузы нет.
+    expect(sleeps).toEqual([50, 100]);
+  });
+
+  it('honours Retry-After in milliseconds (AC5)', async () => {
+    const { transport, sleeps, client } = makeHarness(
+      [
+        {
+          status: 429,
+          headers: { 'Retry-After': '2' },
+          body: JSON.stringify({ code: 'RATE_LIMITED', traceId: 't' }),
+        },
+        { status: 200, headers: { ETag: ETAG }, body: fixtureBody() },
+      ],
+      { maxAttempts: 3 },
+    );
+
+    const result = await client.getNoteContent({ noteId: NOTE_ID });
+
+    expect(result.kind).toBe('content');
+    expect(transport.requests).toHaveLength(2);
+    expect(sleeps).toEqual([2000]);
+  });
+
+  it('retries a network failure on GET (AC5)', async () => {
+    const { transport, sleeps, client } = makeHarness([
+      { fail: 'network' },
+      { status: 200, headers: { ETag: ETAG }, body: fixtureBody() },
+    ]);
+
+    const result = await client.getNoteContent({ noteId: NOTE_ID });
+
+    expect(result.kind).toBe('content');
+    expect(transport.requests).toHaveLength(2);
+    expect(sleeps).toEqual([50]);
+  });
+
+  it('does not exceed a configured attempt budget', async () => {
+    const { transport, sleeps, client } = makeHarness(
+      [{ fail: 'network' }, { fail: 'network' }],
+      { maxAttempts: 1 },
+    );
+
+    await expect(client.getNoteContent({ noteId: NOTE_ID })).rejects.toMatchObject({
+      kind: 'network',
+      retryable: true,
+    });
+
+    expect(transport.requests).toHaveLength(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it('stops the retry series when the caller aborts (AC5)', async () => {
+    const controller = new AbortController();
+    const transport = new FakeTransport([
+      {
+        status: 503,
+        body: JSON.stringify({ code: 'SERVICE_UNAVAILABLE', traceId: 't' }),
+      },
+    ]);
+    const sleeps: number[] = [];
+
+    const client = createApiClient({
+      transport,
+      apiOrigin: 'https://api.test/v1',
+      random: () => 0.5,
+      baseDelayMs: 100,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        controller.abort();
+        throw new TransportError('aborted', 'aborted by the caller');
+      },
+    });
+
+    await expect(
+      client.getNoteContent({ noteId: NOTE_ID, signal: controller.signal }),
+    ).rejects.toMatchObject({ kind: 'aborted', retryable: false });
+
+    expect(transport.requests).toHaveLength(1);
+    expect(sleeps).toEqual([50]);
+  });
+
+  it('calls onUnauthorized once and retries once with a fresh token (AC6)', async () => {
+    let token = 'access-1';
+    const onUnauthorized = vi.fn(async () => {
+      token = 'access-2';
+    });
+
+    const { transport, client } = makeHarness(
+      [
+        {
+          status: 401,
+          body: JSON.stringify({ code: 'UNAUTHORIZED', traceId: 't-401' }),
+        },
+        { status: 200, headers: { ETag: ETAG }, body: fixtureBody() },
+      ],
+      { getAccessToken: () => token, onUnauthorized },
+    );
+
+    const result = await client.getNoteContent({ noteId: NOTE_ID });
+
+    expect(result.kind).toBe('content');
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(transport.requests).toHaveLength(2);
+    expect(transport.requests[0]?.headers['Authorization']).toBe('Bearer access-1');
+    expect(transport.requests[1]?.headers['Authorization']).toBe('Bearer access-2');
+  });
+
+  it('treats a second 401 as a terminal session error without a third attempt (AC6)', async () => {
+    let token = 'access-1';
+    const onUnauthorized = vi.fn(async () => {
+      token = 'access-2';
+    });
+
+    const problem = {
+      status: 401,
+      body: JSON.stringify({ code: 'UNAUTHORIZED', traceId: 't-401' }),
+    };
+    const { transport, client } = makeHarness([problem, problem, problem], {
+      getAccessToken: () => token,
+      onUnauthorized,
+    });
+
+    await expect(client.getNoteContent({ noteId: NOTE_ID })).rejects.toMatchObject({
+      kind: 'problem',
+      code: 'UNAUTHORIZED',
+      status: 401,
+      retryable: false,
+    });
+
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(transport.requests).toHaveLength(2);
+  });
+
+  it('keeps the token out of the query string (AC6)', async () => {
+    const { transport, client } = makeHarness(
+      [{ status: 304, headers: { ETag: ETAG } }],
+      { getAccessToken: () => 'access-token-value' },
+    );
+
+    await client.getNoteContent({ noteId: NOTE_ID });
+
+    const url = transport.requests[0]?.url ?? '';
+    expect(url).toBe(CONTENT_URL);
+    expect(url).not.toContain('?');
+    expect(url).not.toContain('access-token-value');
+  });
+
+  it('never logs the token or the request body (AC3)', async () => {
+    const spies = ['log', 'info', 'warn', 'error', 'debug'].map((method) =>
+      vi.spyOn(console, method as 'log'),
+    );
+
+    try {
+      const { client } = makeHarness(
+        [
+          {
+            status: 503,
+            body: JSON.stringify({ code: 'SERVICE_UNAVAILABLE', traceId: 't' }),
+          },
+          {
+            status: 409,
+            body: JSON.stringify({ code: 'CONFLICT', traceId: 't2' }),
+          },
+        ],
+        { getAccessToken: () => 'secret-token' },
+      );
+
+      await expect(
+        client.getNoteContent({ noteId: NOTE_ID, etag: ETAG }),
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+      for (const spy of spies) {
+        expect(spy).not.toHaveBeenCalled();
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  it('defaults the API origin to the build-time pin (AD-45)', async () => {
+    const transport = new FakeTransport([
+      { status: 304, headers: { ETag: ETAG } },
+    ]);
+    const client = createApiClient({ transport, sleep: async () => {} });
+
+    await client.getNoteContent({ noteId: NOTE_ID });
+
+    expect(transport.requests[0]?.url).toBe(
+      `${API_ORIGIN}/notes/${NOTE_ID}/content`,
+    );
+  });
+});

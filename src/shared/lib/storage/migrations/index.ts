@@ -9,6 +9,7 @@
 
 import type { SqlDriver } from '../db/driver';
 import { migration as migration0001 } from './0001_init';
+import { migration as migration0002 } from './0002_yjs_snapshot';
 
 export interface Migration {
   /** Версия схемы после применения этой миграции. */
@@ -19,7 +20,7 @@ export interface Migration {
   up(driver: SqlDriver): Promise<void>;
 }
 
-export const MIGRATIONS: readonly Migration[] = [migration0001];
+export const MIGRATIONS: readonly Migration[] = [migration0001, migration0002];
 
 /** Максимальная версия схемы, известная этой сборке приложения. */
 export const LATEST_SCHEMA_VERSION: number = MIGRATIONS.reduce(

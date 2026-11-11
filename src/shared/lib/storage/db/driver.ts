@@ -9,10 +9,15 @@
  * `node:sqlite` в тестах).
  *
  * Значения ограничены тем, что одинаково понимают обе реализации: `null`,
- * число и строка. BLOB-ов в схеме v1 нет, поэтому `Uint8Array` сюда не входит.
+ * число, строка и `Uint8Array`. BLOB появился вместе с `yjs_snapshot.state`
+ * (миграция v2, AD-55): Yjs-снапшот — байты, а не текст, и хранить его base64
+ * значило бы исказить учёт объёма (`length(state)` считается в байтах) и
+ * добавить треть к размеру. `ArrayBufferView`-подобные значения обе реализации
+ * связывают нативно: `expo-sqlite` принимает `Uint8Array`, `node:sqlite`
+ * возвращает его же, поэтому конверсий в драйвере нет.
  */
 
-export type SqlValue = string | number | null;
+export type SqlValue = string | number | null | Uint8Array;
 
 /** Именованные или позиционные параметры запроса. Позиционные — массив значений. */
 export type SqlParams = readonly SqlValue[];
