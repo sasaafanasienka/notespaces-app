@@ -1,0 +1,340 @@
+/**
+ * Репозиторий заметок: чтение проекции страницами и запись пачкой (AC1–AC4,
+ * AC9).
+ *
+ * Что здесь есть и чего нет:
+ * - только keyset-пагинация. Смещение (`OFFSET`) не используется: список
+ *   читается во время записи сида и повторных чтений, и `OFFSET` на
+ *   изменяющихся данных даёт дубли и пропуски (AD-25). Курсор — непрозрачная
+ *   строка: вызывающий получает её из `nextCursor` и возвращает как есть,
+ *   парсить и собирать её он не должен;
+ * - порядок `updated_at DESC, id DESC` — тот же, что у индекса
+ *   `idx_notes_workspace_updated` из миграции v1, поэтому страница не требует
+ *   сортировки в памяти. `id` в ключе разрешает строки с равным `updated_at`;
+ * - фильтр жизненного цикла есть у `listByWorkspace` и у `count`, и по
+ *   умолчанию это `READY` (AD-46): `PURGING` в обычных списках не показывается,
+ *   а сумма страниц обязана совпадать с `count`;
+ * - публичная поверхность — ровно три функции (AD-50). Ни поиска, ни
+ *   `getById`, ни транзакционных обёрток «на будущее»: у них нет потребителя
+ *   в этом эпике.
+ */
+
+import type { SqlDriver, SqlValue } from '../db/driver';
+import { NOTE_COLUMNS, toNoteProjection, toNoteRow, type NoteRow } from './noteMapping';
+import {
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_SIZE,
+  MIN_PAGE_SIZE,
+  type CountNotesOptions,
+  type ListNotesOptions,
+  type NoteInput,
+  type NoteLifecycle,
+  type NotesPage,
+} from './types';
+
+/** Фильтр обычного списка: `PURGING`/`PURGED` в нём не показываются (AD-46). */
+const DEFAULT_LIFECYCLE: NoteLifecycle = 'READY';
+
+/** Сколько строк пишется за один проход внутри транзакции (AC6). */
+const INSERT_CHUNK_SIZE = 200;
+
+const SELECT_COLUMNS = NOTE_COLUMNS.join(', ');
+
+const SELECT_PAGE_SQL = `
+SELECT ${SELECT_COLUMNS}
+FROM notes
+WHERE workspace_id = ? AND lifecycle = ?
+`;
+
+const COUNT_SQL = 'SELECT COUNT(*) AS total FROM notes WHERE workspace_id = ? AND lifecycle = ?';
+
+const INSERT_NOTE_SQL = `
+INSERT INTO notes (${SELECT_COLUMNS})
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO NOTHING
+`;
+
+const KEY_PREFIX_SQL = 'ORDER BY updated_at DESC, id DESC LIMIT ?';
+
+/**
+ * Условие «строго после курсора» в порядке `updated_at DESC, id DESC`.
+ *
+ * Составной ключ сравнивается целиком: строки с равным `updated_at` не
+ * теряются и не повторяются, потому что внутри равной метки порядок задаёт
+ * `id` (AC2).
+ */
+const KEY_AFTER_CURSOR_SQL =
+  'AND (updated_at < ? OR (updated_at = ? AND id < ?))';
+
+const BASE64URL_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+const BASE64URL_VALUES = new Map(
+  BASE64URL_ALPHABET.split('').map((character, index) => [character, index] as const),
+);
+
+/** Разделитель частей курсора: `updated_at` и `id` не могут его содержать. */
+const CURSOR_SEPARATOR = '\u0000';
+
+/** Сообщение о испорченном курсоре: он приходит только из `nextCursor`. */
+const INVALID_CURSOR = 'Invalid notes page cursor';
+
+interface NotesCursor {
+  readonly updatedAt: string;
+  readonly id: string;
+}
+
+function utf8Bytes(text: string): number[] {
+  const bytes: number[] = [];
+
+  for (const character of text) {
+    const codePoint = character.codePointAt(0) ?? 0;
+
+    if (codePoint <= 0x7f) {
+      bytes.push(codePoint);
+    } else if (codePoint <= 0x7ff) {
+      bytes.push(0xc0 | (codePoint >> 6), 0x80 | (codePoint & 0x3f));
+    } else if (codePoint <= 0xffff) {
+      bytes.push(
+        0xe0 | (codePoint >> 12),
+        0x80 | ((codePoint >> 6) & 0x3f),
+        0x80 | (codePoint & 0x3f),
+      );
+    } else {
+      bytes.push(
+        0xf0 | (codePoint >> 18),
+        0x80 | ((codePoint >> 12) & 0x3f),
+        0x80 | ((codePoint >> 6) & 0x3f),
+        0x80 | (codePoint & 0x3f),
+      );
+    }
+  }
+
+  return bytes;
+}
+
+function utf8Text(bytes: readonly number[]): string {
+  let text = '';
+  let index = 0;
+
+  while (index < bytes.length) {
+    const first = bytes[index] ?? 0;
+    let size = 1;
+    let codePoint = first;
+
+    if (first >= 0xf0) {
+      size = 4;
+      codePoint = first & 0x07;
+    } else if (first >= 0xe0) {
+      size = 3;
+      codePoint = first & 0x0f;
+    } else if (first >= 0xc0) {
+      size = 2;
+      codePoint = first & 0x1f;
+    } else if (first >= 0x80) {
+      throw new Error(INVALID_CURSOR);
+    }
+
+    if (index + size > bytes.length) {
+      throw new Error(INVALID_CURSOR);
+    }
+
+    for (let offset = 1; offset < size; offset += 1) {
+      const continuation = bytes[index + offset] ?? 0;
+      if ((continuation & 0xc0) !== 0x80) {
+        throw new Error(INVALID_CURSOR);
+      }
+      codePoint = (codePoint << 6) | (continuation & 0x3f);
+    }
+
+    text += String.fromCodePoint(codePoint);
+    index += size;
+  }
+
+  return text;
+}
+
+/**
+ * base64url без выравнивания — свой, а не `btoa`/`Buffer`: в runtime Expo нет
+ * ни того, ни другого, а тянуть пакет ради курсора нельзя (AD-50).
+ */
+function encodeBase64Url(text: string): string {
+  const bytes = utf8Bytes(text);
+  let encoded = '';
+
+  for (let index = 0; index < bytes.length; index += 3) {
+    const first = bytes[index] ?? 0;
+    const second = bytes[index + 1];
+    const third = bytes[index + 2];
+    const triple = (first << 16) | ((second ?? 0) << 8) | (third ?? 0);
+
+    encoded += BASE64URL_ALPHABET[(triple >> 18) & 0x3f];
+    encoded += BASE64URL_ALPHABET[(triple >> 12) & 0x3f];
+    encoded += second === undefined ? '' : BASE64URL_ALPHABET[(triple >> 6) & 0x3f];
+    encoded += third === undefined ? '' : BASE64URL_ALPHABET[triple & 0x3f];
+  }
+
+  return encoded;
+}
+
+function decodeBase64Url(token: string): string {
+  // Длина вида 4n+1 невозможна в base64; всё, что не из алфавита, — порча.
+  if (token.length % 4 === 1) {
+    throw new Error(INVALID_CURSOR);
+  }
+
+  const bytes: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+
+  for (const character of token) {
+    const value = BASE64URL_VALUES.get(character);
+
+    if (value === undefined) {
+      throw new Error(INVALID_CURSOR);
+    }
+
+    buffer = (buffer << 6) | value;
+    bits += 6;
+
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((buffer >> bits) & 0xff);
+    }
+  }
+
+  return utf8Text(bytes);
+}
+
+/** Курсор — непрозрачная для вызывающего base64url-строка (AC1). */
+function encodeCursor(row: NoteRow): string {
+  return encodeBase64Url(`${row.updated_at}${CURSOR_SEPARATOR}${row.id}`);
+}
+
+function decodeCursor(cursor: string): NotesCursor {
+  const payload = decodeBase64Url(cursor);
+  const separator = payload.indexOf(CURSOR_SEPARATOR);
+
+  if (separator <= 0 || separator === payload.length - 1) {
+    throw new Error(INVALID_CURSOR);
+  }
+
+  return {
+    updatedAt: payload.slice(0, separator),
+    id: payload.slice(separator + 1),
+  };
+}
+
+/** `limit` прижимается к 1…200; мусорное значение даёт размер по умолчанию. */
+function resolveLimit(limit: number | undefined): number {
+  if (limit === undefined || !Number.isFinite(limit)) {
+    return DEFAULT_PAGE_SIZE;
+  }
+
+  return Math.min(MAX_PAGE_SIZE, Math.max(MIN_PAGE_SIZE, Math.trunc(limit)));
+}
+
+/**
+ * Читает страницу списка в порядке `updated_at DESC, id DESC` (AC1).
+ *
+ * `nextCursor` равен `null` на последней странице, даже если она заполнена
+ * ровно до `limit`: лишняя строка дочитывается, чтобы не отдавать курсор в
+ * пустоту (AC2 — «ровно 20 страниц» для 1000 строк по 50).
+ */
+export async function listByWorkspace(
+  driver: SqlDriver,
+  workspaceId: string,
+  options: ListNotesOptions = {},
+): Promise<NotesPage> {
+  const limit = resolveLimit(options.limit);
+  const lifecycle = options.lifecycle ?? DEFAULT_LIFECYCLE;
+  const cursor = options.cursor ?? null;
+  const anchor = cursor === null ? null : decodeCursor(cursor);
+
+  const params: SqlValue[] = [workspaceId, lifecycle];
+  let keyset = '';
+
+  if (anchor !== null) {
+    keyset = KEY_AFTER_CURSOR_SQL;
+    params.push(anchor.updatedAt, anchor.updatedAt, anchor.id);
+  }
+
+  params.push(limit + 1);
+
+  const rows = await driver.getAll<NoteRow>(
+    `${SELECT_PAGE_SQL}${keyset} ${KEY_PREFIX_SQL}`,
+    params,
+  );
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+
+  return {
+    rows: page.map(toNoteProjection),
+    // Курсор строится по последней отданной строке, а не по дочитанной:
+    // иначе следующая страница начиналась бы после строки, которую ещё не
+    // видели.
+    nextCursor: rows.length > limit && last !== undefined ? encodeCursor(last) : null,
+  };
+}
+
+/**
+ * Число строк workspace с тем же фильтром, что у `listByWorkspace` (AC3, AC4).
+ *
+ * Сумма всех страниц обязана совпадать с этим числом, поэтому фильтр
+ * жизненного цикла здесь не отдельная опция «для удобства», а тот же
+ * `READY` по умолчанию.
+ */
+export async function count(
+  driver: SqlDriver,
+  workspaceId: string,
+  options: CountNotesOptions = {},
+): Promise<number> {
+  const lifecycle = options.lifecycle ?? DEFAULT_LIFECYCLE;
+  const rows = await driver.getAll<{ total: number }>(COUNT_SQL, [workspaceId, lifecycle]);
+
+  return rows[0]?.total ?? 0;
+}
+
+/**
+ * Пишет заметки одной эксклюзивной транзакцией, пачками по 200 строк (AC6).
+ *
+ * Почему не `INSERT OR REPLACE`: сид запускается повторно, и `REPLACE`
+ * удалил бы строку перед вставкой — вместе с полями, которых клиент не знает
+ * (`raw_json`), если бы они разошлись с новым входом. `DO NOTHING` оставляет
+ * уже записанную строку нетронутой: повторный запуск сида не дублирует и не
+ * перезаписывает данные.
+ *
+ * Строки пишутся по одной, а не одним многострочным `VALUES`: у SQLite
+ * ограничено число параметров на инструкцию, и пачка из 200 строк по 9 колонок
+ * уже выходит за старый лимит 999. Границей работы остаётся пачка — точка
+ * возврата управления между сотнями строк внутри одной транзакции.
+ */
+export async function insertMany(
+  driver: SqlDriver,
+  notes: readonly NoteInput[],
+): Promise<void> {
+  if (notes.length === 0) {
+    return;
+  }
+
+  await driver.withExclusiveTransaction(async (tx) => {
+    for (let offset = 0; offset < notes.length; offset += INSERT_CHUNK_SIZE) {
+      const chunk = notes.slice(offset, offset + INSERT_CHUNK_SIZE);
+
+      for (const note of chunk) {
+        const row = toNoteRow(note);
+
+        await tx.run(INSERT_NOTE_SQL, [
+          row.id,
+          row.workspace_id,
+          row.title,
+          row.type,
+          row.lifecycle,
+          row.note_generation,
+          row.version,
+          row.raw_json,
+          row.updated_at,
+        ]);
+      }
+    }
+  });
+}
