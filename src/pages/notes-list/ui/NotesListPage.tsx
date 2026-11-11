@@ -1,31 +1,145 @@
-import { APP_NAME, APP_VERSION } from '@/shared/config';
+import { FlashList, type ListRenderItem } from '@shopify/flash-list';
+import { useCallback, useMemo } from 'react';
+
+import {
+  NoteListRow,
+  NoteListRowSkeleton,
+  useNotesList,
+  type NoteProjection,
+} from '@/entities/note';
 import { Box, Button, Screen, Text } from '@/shared/ui';
 
+import { NotesListEmpty } from './NotesListEmpty';
+
 /**
- * Страница-заглушка списка заметок.
+ * Экран списка заметок (AC1–AC7).
  *
- * Переведена на обёртки `shared/ui` (Story 1.3, AC5): ни hex, ни
- * `StyleSheet`, ни прямого импорта кита. Цвета берутся из семантических
- * токенов, поэтому страница меняет вид вместе с системной темой.
+ * Данные и строка приходят только из `@/entities/note` (AD-50): страница не
+ * обращается к движку хранилища и не знает про SQLite. Список — `FlashList` 2.3.3
+ * (`@shopify/flash-list`), ключ строки — `id` (AC5), догрузка — по
+ * `onEndReached`, первая страница — 50 строк.
  *
- * `Button` здесь отключён и существует только для того, чтобы спайк
- * проверял все четыре обёртки в рантайме, включая интерактивный путь кита.
- * Само действие появится в Story 1.6 вместе со списком.
+ * Состояния (AC6, AC8):
+ * - `loading` — не менее восьми скелетонов строк, а не пустой экран;
+ * - `ready` — заметки; в хвосте — скелетоны, пока идёт догрузка;
+ * - `empty` — текст пустого состояния;
+ * - `error` — сообщение и кнопка повтора.
+ *
+ * Никакой сети: список читается из локальной базы, `onEndReached` только
+ * догружает следующую страницу (NFR5, AC7).
  */
+
+/** Сколько скелетонов показывается на первой загрузке (AC6, UX-DR5: не меньше 8). */
+const FIRST_LOAD_SKELETON_COUNT = 8;
+
+/** Сколько скелетонов висит в хвосте, пока читается следующая страница (AC5). */
+const LOAD_MORE_SKELETON_COUNT = 3;
+
+/**
+ * Элемент списка: заметка либо скелетон.
+ *
+ * Один тип на оба случая нужен, чтобы `FlashList` оставался смонтированным при
+ * переходе «скелетоны → данные»: иначе первый кадр со списком пересоздавал бы
+ * скролл-контейнер и добавлял работу на холодном старте.
+ */
+type NotesListItem =
+  | { readonly kind: 'note'; readonly id: string; readonly note: NoteProjection }
+  | { readonly kind: 'skeleton'; readonly id: string };
+
+function createSkeletonItems(count: number, prefix: string): readonly NotesListItem[] {
+  return Array.from({ length: count }, (_, index) => ({
+    kind: 'skeleton' as const,
+    id: `${prefix}-skeleton-${index + 1}`,
+  }));
+}
+
+const FIRST_LOAD_SKELETONS = createSkeletonItems(FIRST_LOAD_SKELETON_COUNT, 'first');
+const LOAD_MORE_SKELETONS = createSkeletonItems(LOAD_MORE_SKELETON_COUNT, 'more');
+
+const renderItem: ListRenderItem<NotesListItem> = ({ item }) =>
+  item.kind === 'skeleton' ? <NoteListRowSkeleton /> : <NoteListRow note={item.note} />;
+
+const keyExtractor = (item: NotesListItem): string => item.id;
+
+const getItemType = (item: NotesListItem): string => item.kind;
+
 export function NotesListPage() {
-  return (
-    <Screen>
-      <Box padding="md" gap="md">
-        <Text variant="title">{APP_NAME}</Text>
-        <Box background="surface" border="subtle" radius="md" padding="md" gap="sm">
-          <Text variant="subtitle">{`Версия ${APP_VERSION}`}</Text>
-          <Text tone="muted">Список заметок появится в Story 1.6</Text>
-          <Button isDisabled>Создать заметку</Button>
-          <Text variant="caption" tone="muted">
-            Действие станет доступно в Story 1.6
-          </Text>
-        </Box>
+  const { rows, status, hasMore, loadingMore, error, total, loadMore, retry } = useNotesList();
+
+  const items = useMemo<readonly NotesListItem[]>(() => {
+    if (status === 'loading') {
+      return FIRST_LOAD_SKELETONS;
+    }
+
+    const notes = rows.map<NotesListItem>((note) => ({
+      kind: 'note',
+      id: note.id,
+      note,
+    }));
+
+    // Скелетоны — только в хвосте и только во время догрузки (AC5).
+    return loadingMore ? [...notes, ...LOAD_MORE_SKELETONS] : notes;
+  }, [rows, status, loadingMore]);
+
+  const handleEndReached = useCallback(() => {
+    loadMore();
+  }, [loadMore]);
+
+  const footer = useMemo(() => {
+    if (error === null || status !== 'ready') {
+      return null;
+    }
+
+    // Отказ догрузки: прочитанное остаётся на экране, рядом — повтор (AC8).
+    return (
+      <Box padding="md" gap="sm" align="center">
+        <Text variant="caption" tone="danger">
+          {error}
+        </Text>
+        <Button size="sm" onPress={retry} testID="notes-list-footer-retry">
+          Повторить
+        </Button>
       </Box>
+    );
+  }, [error, status, retry]);
+
+  return (
+    <Screen testID="notes-list-screen">
+      <Box padding="md" gap="sm">
+        <Text variant="title">Заметки</Text>
+        <Text variant="caption" tone="muted" testID="notes-list-total">
+          {total === null ? 'Локальная база' : `Всего: ${total}`}
+        </Text>
+      </Box>
+
+      {status === 'empty' ? (
+        <NotesListEmpty />
+      ) : status === 'error' ? (
+        <Box padding="lg" gap="md" align="center" testID="notes-list-error">
+          <Text variant="subtitle" tone="danger">
+            Не удалось прочитать заметки
+          </Text>
+          <Text tone="muted" align="center">
+            {error ?? 'База не ответила.'}
+          </Text>
+          <Button onPress={retry} testID="notes-list-retry">
+            Повторить
+          </Button>
+        </Box>
+      ) : (
+        <Box fill>
+          <FlashList
+            data={items}
+            renderItem={renderItem}
+            keyExtractor={keyExtractor}
+            getItemType={getItemType}
+            onEndReached={hasMore ? handleEndReached : null}
+            onEndReachedThreshold={0.5}
+            ListFooterComponent={footer}
+            testID="notes-list"
+          />
+        </Box>
+      )}
     </Screen>
   );
 }

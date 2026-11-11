@@ -9,5 +9,6 @@ export * from './box';
 export * from './button';
 export * from './provider';
 export * from './screen';
+export * from './skeleton';
 export * from './tokens';
 export * from './text';
