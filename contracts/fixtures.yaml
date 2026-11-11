@@ -1,0 +1,219 @@
+version: 1
+email:
+  canonicalization: ASCII lowercase over the full value; no provider-specific rewriting.
+  accepted:
+    - input: User+Tag@Example.COM
+      canonical: user+tag@example.com
+    - input: a.b-c_d@example.co.uk
+      canonical: a.b-c_d@example.co.uk
+  rejected:
+    - " user@example.com"
+    - "user@example.com "
+    - "üser@example.com"
+    - "user@@example.com"
+    - "user example@example.com"
+recurrence:
+  - name: weekly interval anchor after partial week
+    scheduleId: 01K8E9J6DGNQ4X2ZH4T7W3C5YM
+    generation: 1
+    startDate: 2026-10-07
+    rule:
+      frequency: WEEKLY
+      interval: 2
+      weekdays: [MO]
+    firstDates: [2026-10-19, 2026-11-02, 2026-11-16]
+    firstOccurrenceId: "occ:v1:01K8E9J6DGNQ4X2ZH4T7W3C5YM:1:2026-10-19"
+  - name: monthly skips missing month-day
+    scheduleId: 01K8E9J6DGNQ4X2ZH4T7W3C5YM
+    generation: 2
+    startDate: 2027-01-31
+    rule:
+      frequency: MONTHLY
+      interval: 1
+      end:
+        count: 4
+    dates: [2027-01-31, 2027-03-31, 2027-05-31, 2027-07-31]
+  - name: inclusive until date
+    scheduleId: 01K8E9J6DGNQ4X2ZH4T7W3C5YM
+    generation: 3
+    startDate: 2026-10-26
+    rule:
+      frequency: DAILY
+      interval: 2
+      end:
+        untilDate: 2026-10-30
+    dates: [2026-10-26, 2026-10-28, 2026-10-30]
+deduplication:
+  canonicalization: RFC 8785 JSON serialized as UTF-8
+  traces:
+    - name: exact applied replay
+      firstResult: { status: APPLIED, duplicate: false, version: 2 }
+      replayResult: { status: APPLIED, duplicate: true, version: 2 }
+    - name: exact conflict replay
+      firstResult: { status: CONFLICT, duplicate: false }
+      replayResult: { status: CONFLICT, duplicate: true }
+    - name: command id reused with different payload
+      result: { status: REJECTED, duplicate: false, problemCode: COMMAND_ID_REUSED }
+refresh:
+  traces:
+    - name: lost response exact retry
+      sameRequestId: true
+      elapsedSeconds: 10
+      result: SAME_TOKEN_PAIR
+    - name: changed request id
+      sameRequestId: false
+      elapsedSeconds: 1
+      result: FAMILY_REVOKED
+    - name: retry after grace
+      sameRequestId: true
+      elapsedSeconds: 31
+      result: FAMILY_REVOKED
+sync:
+  - name: authorization generation transition
+    cursorGeneration: 7
+    event: ACCESS_REVOKED
+    eventWorkspaceId: 01K8E9J6DGNQ4X2ZH4T7W3C5YM
+    resultCursorGeneration: 8
+    invariant: No revoked-workspace event follows the barrier.
+  - name: expired cursor after missed revoke
+    cursorGeneration: 7
+    currentGeneration: 8
+    result: INITIAL_SYNC_REQUIRED
+    initialSyncRequirement: Purge manifest precedes visible snapshots.
+noteLifecycle:
+  - name: delete then restore
+    transitions:
+      - { state: READY, noteGeneration: 4 }
+      - { state: TOMBSTONED, noteGeneration: 5, actorAck: true }
+      - { state: READY, noteGeneration: 6, actorAck: true }
+    oldGenerationUpdateResult: NOTE_GENERATION_STALE
+  - name: purge retry after actor erase
+    transitions:
+      - { state: TOMBSTONED, noteGeneration: 5 }
+      - { state: PURGING, actorContentErased: true, d1PayloadRemoved: false }
+      - { state: PURGED, actorContentErased: true, d1PayloadRemoved: true }
+workspaceLifecycle:
+  - name: deletion mutation fence
+    transitions: [READY, DELETING, TOMBSTONED]
+    duringDeleting:
+      dataMutations: CONFLICT
+      realtimeTicket: CONFLICT
+      createInvitation: WORKSPACE_DELETION_IN_PROGRESS
+      revokeInvitation: WORKSPACE_DELETION_IN_PROGRESS
+      acceptInvitation: WORKSPACE_DELETION_IN_PROGRESS
+      ownerGetStatus: ALLOWED
+      ownerRestore: WORKSPACE_DELETION_IN_PROGRESS
+      memberSyncEvent: ACCESS_REVOKED
+      ownerSyncEvent: WORKSPACE_LIFECYCLE
+    afterTombstoned:
+      ownerRestore: ALLOWED
+realtimeFrames:
+  encoding: lib0 unsigned varUint
+  vectors:
+    - name: ping abc
+      direction: client-to-server
+      hex: "03 03 61 62 63"
+    - name: pong abc
+      direction: server-to-client
+      hex: "03 03 61 62 63"
+    - name: empty durable state vector
+      direction: server-to-client
+      hex: "02 01 00"
+      meaning: frame type 2, one-byte state vector, empty Yjs state vector 0x00
+yjsSchema:
+  - name: empty text document
+    roots:
+      meta: { yType: Y.Map, schemaVersion: 1, noteType: TEXT }
+      title: { yType: Y.Text, value: "" }
+      body: { yType: Y.XmlFragment, children: [] }
+    # Deterministic empty TEXT release artifact (Y.Doc clientID = 1). Schema-agreement
+    # bytes only — not byte-equal to an actor bootstrap with a random clientID. Empty
+    # title/body roots are re-materialized by note document helpers after rehydrate.
+    update: "01 02 01 00 28 01 04 6d 65 74 61 0d 73 63 68 65 6d 61 56 65 72 73 69 6f 6e 01 7d 01 28 01 04 6d 65 74 61 08 6e 6f 74 65 54 79 70 65 01 77 04 54 45 58 54 00"
+    stateVector: "01 01 02"
+  - name: empty checklist document
+    roots:
+      meta: { yType: Y.Map, schemaVersion: 1, noteType: CHECKLIST }
+      title: { yType: Y.Text, value: "" }
+      items: { yType: Y.Array, values: [] }
+    # Deterministic empty CHECKLIST release artifact (Y.Doc clientID = 1). Schema-agreement
+    # bytes only — not byte-equal to an actor bootstrap with a random clientID. Empty
+    # title/items roots are re-materialized by note document helpers after rehydrate.
+    update: "01 02 01 00 28 01 04 6d 65 74 61 0d 73 63 68 65 6d 61 56 65 72 73 69 6f 6e 01 7d 01 28 01 04 6d 65 74 61 08 6e 6f 74 65 54 79 70 65 01 77 09 43 48 45 43 4b 4c 49 53 54 00"
+    stateVector: "01 01 02"
+  - name: duplicate checklist item id
+    result: DOCUMENT_SCHEMA_INVALID
+    atomic: true
+    # Rejection trace: two live items share one ULID against an empty CHECKLIST base.
+    duplicateItemId: "01K8E9J6DGNQ4X2ZH4T7W3C5YM"
+noteContentBootstrap:
+  encoding: RFC 4648 section 4 base64 with padding over Yjs bytes; no base64url, no whitespace.
+  etag:
+    scheme: 'ncb1.<base64url-unpadded(sha256(domain || 0x00 || noteId || 0x00 || noteGeneration || 0x00 || stateVectorBytes))>'
+    domain: notespaces/note-content/v1
+    comparison: weak (RFC 9110 13.1.2); '*' matches any existing representation
+    # Four normative goldens: ETag = '"ncb1.' + base64url_unpadded(sha256(domain || 0x00 || noteId ||
+    # 0x00 || decimal(noteGeneration) || 0x00 || decoded(stateVector hex))) + '"'. Each value is exactly
+    # 50 characters. stateVector above is the fixture encoding of Yjs state-vector bytes.
+    vectors:
+      - name: empty document generation 3
+        noteId: 01K8E9J6DGNQ4X2ZH4T7W3C5YM
+        noteGeneration: 3
+        stateVector: "01 01 02"
+        etag: '"ncb1.Jg3G3Gipzvjg5uthCr0sC5xldltxZQu7XCH58dZ4oEc"'
+      - name: same bytes after restore to generation 4
+        noteId: 01K8E9J6DGNQ4X2ZH4T7W3C5YM
+        noteGeneration: 4
+        stateVector: "01 01 02"
+        etag: '"ncb1.ibqU3xHlBy_szm5ysCqZHCpu8STwNjdsK4EvS3rv0uY"'
+      - name: different note id
+        noteId: 01K8E9J6DGNQ4X2ZH4T7W3C5YN
+        noteGeneration: 3
+        stateVector: "01 01 02"
+        etag: '"ncb1.ljcT0rrvhRdlhQ8_JfoCLRLKrShaII7rXAiLQErbo24"'
+      - name: different state vector
+        noteId: 01K8E9J6DGNQ4X2ZH4T7W3C5YM
+        noteGeneration: 3
+        stateVector: "01 02 02"
+        etag: '"ncb1.OWomUHqtj7n9TmAdP86qnGcAd12YpeM9QyJsEm6ADvA"'
+  emptyDocuments:
+    - name: empty text document
+      fixture: empty text document
+      noteType: TEXT
+      updateBase64: AQIBACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9ASgBBG1ldGEIbm90ZVR5cGUBdwRURVhUAA==
+      stateVectorBase64: AQEC
+      roots: [meta, title, body]
+      # fixtures use clientID = 1; actors use their own clientID
+      actorByteEquality: not-required
+    - name: empty checklist document
+      fixture: empty checklist document
+      noteType: CHECKLIST
+      updateBase64: AQIBACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9ASgBBG1ldGEIbm90ZVR5cGUBdwlDSEVDS0xJU1QA
+      stateVectorBase64: AQEC
+      roots: [meta, title, items]
+      actorByteEquality: not-required
+  conditional:
+    - { name: matching validator, response: 304 }
+    - { name: weak form of a matching validator, response: 304 }
+    - { name: wildcard validator, response: 304 }
+    - { name: stale validator after an edit, response: 200 }
+    - { name: matching validator after a generation change, response: 200 }
+    - { name: matching validator, membership revoked, response: 404 }
+    - { name: matching validator, note tombstoned, response: 409 }
+    - { name: unparseable validator, response: 200 }
+  denialMatrix:
+    unknownNote: 404
+    malformedNoteId: 404
+    notAMember: 404
+    removedMember: 404
+    creatingNote: 404
+    purgedNote: 404
+    workspaceDeleting: 409
+    workspaceTombstoned: 409
+    noteTombstoned: 409
+    notePurging: 409
+    unsupportedSchemaVersion: 409
+    generationFence: 503
+  limits:
+    maxEncodedDocumentBytes: 524288
+    maxBase64Characters: 699052

@@ -1,0 +1,16 @@
+{
+  "contractVersion": "1.1.0",
+  "syncCore": {
+    "package": "notespaces-yjs-v1",
+    "version": "1.0.0",
+    "distribution": "protocol-contract",
+    "transport": "websocket-binary",
+    "yjs": "13.6.33",
+    "yProtocols": "1.0.7",
+    "syncProtocol": "y-protocols/sync-v1",
+    "awarenessProtocol": "y-protocols/awareness-v1",
+    "documentSchemaVersion": 1,
+    "maxEncodedDocumentBytes": 524288,
+    "maxEncodedUpdateBytes": 921600
+  }
+}

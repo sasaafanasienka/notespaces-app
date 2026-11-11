@@ -1,0 +1,249 @@
+asyncapi: 3.0.0
+info:
+  title: NoteSpaces Yjs Realtime API
+  version: 1.0.0
+  description: |
+    Binary Yjs synchronization and ephemeral awareness for one note per WebSocket.
+    Obtain a one-time ticket from POST /v1/notes/{noteId}/realtime-ticket before connecting.
+    The ticket authorizes one note and one upgrade, expires within 60 seconds and is never reused.
+    Durable content updates are persisted before server acknowledgement/broadcast.
+  tags:
+    - name: realtime
+    - name: yjs
+defaultContentType: application/octet-stream
+x-contract-fixtures: ./fixtures.yaml
+x-environment-manifest: ./environments.yaml
+servers:
+  staging:
+    host: notespaces-backend-staging.afanasienka.workers.dev
+    pathname: /v1/realtime
+    protocol: wss
+    description: Staging workers.dev
+    security:
+      - $ref: "#/components/securitySchemes/realtimeTicket"
+  production:
+    host: realtime.notespaces.example
+    pathname: /v1/realtime
+    protocol: wss
+    description: Production placeholder
+    security:
+      - $ref: "#/components/securitySchemes/realtimeTicket"
+channels:
+  noteSync:
+    address: /notes/{noteId}
+    description: |
+      A room for exactly one note. Frames are binary and use the notespaces-yjs-v1 envelope.
+      Connections are rejected when noteId does not match the one-time ticket.
+    parameters:
+      noteId:
+        description: Note ULID.
+    bindings:
+      ws:
+        method: GET
+        query:
+          type: object
+          additionalProperties: false
+          required: [ticket]
+          properties:
+            ticket:
+              type: string
+              minLength: 43
+              maxLength: 43
+        headers:
+          type: object
+          required: [Sec-WebSocket-Protocol]
+          properties:
+            Sec-WebSocket-Protocol:
+              const: notespaces-yjs-v1
+        bindingVersion: "0.1.0"
+    messages:
+      clientFrame:
+        $ref: "#/components/messages/ClientFrame"
+      serverFrame:
+        $ref: "#/components/messages/ServerFrame"
+operations:
+  receiveClientFrame:
+    action: receive
+    channel:
+      $ref: "#/channels/noteSync"
+    summary: Server receives a binary frame from an authorized client.
+    messages:
+      - $ref: "#/channels/noteSync/messages/clientFrame"
+  sendServerFrame:
+    action: send
+    channel:
+      $ref: "#/channels/noteSync"
+    summary: Server sends persisted updates, sync responses, awareness or protocol errors.
+    messages:
+      - $ref: "#/channels/noteSync/messages/serverFrame"
+components:
+  securitySchemes:
+    realtimeTicket:
+      type: httpApiKey
+      name: ticket
+      in: query
+      description: |
+        256-bit random one-time nonce returned by REST. The server stores only its hash with
+        user, note, workspace authorization epoch, expiry and consumed state. Upgrade consumes it
+        atomically. Every logging/telemetry layer must redact the ticket query value.
+  messages:
+    ClientFrame:
+      name: ClientFrame
+      title: Client-to-server Yjs frame
+      summary: Sync step, Yjs update, awareness update or ping.
+      contentType: application/octet-stream
+      payload:
+        $ref: "#/components/schemas/BinaryFrame"
+      x-directions:
+        - client-to-server
+      x-frame-types:
+        "0x00": SYNC
+        "0x01": AWARENESS
+        "0x03": PING
+    ServerFrame:
+      name: ServerFrame
+      title: Server-to-client Yjs frame
+      summary: Sync response/update, awareness update, durable state vector, pong or protocol error.
+      contentType: application/octet-stream
+      payload:
+        $ref: "#/components/schemas/BinaryFrame"
+      x-directions:
+        - server-to-client
+      x-frame-types:
+        "0x00": SYNC
+        "0x01": AWARENESS
+        "0x02": DURABLE_STATE_VECTOR
+        "0x03": PONG
+        "0x7f": ERROR
+  schemas:
+    BinaryFrame:
+      type: string
+      format: binary
+      description: |
+        Every integer uses lib0 unsigned varUint encoding. The first varUint is frameType.
+
+        SYNC (frameType 0): remaining bytes are exactly one y-protocols 1.0.7 sync-v1 message.
+        Its first varUint is the y-protocols sync subtype:
+        sync-step-1 carries a state vector; sync-step-2 carries the missing update; update carries
+        an incremental Yjs update. Receivers must accept duplicate and out-of-order Yjs updates.
+
+        AWARENESS (frameType 1): remaining bytes are exactly one y-protocols 1.0.7 awareness-v1
+        update. It is ephemeral, may be dropped, is never persisted and must not contain document
+        content, access tokens or private user data.
+
+        DURABLE_STATE_VECTOR (frameType 2, server only): varUint byteLength followed by exactly
+        byteLength bytes from Y.encodeStateVector(serverDoc), emitted only after every represented
+        update is committed to Durable Object SQLite. A client may compact pending merged updates
+        only when Y.diffUpdate(pendingUpdate, durableStateVector) is empty.
+
+        PING/PONG (frameType 3): varUint byteLength followed by opaque bytes. Server echoes the
+        payload as PONG. Direction distinguishes PING from PONG.
+
+        ERROR (frameType 127, server only): varUint byteLength followed by exactly byteLength UTF-8
+        bytes containing ProtocolError JSON. After a fatal error the server closes the socket.
+    ProtocolError:
+      type: object
+      additionalProperties: false
+      required: [code, message, fatal]
+      properties:
+        code:
+          type: string
+          enum:
+            - BAD_FRAME
+            - UNSUPPORTED_PROTOCOL
+            - SCHEMA_VERSION_UNSUPPORTED
+            - DOCUMENT_SCHEMA_INVALID
+            - UNAUTHORIZED
+            - ACCESS_REVOKED
+            - NOTE_DELETED
+            - NOTE_GENERATION_STALE
+            - MESSAGE_TOO_LARGE
+            - INTERNAL_ERROR
+        message:
+          type: string
+          maxLength: 512
+        fatal:
+          type: boolean
+x-notespaces-protocol:
+  subprotocol: notespaces-yjs-v1
+  yjs:
+    version: 13.6.33
+    yProtocolsVersion: 1.0.7
+    syncProtocol: y-protocols/sync-v1
+    awarenessProtocol: y-protocols/awareness-v1
+  documentSchema:
+    schemaVersion: 1
+    common:
+      meta:
+        constructor: doc.getMap("meta")
+        fields:
+          schemaVersion: number 1
+          noteType: string enum TEXT or CHECKLIST
+      title:
+        constructor: doc.getText("title")
+    text:
+      root:
+        constructor: doc.getXmlFragment("body")
+      allowedElements:
+        paragraph: no attributes
+        heading: integer attribute level equal to 1 or 2
+      textMarks:
+        encoding: Y.XmlText formatting attributes
+        attributes:
+          bold: boolean true or absent
+          italic: boolean true or absent
+          underline: boolean true or absent
+          strike: boolean true or absent
+    checklist:
+      root:
+        constructor: doc.getArray("items")
+      item:
+        constructor: new Y.Map()
+        fields:
+          id: immutable ULID string
+          text: Y.Text
+          checked: boolean
+        rule: Item IDs are never reused. Unknown fields are forbidden in schema v1.
+      recurringRule: |
+        With recurring schedule, checked is ignored; absent occurrence overlay values read false.
+        With no schedule or one-time schedule, checked is authoritative.
+    initialization:
+      owner: server note actor
+      rule: The canonical empty document is persisted before note metadata becomes READY/visible.
+      fixtures: Binary empty TEXT/CHECKLIST updates and state vectors are release artifacts.
+    validation:
+      rule: |
+        Apply an update to a clone and atomically reject the whole update unless the post-update
+        document has the exact roots/types, unique immutable checklist ULIDs, and valid marks/nodes.
+      historicalItemIds: Persisted by the actor; an item ID may never be reused after deletion.
+  session:
+    ticketBinds: [userId, noteId, noteGeneration, workspaceAuthorizationEpoch]
+    generationRule: |
+      Actor rejects frames when ticket noteGeneration differs from current generation. After
+      delete/restore, clients quarantine old-generation pending updates until explicit user rebase.
+  limits:
+    maxInboundFrameBytes: 1048576
+    maxEncodedUpdateBytes: 921600
+    maxAwarenessBytes: 16384
+    maxEncodedDocumentBytes: 524288
+    snapshotChunkBytes: 524288
+    maxConnectionsPerUserPerNote: 5
+  closeCodes:
+    "1000": Normal closure
+    "1002": Malformed frame or unsupported subprotocol
+    "1008": Invalid/expired ticket, access revoked or note deleted
+    "1009": Frame exceeds the application limit
+    "1011": Unexpected server failure; reconnect with backoff
+    "1013": Note actor overloaded; reconnect with backoff
+    "4001": Ticket already consumed
+    "4002": Content schema version unsupported
+  reconnect:
+    strategy: Exponential backoff with full jitter
+    initialDelayMs: 250
+    maximumDelayMs: 30000
+    ticketRule: Obtain a new realtime ticket for every upgrade attempt.
+    recovery: Send Yjs sync-step-1 state vector after every successful upgrade.
+  persistence:
+    durableBeforeStateVector: true
+    snapshotAndTail: true
+    awarenessPersisted: false
