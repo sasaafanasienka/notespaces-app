@@ -1,0 +1,3 @@
+- source_spec: `_bmad-output/implementation-artifacts/stories/E1-S1-bootstrap-and-gates.md`
+  summary: Удалить или выровнять по таблице стека зависимости шаблона, которые не используются после удаления демо-экранов (`@expo/ui`, `expo-device`, `expo-glass-effect`, `expo-image`, `expo-symbols`, `expo-web-browser`; `react-native-gesture-handler` 3.3.0 и `react-native-worklets` 0.13.0 против 3.5.0/0.13.1 в spine).
+  evidence: Манифест шаблона сохранён целиком по AR1, чтобы не пересобирать каркас вручную; ни один из этих пакетов не импортируется кодом E1-S1, но все они попадают в нативную автосборку. Естественное место выравнивания — Story 1.3, когда в приложение приходят зависимости UI-кита.

@@ -10,3 +10,8 @@ coverage/
 .easignore
 android/
 ios/
+
+# Expo Router / Metro
+expo-env.d.ts
+.metro-health-check*
+*.tsbuildinfo

@@ -1,0 +1,77 @@
+import { readFileSync } from 'node:fs';
+
+import fsd from '@feature-sliced/steiger-plugin';
+import { defineConfig, type Plugin, type Rule } from 'steiger';
+
+interface FsFile {
+  type: 'file';
+  path: string;
+}
+
+interface FsFolder {
+  type: 'folder';
+  path: string;
+  children: Array<FsFile | FsFolder>;
+}
+
+const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
+const BOUNDED_LAYER = /[\\/]src[\\/](pages|widgets)[\\/]/;
+const SHARED_LIB_IMPORT = /(?:from\s*|import\s*\(\s*|require\s*\(\s*)['"]([^'"]*shared\/lib[^'"]*)['"]/;
+
+function collectSourceFiles(folder: FsFolder): string[] {
+  const files: string[] = [];
+  for (const child of folder.children) {
+    if (child.type === 'file') {
+      if (SOURCE_FILE.test(child.path)) files.push(child.path);
+      continue;
+    }
+    files.push(...collectSourceFiles(child));
+  }
+  return files;
+}
+
+/**
+ * AD-50: `pages` и `widgets` не импортируют движки `shared/lib` напрямую —
+ * только публичные API `entities/*` и `features/*`.
+ */
+const pagesNoSharedLib: Rule = {
+  name: 'local/pages-no-shared-lib',
+  check(root: FsFolder) {
+    const diagnostics: Array<{ message: string; location: { path: string; start: { line: number } } }> = [];
+    for (const file of collectSourceFiles(root)) {
+      if (!BOUNDED_LAYER.test(file)) continue;
+
+      let content: string;
+      try {
+        content = readFileSync(file, 'utf8');
+      } catch {
+        continue;
+      }
+
+      content.split(/\r?\n/).forEach((line, index) => {
+        const match = SHARED_LIB_IMPORT.exec(line);
+        if (match === null) return;
+        diagnostics.push({
+          message: `Импорт движка "${match[1]}" из shared/lib запрещён в pages и widgets (AD-50): используйте публичные API entities/* и features/*.`,
+          location: { path: file, start: { line: index + 1 } },
+        });
+      });
+    }
+    return { diagnostics };
+  },
+};
+
+const localBoundaries: Plugin = {
+  meta: { name: 'notespaces/local-boundaries', version: '1.0.0' },
+  ruleDefinitions: [pagesNoSharedLib],
+};
+
+export default defineConfig([
+  ...fsd.configs.recommended,
+  localBoundaries,
+  {
+    rules: {
+      'local/pages-no-shared-lib': 'error',
+    },
+  },
+]);
