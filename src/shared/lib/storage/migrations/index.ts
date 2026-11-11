@@ -1,0 +1,28 @@
+/**
+ * Реестр миграций схемы (AD-25: только вперёд).
+ *
+ * Список — единственный источник и версии схемы, и порядка применения.
+ * `MIGRATIONS` упорядочен по возрастанию `version`, версии идут подряд с 1:
+ * дырка между версиями означает, что миграция потеряна, и `applyMigrations`
+ * такую базу не откроет.
+ */
+
+import type { SqlDriver } from '../db/driver';
+import { migration as migration0001 } from './0001_init';
+
+export interface Migration {
+  /** Версия схемы после применения этой миграции. */
+  readonly version: number;
+  /** Короткое имя для диагностики; на схему не влияет. */
+  readonly name: string;
+  /** Применяет изменения схемы внутри уже открытой транзакции. */
+  up(driver: SqlDriver): Promise<void>;
+}
+
+export const MIGRATIONS: readonly Migration[] = [migration0001];
+
+/** Максимальная версия схемы, известная этой сборке приложения. */
+export const LATEST_SCHEMA_VERSION: number = MIGRATIONS.reduce(
+  (latest, migration) => Math.max(latest, migration.version),
+  0,
+);
