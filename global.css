@@ -1,0 +1,102 @@
+@import 'tailwindcss';
+@import 'uniwind';
+
+/*
+ * СГЕНЕРИРОВАНО scripts/gen-tokens.mjs из tokens/tokens.json — не редактировать вручную — do not edit.
+ * Пересобрать: npm run tokens:gen
+ *
+ * Палитра ВРЕМЕННАЯ: цвета Figma не получены (UX-DR1). Палитра собрана вручную, чтобы контраст пар text/bg, text-muted/surface, on-accent/accent проходил WCAG AA (>= 4.5:1) в обеих темах. Заменить значения примитивов на реальные токены дизайна, не меняя имена и структуру.
+ */
+
+@theme {
+  --color-accent-50: #eff8ff;
+  --color-accent-100: #dbeefe;
+  --color-accent-200: #bfe3fe;
+  --color-accent-300: #93d2fd;
+  --color-accent-400: #61b8fa;
+  --color-accent-500: #3b9df6;
+  --color-accent-600: #208aef;
+  --color-accent-700: #1a6fd4;
+  --color-accent-800: #1c5aa8;
+  --color-accent-900: #1d4c85;
+  --color-danger-50: #fef2f2;
+  --color-danger-100: #fee2e2;
+  --color-danger-200: #fecaca;
+  --color-danger-300: #fca5a5;
+  --color-danger-400: #f87171;
+  --color-danger-500: #ef4444;
+  --color-danger-600: #dc2626;
+  --color-danger-700: #b91c1c;
+  --color-danger-800: #991b1b;
+  --color-danger-900: #7f1d1d;
+  --color-neutral-50: #f8fafc;
+  --color-neutral-100: #f1f5f9;
+  --color-neutral-200: #e2e8f0;
+  --color-neutral-300: #cbd5e1;
+  --color-neutral-400: #94a3b8;
+  --color-neutral-500: #64748b;
+  --color-neutral-600: #475569;
+  --color-neutral-700: #334155;
+  --color-neutral-800: #1e293b;
+  --color-neutral-900: #0f172a;
+  --color-success-50: #ecfdf5;
+  --color-success-100: #d1fae5;
+  --color-success-200: #a7f3d0;
+  --color-success-300: #6ee7b7;
+  --color-success-400: #34d399;
+  --color-success-500: #10b981;
+  --color-success-600: #059669;
+  --color-success-700: #047857;
+  --color-success-800: #065f46;
+  --color-success-900: #064e3b;
+}
+
+/*
+ * Семантика — единственное, что используют компоненты (AD-53).
+ * Маппинг имён HeroUI ссылается только на семантику: собственных значений у него нет (UX-DR3).
+ */
+@layer theme {
+  :root {
+    @variant dark {
+      --color-accent: var(--color-accent-400);
+      --color-bg: var(--color-neutral-900);
+      --color-border: var(--color-neutral-700);
+      --color-danger: var(--color-danger-400);
+      --color-on-accent: var(--color-neutral-900);
+      --color-success: var(--color-success-400);
+      --color-surface: var(--color-neutral-800);
+      --color-surface-raised: rgba(71, 85, 105, 0.5);
+      --color-text: var(--color-neutral-50);
+      --color-text-muted: var(--color-neutral-400);
+
+      --accent: var(--color-accent);
+      --accent-foreground: var(--color-on-accent);
+      --background: var(--color-bg);
+      --border: var(--color-border);
+      --danger: var(--color-danger);
+      --foreground: var(--color-text);
+      --success: var(--color-success);
+    }
+
+    @variant light {
+      --color-accent: var(--color-accent-700);
+      --color-bg: var(--color-neutral-100);
+      --color-border: var(--color-neutral-300);
+      --color-danger: var(--color-danger-700);
+      --color-on-accent: var(--color-neutral-50);
+      --color-success: var(--color-success-700);
+      --color-surface: var(--color-neutral-50);
+      --color-surface-raised: rgba(226, 232, 240, 0.6);
+      --color-text: var(--color-neutral-900);
+      --color-text-muted: var(--color-neutral-600);
+
+      --accent: var(--color-accent);
+      --accent-foreground: var(--color-on-accent);
+      --background: var(--color-bg);
+      --border: var(--color-border);
+      --danger: var(--color-danger);
+      --foreground: var(--color-text);
+      --success: var(--color-success);
+    }
+  }
+}
