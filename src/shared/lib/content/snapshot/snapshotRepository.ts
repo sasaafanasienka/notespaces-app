@@ -1,0 +1,186 @@
+/**
+ * Репозиторий снапшота контента (AC3, AC5; AD-35, AD-54, AD-55).
+ *
+ * Что здесь есть:
+ * - `readSnapshotMeta` — строка без байтов: нужна условному `GET` (`etag`) и
+ *   состоянию контента (`loaded`/`missing`). Читать ради этого мегабайты
+ *   документа незачем;
+ * - `readSnapshot` — полная строка: из неё документ восстанавливается после
+ *   перезапуска и из неё же считается заголовок при повторной загрузке;
+ * - `writeSnapshot` — upsert по `(note_id, generation)` с `applied_seq = 0`,
+ *   ETag и `last_used_at`;
+ * - `touchSnapshot` — единственная запись, которую делает `304`: контент не
+ *   применяется, но «использованность» строки обновляется (LRU AD-55).
+ *
+ * Все записи идут одной эксклюзивной транзакцией (AD-25). Два писателя одной
+ * строки (условный `GET` и вытеснение из E2-S6) сериализуются на уровне
+ * драйвера, а не на уровне «повезёт».
+ */
+
+import type { SqlDriver } from '../../storage';
+import type { NoteSnapshot, NoteSnapshotInput, NoteSnapshotMeta } from './types';
+
+/** Колонки снапшота в порядке миграции v2. */
+export const SNAPSHOT_COLUMNS =
+  'note_id, generation, state, applied_seq, etag, last_used_at' as const;
+
+const SELECT_SNAPSHOT_SQL = `SELECT ${SNAPSHOT_COLUMNS} FROM yjs_snapshot WHERE note_id = ? AND generation = ?`;
+
+const SELECT_SNAPSHOT_META_SQL = `
+SELECT note_id, generation, length(state) AS state_bytes, etag, last_used_at
+FROM yjs_snapshot
+WHERE note_id = ? AND generation = ?
+`;
+
+/**
+ * Upsert снапшота: одна строка на пару `(note_id, generation)` (AC5).
+ *
+ * `DO UPDATE` перезаписывает `state`, `applied_seq`, `etag` и `last_used_at`:
+ * `200` приносит новый полный update и новый валидатор, а `304` обновляет
+ * только `last_used_at` (отдельным запросом, чтобы не трогать байты).
+ */
+const UPSERT_SNAPSHOT_SQL = `
+INSERT INTO yjs_snapshot (${SNAPSHOT_COLUMNS})
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(note_id, generation) DO UPDATE SET
+  state = excluded.state,
+  applied_seq = excluded.applied_seq,
+  etag = excluded.etag,
+  last_used_at = excluded.last_used_at
+`;
+
+const TOUCH_SNAPSHOT_SQL = `
+UPDATE yjs_snapshot SET last_used_at = ? WHERE note_id = ? AND generation = ?
+`;
+
+interface SnapshotRow {
+  readonly note_id: string;
+  readonly generation: number;
+  readonly state: unknown;
+  readonly applied_seq: number;
+  readonly etag: string | null;
+  readonly last_used_at: number;
+}
+
+interface SnapshotMetaRow {
+  readonly note_id: string;
+  readonly generation: number;
+  readonly state_bytes: number | null;
+  readonly etag: string | null;
+  readonly last_used_at: number;
+}
+
+/**
+ * Приводит значение колонки `state` к байтам.
+ *
+ * `node:sqlite` и `expo-sqlite` отдают `Uint8Array`, но формально драйвер
+ * обещает только «BLOB». Конверсия здесь, а не у потребителя: ни один
+ * вызывающий не должен знать, чем представлен BLOB в конкретном драйвере.
+ */
+export function toSnapshotStateBytes(value: unknown): Uint8Array {
+  if (value instanceof Uint8Array) {
+    return value;
+  }
+
+  if (value instanceof ArrayBuffer) {
+    return new Uint8Array(value);
+  }
+
+  if (typeof value === 'string') {
+    // Строка в этой колонке — испорченная строка (base64 или текст), а не
+    // «почти байты»: контент обязан лежать BLOB'ом (AC5).
+    throw new Error('yjs_snapshot.state is not a BLOB');
+  }
+
+  return new Uint8Array(0);
+}
+
+/** Полная строка снапшота для `(noteId, generation)`; `null` — не скачано. */
+export async function readSnapshot(
+  driver: SqlDriver,
+  noteId: string,
+  generation: number,
+): Promise<NoteSnapshot | null> {
+  const rows = await driver.getAll<SnapshotRow>(SELECT_SNAPSHOT_SQL, [noteId, generation]);
+  const row = rows[0];
+
+  if (row === undefined) {
+    return null;
+  }
+
+  return {
+    noteId: row.note_id,
+    generation: row.generation,
+    state: toSnapshotStateBytes(row.state),
+    appliedSeq: row.applied_seq,
+    etag: row.etag,
+    lastUsedAt: row.last_used_at,
+  };
+}
+
+/** Метаданные строки без `state` (AC3, AC7). */
+export async function readSnapshotMeta(
+  driver: SqlDriver,
+  noteId: string,
+  generation: number,
+): Promise<NoteSnapshotMeta | null> {
+  const rows = await driver.getAll<SnapshotMetaRow>(SELECT_SNAPSHOT_META_SQL, [
+    noteId,
+    generation,
+  ]);
+  const row = rows[0];
+
+  if (row === undefined) {
+    return null;
+  }
+
+  return {
+    noteId: row.note_id,
+    generation: row.generation,
+    stateBytes: row.state_bytes ?? 0,
+    etag: row.etag,
+    lastUsedAt: row.last_used_at,
+  };
+}
+
+/**
+ * Пишет снапшот одной эксклюзивной транзакцией (AC5, AD-25).
+ *
+ * `applied_seq` — из входа или 0: tail-апдейтов в эпике нет, и любое другое
+ * значение означало бы «снапшот впитал апдейты», которых не существует.
+ */
+export async function writeSnapshot(
+  driver: SqlDriver,
+  input: NoteSnapshotInput,
+): Promise<void> {
+  const appliedSeq = input.appliedSeq ?? 0;
+
+  await driver.withExclusiveTransaction(async (tx) => {
+    await tx.run(UPSERT_SNAPSHOT_SQL, [
+      input.noteId,
+      input.generation,
+      input.state,
+      appliedSeq,
+      input.etag,
+      input.lastUsedAt,
+    ]);
+  });
+}
+
+/**
+ * Обновляет `last_used_at` — ровно то, что делает `304` (AC3).
+ *
+ * Отдельная функция, а не `writeSnapshot` с тем же `state`: `304` не несёт
+ * тела, и перезапись байтов была бы работой, которая ничего не меняет, но
+ * участвует в учёте объёма и в блокировках писателя.
+ */
+export async function touchSnapshot(
+  driver: SqlDriver,
+  noteId: string,
+  generation: number,
+  lastUsedAt: number,
+): Promise<void> {
+  await driver.withExclusiveTransaction(async (tx) => {
+    await tx.run(TOUCH_SNAPSHOT_SQL, [lastUsedAt, noteId, generation]);
+  });
+}
