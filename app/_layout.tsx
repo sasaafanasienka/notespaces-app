@@ -61,6 +61,7 @@ function SessionGate() {
       <Stack.Protected guard={!needsSignIn}>
         <Stack.Screen name="index" />
         <Stack.Screen name="dev-seed" />
+        <Stack.Screen name="dev-content" />
       </Stack.Protected>
       <Stack.Protected guard={needsSignIn}>
         <Stack.Screen name="sign-in" />

@@ -88,8 +88,7 @@ export interface NoteProjection {
 }
 
 /** Параметры чтения страницы списка (AC1). */
-export interface ListNotesOptions {
-  /** Размер страницы; по умолчанию 50, вне диапазона 1…200 — прижимается. */
+export interface ListNotesOptions {  /** Размер страницы; по умолчанию 50, вне диапазона 1…200 — прижимается. */
   readonly limit?: number;
   /**
    * Курсор `nextCursor` предыдущей страницы; `null`/`undefined` — первая.
@@ -108,6 +107,19 @@ export interface NotesPage {
   readonly rows: readonly NoteProjection[];
   /** Курсор следующей страницы; `null` — страниц больше нет. */
   readonly nextCursor: string | null;
+}
+
+/**
+ * Позиция строки в порядке списка `updated_at DESC, id DESC` (E2-S5, AC1).
+ *
+ * Нужна окну prefetch: оно начинается сразу после последней видимой строки и
+ * читает следующие `n` строк, не зная курсора. Курсор остаётся непрозрачным для
+ * вызывающего (AC1): позиция собирается из уже прочитанной строки проекции, а
+ * не парсится из `nextCursor`.
+ */
+export interface NotesAnchor {
+  readonly updatedAt: string;
+  readonly id: string;
 }
 
 /** Параметры подсчёта: тот же фильтр, что у чтения страницы (AC3, AC4). */

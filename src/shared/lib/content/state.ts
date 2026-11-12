@@ -35,7 +35,22 @@ export type NoteContentUnavailableReason =
   | 'SCHEMA_UNSUPPORTED'
   | 'TYPE_MISMATCH'
   | 'GENERATION_MISMATCH'
-  | 'DOCUMENT_SCHEMA_INVALID';
+  | 'DOCUMENT_SCHEMA_INVALID'
+  /**
+   * Ответ крупнее лимита заметки (E2-S5, AC4).
+   *
+   * Отказ терминален для сессии: сервер отдаст тот же размер и в следующий раз,
+   * поэтому очередь prefetch помечает заметку недоступной и идёт дальше, а не
+   * возвращает её в окно навсегда.
+   */
+  | 'CONTENT_TOO_LARGE'
+  /**
+   * Тело `NoteContent` не той формы (E2-S5, AC4).
+   *
+   * Это расхождение с контрактом, а не сетевая ошибка: повторять запрос в той же
+   * сессии бессмысленно, пока сервер не исправлен.
+   */
+  | 'INVALID_CONTENT_BODY';
 
 const UNAVAILABLE = new Map<string, NoteContentUnavailableReason>();
 

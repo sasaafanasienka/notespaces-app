@@ -14,6 +14,8 @@ import {
   CONTENT_MAX_NOTE_BYTES,
   CONTENT_MAX_REQUESTS_PER_SECOND,
   CONTENT_PREFETCH_AHEAD_SCREENS,
+  CONTENT_PREFETCH_MAX_IDS,
+  CONTENT_PREFETCH_MIN_SCREEN_ROWS,
   CONTENT_SESSION_BUDGET_BYTES,
   HTTP_BASE_DELAY_MS,
   HTTP_MAX_ATTEMPTS,
@@ -97,6 +99,12 @@ describe('content limits', () => {
     expect(CONTENT_MAX_CONCURRENT_HARD_CAP).toBe(4);
     expect(CONTENT_MAX_REQUESTS_PER_SECOND).toBe(10);
     expect(CONTENT_PREFETCH_AHEAD_SCREENS).toBe(2);
+    expect(CONTENT_PREFETCH_MIN_SCREEN_ROWS).toBe(8);
+    expect(CONTENT_PREFETCH_MAX_IDS).toBe(64);
+
+    // Потолок окна больше одного экрана: иначе окно схлопнулось бы в видимые
+    // строки, и prefetch не опережал бы скролл (E2-S5, AC1).
+    expect(CONTENT_PREFETCH_MAX_IDS).toBeGreaterThan(CONTENT_PREFETCH_MIN_SCREEN_ROWS);
 
     // Бюджет сессии меньше бюджета устройства и не заменяет его (AD-55).
     expect(CONTENT_SESSION_BUDGET_BYTES).toBeLessThan(CONTENT_BUDGET_BYTES);
@@ -139,6 +147,10 @@ describe('content limits', () => {
     expect(configApi.CONTENT_PREFETCH_AHEAD_SCREENS).toBe(
       CONTENT_PREFETCH_AHEAD_SCREENS,
     );
+    expect(configApi.CONTENT_PREFETCH_MIN_SCREEN_ROWS).toBe(
+      CONTENT_PREFETCH_MIN_SCREEN_ROWS,
+    );
+    expect(configApi.CONTENT_PREFETCH_MAX_IDS).toBe(CONTENT_PREFETCH_MAX_IDS);
     expect(configApi.TITLE_DEBOUNCE_MS).toBe(TITLE_DEBOUNCE_MS);
     expect(configApi.REFRESH_RETRY_WINDOW_MS).toBe(REFRESH_RETRY_WINDOW_MS);
     expect(configApi.HTTP_MAX_ATTEMPTS).toBe(HTTP_MAX_ATTEMPTS);

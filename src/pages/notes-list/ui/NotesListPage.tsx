@@ -1,9 +1,10 @@
-import { FlashList, type ListRenderItem } from '@shopify/flash-list';
-import { useCallback, useMemo } from 'react';
+import { FlashList, type ListRenderItem, type ViewToken } from '@shopify/flash-list';
+import { useCallback, useMemo, useRef, useState } from 'react';
 
 import {
   NoteListRow,
   NoteListRowSkeleton,
+  useNoteContentPrefetch,
   useNotesList,
   type NoteProjection,
 } from '@/entities/note';
@@ -67,12 +68,18 @@ function createSkeletonItems(count: number, prefix: string): readonly NotesListI
 const FIRST_LOAD_SKELETONS = createSkeletonItems(FIRST_LOAD_SKELETON_COUNT, 'first');
 const LOAD_MORE_SKELETONS = createSkeletonItems(LOAD_MORE_SKELETON_COUNT, 'more');
 
-const renderItem: ListRenderItem<NotesListItem> = ({ item }) =>
-  item.kind === 'skeleton' ? <NoteListRowSkeleton /> : <NoteListRow note={item.note} />;
-
 const keyExtractor = (item: NotesListItem): string => item.id;
 
 const getItemType = (item: NotesListItem): string => item.kind;
+
+/**
+ * Какая доля строки должна быть на экране, чтобы она считалась видимой (AC1).
+ *
+ * Половина карточки — компромисс: при `1.0` окно prefetch схлопывалось бы на
+ * быстром скролле (строки проходят между кадрами измерения), при `0` в окно
+ * попадали бы строки, которых пользователь ещё не видит.
+ */
+const VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 50 } as const;
 
 /** Причина, по которой рабочая область не определена (AC1, AD-24). */
 function describeWorkspaceError(code: string | null): string {
@@ -96,12 +103,74 @@ export function NotesListPage() {
     auth: sessionAuth,
   });
 
+  /**
+   * Видимые id — единственное, что страница передаёт prefetch (AC9).
+   *
+   * Список сам решает, какие строки видны, но окно строит движок: страница не
+   * знает ни про 2 экрана вперёд, ни про лимиты. Состояние хранится ключом, а не
+   * массивом: `onViewableItemsChanged` вызывается на каждый кадр прокрутки, и
+   * новый массив с теми же id перезапускал бы сборку окна.
+   */
+  const [visibleIds, setVisibleIds] = useState<readonly string[]>([]);
+  const visibleKeyRef = useRef('');
+
+  const handleViewableItemsChanged = useCallback(
+    ({ viewableItems }: { readonly viewableItems: readonly ViewToken<NotesListItem>[] }) => {
+      const ids: string[] = [];
+
+      for (const token of viewableItems) {
+        if (!token.isViewable || token.item.kind !== 'note') {
+          continue;
+        }
+
+        ids.push(token.item.id);
+      }
+
+      const key = ids.join('\u0000');
+
+      if (key === visibleKeyRef.current) {
+        return;
+      }
+
+      visibleKeyRef.current = key;
+      setVisibleIds(ids);
+    },
+    [],
+  );
+
+  // Префетч окна: заголовки появятся только из скачанного контента (AD-47).
+  // `enabled` — только `AUTHENTICATED`: в `DEGRADED` токен не обновлён (AC7).
+  const prefetch = useNoteContentPrefetch(visibleIds, {
+    workspaceId: workspace.workspaceId,
+    auth: sessionAuth,
+    enabled: session.state === 'AUTHENTICATED',
+    revision: workspace.revision,
+  });
+
   const { rows, status, hasMore, loadingMore, error, total, loadMore, retry } = useNotesList({
     workspaceId: workspace.workspaceId,
     // Рост версии проекции перезапускает чтение: после входа строки появляются
     // уже после того, как список прочитал пустую базу (AC6, AC7).
     revision: workspace.revision,
   });
+
+  /**
+   * Строка с заголовком из скачанного окна (AD-47, E2-S5 AC5).
+   *
+   * Заголовок приходит из `useNoteContentPrefetch` и показывается сразу: запись
+   * `notes.title` идёт отдельным соединением (AD-25), и перечитывание списка
+   * сразу после неё ещё видит `NULL`. Без заголовка строка показывает
+   * плейсхолдер (тип и дату), а не пустую строку.
+   */
+  const renderItem: ListRenderItem<NotesListItem> = useCallback(
+    ({ item }) =>
+      item.kind === 'skeleton' ? (
+        <NoteListRowSkeleton />
+      ) : (
+        <NoteListRow note={item.note} title={prefetch.titles.get(item.note.id)} />
+      ),
+    [prefetch.titles],
+  );
 
   // Пока workspace не найден, список не читается (`workspaceId: null`) —
   // показываем скелетоны, а не «заметок нет» (AC5).
@@ -232,6 +301,8 @@ export function NotesListPage() {
             getItemType={getItemType}
             onEndReached={hasMore ? handleEndReached : null}
             onEndReachedThreshold={0.5}
+            onViewableItemsChanged={handleViewableItemsChanged}
+            viewabilityConfig={VIEWABILITY_CONFIG}
             ListFooterComponent={footer}
             testID="notes-list"
           />

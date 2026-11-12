@@ -32,10 +32,11 @@ import {
   type ProblemCodeValue,
 } from '../../api';
 import { CONTENT_MAX_BASE64_CHARS, CONTENT_MAX_NOTE_BYTES } from '../../config';
-import { openAppDatabase, type Db } from '../storage';
+import { openAppDatabase, type Db, type SqlDriver } from '../storage';
 import { decodeBase64 } from './codec';
 import { applyNoteContent } from './document';
 import {
+  readSnapshot,
   readSnapshotMeta,
   touchSnapshot,
   writeSnapshot,
@@ -209,6 +210,13 @@ export type NoteContentLoadResult =
       readonly title: string | null;
       /** Длина записанного `state` в байтах (AC5: `length(state) > 0`). */
       readonly stateBytes: number;
+      /**
+       * Длина скачанного `update` в байтах — тела ответа, а не base64 (AC3 E2-S5).
+       *
+       * Именно это число учитывает бюджет сессии prefetch: base64 раздувает
+       * объём на треть, и учёт по строке остановил бы prefetch раньше лимита.
+       */
+      readonly updateBytes: number;
     }
   | {
       readonly kind: 'unavailable';
@@ -216,6 +224,56 @@ export type NoteContentLoadResult =
       /** Код проблемы для `404`/`409`; для guard'ов схемы/generation — `null`. */
       readonly code: ProblemCodeValue | null;
     };
+
+/**
+ * Доводит `notes.title` из сохранённого снапшота, если он пуст (E2-S5, AC5).
+ *
+ * Зачем. `304` означает «контент не изменился», и применять его незачем. Но
+ * заголовок — производная от контента, и он мог не записаться: процесс убили в
+ * окне дебаунса 300 мс (AD-26) или запись упала. Если в такой ситуации оставить
+ * `title` пустым, строка навсегда останется с плейсхолдером: повторный `200` не
+ * придёт, пока не сменится generation. Поэтому при `304` заголовок
+ * восстанавливается из уже скачанного снапшота — без сети, без применения
+ * контента и без второго владельца значения.
+ *
+ * Проверка дешёвая: сначала читается сама колонка, и только если она пуста —
+ * снапшот.
+ */
+async function restoreTitleFromSnapshot(
+  driver: SqlDriver,
+  input: LoadNoteContentInput,
+  titleWriter: TitleWriter,
+): Promise<void> {
+  const rows = await driver.getAll<{ title: string | null }>(
+    'SELECT title FROM notes WHERE id = ?',
+    [input.noteId],
+  );
+  const currentTitle = rows[0]?.title?.trim() ?? '';
+
+  if (currentTitle !== '') {
+    return;
+  }
+
+  const snapshot = await readSnapshot(driver, input.noteId, input.noteGeneration);
+
+  if (snapshot === null) {
+    return;
+  }
+
+  const doc = new Y.Doc();
+
+  try {
+    Y.applyUpdate(doc, snapshot.state);
+  } catch {
+    // Испорченный снапшот — не повод падать: контент перезапишется следующим
+    // `200`, а пока строка остаётся с плейсхолдером (AD-47).
+    doc.destroy();
+
+    return;
+  }
+
+  titleWriter.schedule(input.noteId, doc);
+}
 
 /**
  * Скачивает и применяет контент заметки (AC3–AC6).
@@ -246,6 +304,10 @@ export async function loadNoteContent(
     // «использованность» строки (AC3, AD-54).
     await touchSnapshot(db.driver, input.noteId, input.noteGeneration, now());
     clearContentUnavailable(input.noteId, input.noteGeneration);
+    // Заголовок мог не записаться в прошлый раз (падение в окне дебаунса,
+    // прерванный процесс). Восстанавливаем его из уже сохранённого снапшота:
+    // это локальное чтение, сети и применения контента здесь нет (AD-26, AD-47).
+    await restoreTitleFromSnapshot(db.driver, input, titleWriter);
 
     return { kind: 'not-modified', etag: fetched.etag };
   }
@@ -295,6 +357,7 @@ export async function loadNoteContent(
     etag: fetched.etag,
     title: applied.title,
     stateBytes: state.length,
+    updateBytes: update.length,
   };
 }
 

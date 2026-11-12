@@ -19,9 +19,21 @@ import { formatNoteDate, formatNoteTitle, formatNoteType } from '../model/noteRo
  */
 export type NoteListRowProps = {
   readonly note: NoteProjection;
+  /**
+   * Заголовок, только что записанный контентным слоем (E2-S5, AC5).
+   *
+   * `undefined` — «ничего нового»: показывается `notes.title` из проекции.
+   * `null` — контент скачан, но заголовок пуст: показывается плейсхолдер.
+   * Значение приходит из памяти, потому что читатель базы видит запись
+   * отдельного соединения не мгновенно (AD-25), а база остаётся долговечным
+   * источником: при следующем чтении строки значение придёт из `notes.title`.
+   */
+  readonly title?: string | null;
 };
 
-export const NoteListRow = memo(function NoteListRow({ note }: NoteListRowProps) {
+export const NoteListRow = memo(function NoteListRow({ note, title }: NoteListRowProps) {
+  const effectiveTitle = title === undefined ? note.title : title;
+
   return (
     <Box
       background="surface"
@@ -33,7 +45,7 @@ export const NoteListRow = memo(function NoteListRow({ note }: NoteListRowProps)
       testID={`note-row-${note.id}`}
     >
       <Text variant="body" weight="medium" numberOfLines={2}>
-        {formatNoteTitle(note)}
+        {formatNoteTitle({ ...note, title: effectiveTitle })}
       </Text>
       <Text variant="caption" tone="muted">
         {`${formatNoteType(note.type)} · ${formatNoteDate(note.updatedAt)}`}

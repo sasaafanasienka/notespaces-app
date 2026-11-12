@@ -1,9 +1,10 @@
 /**
  * Публичный API среза `shared/lib/storage` (AC1, AD-50).
  *
- * Наружу уходят только открытие базы, контракт драйвера и четыре функции
- * репозитория заметок — всё, что нужно списку, сиду и выгрузке проекции с
- * сервера (E2-S3). Ни `expo-sqlite`, ни конкретный драйвер не протекают.
+ * Наружу уходят только открытие базы, контракт драйвера и шесть функций
+ * репозитория заметок — всё, что нужно списку, сиду, выгрузке проекции с сервера
+ * (E2-S3) и окну prefetch (E2-S5: `listByIds`, `listAfter`). Ни `expo-sqlite`, ни
+ * конкретный драйвер не протекают.
  * Драйвер для тестов (`db/nodeDriver`) здесь сознательно отсутствует — он
  * тянет `node:sqlite`, которого нет в runtime Expo, и Metro не должен увидеть
  * этот импорт; тесты берут его по прямому пути.
@@ -16,7 +17,14 @@
 export { openAppDatabase } from './db/openDatabase';
 export { SchemaNewerThanAppError } from './db/driver';
 export type { Db, SqlDriver, SqlValue } from './db/driver';
-export { count, insertMany, listByWorkspace, upsertMany } from './repositories/notesRepository';
+export {
+  count,
+  insertMany,
+  listAfter,
+  listByIds,
+  listByWorkspace,
+  upsertMany,
+} from './repositories/notesRepository';
 export type {
   CountNotesOptions,
   ListNotesOptions,
@@ -26,6 +34,7 @@ export type {
   NoteProjection,
   NoteType,
   NoteTypeValue,
+  NotesAnchor,
   NotesPage,
   UnsupportedValue,
 } from './repositories/types';

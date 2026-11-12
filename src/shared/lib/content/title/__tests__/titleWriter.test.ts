@@ -26,7 +26,7 @@ import { writeSnapshot } from '../../snapshot/snapshotRepository';
 import { decodeBase64 } from '../../codec/base64';
 import { TITLE_DEBOUNCE_MS } from '@/shared/config';
 import { EMPTY_DOCUMENTS } from '@/shared/api/__tests__/contractFixtures';
-import { createTitleWriter, writeNoteTitle, type TitleWriter } from '../titleWriter';
+import { createTitleWriter, subscribeTitleWrites, writeNoteTitle, type TitleWriter } from '../titleWriter';
 
 let db: Db | undefined;
 let writer: TitleWriter | undefined;
@@ -137,6 +137,87 @@ describe('titleWriter: debounce (AC6, AD-26)', () => {
     await writer.flush();
 
     expect(writeTitle).not.toHaveBeenCalled();
+  });
+});
+
+describe('titleWriter: batch of different notes (E2-S5, AC5)', () => {
+  it('writes one title per note applied inside the same debounce window', async () => {
+    const database = await openDatabase();
+    await seedNote(database, 'note-1');
+    await seedNote(database, 'note-2');
+    await seedNote(database, 'note-3');
+    const writeTitle = vi.fn(async () => undefined);
+    writer = createTitleWriter({ openDatabase: openFrom(database), writeTitle });
+
+    vi.useFakeTimers();
+    // Префетч окна применяет несколько заметок подряд: у каждой должен быть свой
+    // заголовок, а не только у последней (иначе список остаётся в плейсхолдерах).
+    writer.schedule('note-1', documentWithTitle('Первый'));
+    writer.schedule('note-2', documentWithTitle('Второй'));
+    writer.schedule('note-3', documentWithTitle('Третий'));
+    vi.advanceTimersByTime(TITLE_DEBOUNCE_MS);
+    await writer.flush();
+
+    expect(writeTitle).toHaveBeenCalledTimes(3);
+    expect(writeTitle).toHaveBeenCalledWith('note-1', 'Первый');
+    expect(writeTitle).toHaveBeenCalledWith('note-2', 'Второй');
+    expect(writeTitle).toHaveBeenCalledWith('note-3', 'Третий');
+  });
+
+  it('writes all three titles into the database, not just the last one', async () => {
+    const database = await openDatabase();
+    await seedNote(database, 'note-1');
+    await seedNote(database, 'note-2');
+    await seedNote(database, 'note-3');
+    writer = createTitleWriter({ openDatabase: openFrom(database) });
+
+    writer.schedule('note-1', documentWithTitle('Первый'));
+    writer.schedule('note-2', documentWithTitle('Второй'));
+    writer.schedule('note-3', documentWithTitle('Третий'));
+    await writer.flush();
+
+    expect(await readTitle(database, 'note-1')).toBe('Первый');
+    expect(await readTitle(database, 'note-2')).toBe('Второй');
+    expect(await readTitle(database, 'note-3')).toBe('Третий');
+  });
+
+  it('notifies subscribers after the row is written, once per note', async () => {
+    const database = await openDatabase();
+    await seedNote(database, 'note-1');
+    await seedNote(database, 'note-2');
+    writer = createTitleWriter({ openDatabase: openFrom(database) });
+
+    const seen: string[] = [];
+    const unsubscribe = subscribeTitleWrites((noteId, title) => {
+      seen.push(`${noteId}:${title ?? 'null'}`);
+    });
+
+    writer.schedule('note-1', documentWithTitle('Первый'));
+    writer.schedule('note-2', documentWithTitle('Второй'));
+    await writer.flush();
+    unsubscribe();
+
+    expect(seen).toEqual(['note-1:Первый', 'note-2:Второй']);
+  });
+
+  it('does not notify when the write failed', async () => {
+    const database = await openDatabase();
+    await seedNote(database, 'note-1');
+    writer = createTitleWriter({
+      openDatabase: openFrom(database),
+      writeTitle: async () => {
+        throw new Error('disk is full');
+      },
+    });
+
+    const seen: string[] = [];
+    const unsubscribe = subscribeTitleWrites((noteId) => seen.push(noteId));
+
+    writer.schedule('note-1', documentWithTitle('Первый'));
+    await writer.flush();
+    unsubscribe();
+
+    expect(seen).toEqual([]);
   });
 });
 

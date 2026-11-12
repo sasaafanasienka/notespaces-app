@@ -174,7 +174,7 @@ describe('loadNoteContent: 200 applies content and writes the snapshot (AC3, AC5
 });
 
 describe('loadNoteContent: conditional GET (AC3)', () => {
-  it('sends the stored validator in strong form and applies nothing on 304', async () => {
+  it('sends the stored validator in strong form, applies no content and restores a missing title', async () => {
     const database = await setup();
     const storedState = decodeBase64(updateWithTitle('Старый заголовок'));
 
@@ -206,7 +206,35 @@ describe('loadNoteContent: conditional GET (AC3)', () => {
     expect(snapshot?.etag).toBe(STRONG_ETAG);
 
     await writer?.flush();
-    expect(await readTitle(database)).toBeNull();
+    // Контент не применён (байты снапшота те же), но заголовок — производная
+    // колонка, и он доводится из снапшота: без этого строка с потерянной когда-то
+    // записью навсегда осталась бы с плейсхолдером (E2-S5, AC5, AD-47).
+    expect(await readTitle(database)).toBe('Старый заголовок');
+  });
+
+  it('keeps an already written title on 304 instead of overwriting it', async () => {
+    const database = await setup();
+    await writeSnapshot(database.driver, {
+      noteId: NOTE_ID,
+      generation: GENERATION,
+      state: decodeBase64(updateWithTitle('Заголовок из снапшота')),
+      etag: STRONG_ETAG,
+      lastUsedAt: 10,
+    });
+    await database.driver.run('UPDATE notes SET title = ? WHERE id = ?', [
+      'Заголовок из базы',
+      NOTE_ID,
+    ]);
+
+    const { client } = makeClient([{ status: 304, headers: { etag: STRONG_ETAG } }]);
+
+    await loadNoteContent(
+      { client, openDatabase: async () => ({ driver: database.driver }), titleWriter: writer, now: () => clock },
+      { noteId: NOTE_ID, noteType: 'TEXT', noteGeneration: GENERATION },
+    );
+    await writer?.flush();
+
+    expect(await readTitle(database)).toBe('Заголовок из базы');
   });
 
   it('stores the new validator after a 200 so the next request is conditional', async () => {

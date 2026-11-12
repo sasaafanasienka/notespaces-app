@@ -16,6 +16,15 @@
  */
 export { useNotesList } from './model/useNotesList';
 export { useNoteContent } from './model/useNoteContent';
+export { useNoteContentPrefetch } from './model/useNoteContentPrefetch';
+export type {
+  NoteContentPrefetchResult,
+  UseNoteContentPrefetchOptions,
+} from './model/useNoteContentPrefetch';
+export type {
+  ContentPrefetchEngine,
+  ContentPrefetchSnapshot,
+} from './model/contentPrefetch';
 export {
   EMPTY_NOTE_CONTENT_VIEW,
   type NoteContentController,

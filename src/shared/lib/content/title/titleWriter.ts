@@ -93,6 +93,44 @@ interface PendingTitle {
   readonly doc: Y.Doc;
 }
 
+/** Слушатель записи заголовка: `noteId` и записанное значение. */
+export type TitleWriteListener = (noteId: string, title: string | null) => void;
+
+const writeListeners = new Set<TitleWriteListener>();
+
+/**
+ * Подписка на состоявшиеся записи `notes.title` (E2-S5, AC5, AD-47).
+ *
+ * Зачем. Заголовок появляется в списке только после того, как контентный слой
+ * записал его в базу: строка списка читает `notes.title`, а не Y.Doc. Список не
+ * подписан на таблицу (AD-41), поэтому «заголовок записан» — единственный сигнал,
+ * по которому он может перечитать строки. Подписка отдаёт только id и значение:
+ * ни документа, ни байтов контента наружу не уходит (AD-39).
+ *
+ * Слушатели живут на уровне модуля, а не экземпляра писателя: писатель
+ * процесса — синглтон (`getTitleWriter`), и подписка обязана пережить его
+ * подмену в тестах.
+ */
+export function subscribeTitleWrites(listener: TitleWriteListener): () => void {
+  writeListeners.add(listener);
+
+  return () => {
+    writeListeners.delete(listener);
+  };
+}
+
+/** Сообщает о состоявшейся записи; отказ слушателя не ломает писателя. */
+function notifyTitleWrite(noteId: string, title: string | null): void {
+  for (const listener of Array.from(writeListeners)) {
+    try {
+      listener(noteId, title);
+    } catch {
+      // Слушатель — наблюдатель, а не участник записи: его отказ не должен
+      // отменять уже применённый контент.
+    }
+  }
+}
+
 /**
  * Создаёт писателя заголовка.
  *
@@ -112,28 +150,49 @@ export function createTitleWriter(options: TitleWriterOptions = {}): TitleWriter
     });
 
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let pending: PendingTitle | null = null;
+  /**
+   * Отложенные записи по заметкам.
+   *
+   * Карта, а не одна ячейка: префетч окна (E2-S5) применяет несколько заметок
+   * подряд, и общая ячейка оставляла бы в ней только последнюю — заголовки
+   * остальных заметок не записались бы вовсе. Ключ — `noteId`, поэтому дебаунс
+   * по-прежнему склеивает применения **одной** заметки в одну запись (AD-26), а
+   * разные заметки получают каждая свою.
+   */
+  const pending = new Map<string, Y.Doc>();
   let inflight: Promise<void> = Promise.resolve();
   let disposed = false;
 
   function commit(): void {
-    const scheduled = pending;
-    pending = null;
-
-    if (scheduled === null) {
+    if (pending.size === 0) {
       return;
     }
 
-    const title = readNormalizedNoteTitle(scheduled.doc);
+    const batch: PendingTitle[] = [];
+    for (const [noteId, doc] of pending) {
+      batch.push({ noteId, doc });
+    }
 
-    inflight = inflight
-      .then(() => writeTitle(scheduled.noteId, title))
-      .catch((error: unknown) => {
-        // Отказ записи не роняет загрузку контента: следующий проход повторит
-        // пересчёт (AC6 — «падение в окне дебаунса исправляется при следующей
-        // загрузке»). Наружу отдаётся только диагностика.
-        onError(error, scheduled.noteId);
-      });
+    pending.clear();
+
+    for (const scheduled of batch) {
+      const title = readNormalizedNoteTitle(scheduled.doc);
+
+      inflight = inflight
+        .then(async () => {
+          await writeTitle(scheduled.noteId, title);
+          // Сигнал «заголовок в базе» — после успешной записи, а не после
+          // планирования: список, перечитавший строки раньше, увидел бы прежнее
+          // значение и больше не узнал бы об изменении.
+          notifyTitleWrite(scheduled.noteId, title);
+        })
+        .catch((error: unknown) => {
+          // Отказ записи не роняет загрузку контента: следующий проход повторит
+          // пересчёт (AC6 — «падение в окне дебаунса исправляется при следующей
+          // загрузке»). Наружу отдаётся только диагностика.
+          onError(error, scheduled.noteId);
+        });
+    }
   }
 
   return {
@@ -142,7 +201,7 @@ export function createTitleWriter(options: TitleWriterOptions = {}): TitleWriter
         return;
       }
 
-      pending = { noteId, doc };
+      pending.set(noteId, doc);
 
       if (timer !== null) {
         clearTimeout(timer);
@@ -158,9 +217,9 @@ export function createTitleWriter(options: TitleWriterOptions = {}): TitleWriter
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
-        commit();
       }
 
+      commit();
       await inflight;
     },
 
@@ -172,7 +231,7 @@ export function createTitleWriter(options: TitleWriterOptions = {}): TitleWriter
         timer = null;
       }
 
-      pending = null;
+      pending.clear();
     },
   };
 }

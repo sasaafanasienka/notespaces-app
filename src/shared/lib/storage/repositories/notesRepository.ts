@@ -30,6 +30,8 @@ import {
   type ListNotesOptions,
   type NoteInput,
   type NoteLifecycle,
+  type NoteProjection,
+  type NotesAnchor,
   type NotesPage,
 } from './types';
 
@@ -248,8 +250,8 @@ function decodeBase64Url(token: string): string {
 }
 
 /** Курсор — непрозрачная для вызывающего base64url-строка (AC1). */
-function encodeCursor(row: NoteRow): string {
-  return encodeBase64Url(`${row.updated_at}${CURSOR_SEPARATOR}${row.id}`);
+function encodeCursor(anchor: NotesAnchor): string {
+  return encodeBase64Url(`${anchor.updatedAt}${CURSOR_SEPARATOR}${anchor.id}`);
 }
 
 function decodeCursor(cursor: string): NotesCursor {
@@ -314,13 +316,65 @@ export async function listByWorkspace(
     // Курсор строится по последней отданной строке, а не по дочитанной:
     // иначе следующая страница начиналась бы после строки, которую ещё не
     // видели.
-    nextCursor: rows.length > limit && last !== undefined ? encodeCursor(last) : null,
-  };
+    nextCursor:
+      rows.length > limit && last !== undefined
+        ? encodeCursor({ updatedAt: last.updated_at, id: last.id })
+        : null,  };
 }
 
 /**
- * Число строк workspace с тем же фильтром, что у `listByWorkspace` (AC3, AC4).
+ * Читает строки проекции по идентификаторам (E2-S5, AC1, AC9).
  *
+ * Зачем отдельная функция. Окну prefetch нужны метаданные ровно тех строк,
+ * которые видит экран (`note_generation`, `type`, `lifecycle`, `updated_at`), и
+ * страница по контракту передаёт только их id (AC9). Читать ради этого весь
+ * список или открывать второй способ доступа к `notes` нельзя: срез остаётся
+ * единственным читателем проекции, а выборка — keyset-страницей, у которой
+ * параметр `id`.
+ *
+ * Порядок результата не определён: SQL не сортирует выборку по `IN`. Окно
+ * строится по порядку списка, который приносит вызывающий, поэтому порядок строк
+ * здесь не нужен и не обещается.
+ */
+export async function listByIds(
+  driver: SqlDriver,
+  noteIds: readonly string[],
+): Promise<readonly NoteProjection[]> {
+  if (noteIds.length === 0) {
+    return [];
+  }
+
+  const placeholders = noteIds.map(() => '?').join(', ');
+  const rows = await driver.getAll<NoteRow>(
+    `SELECT ${SELECT_COLUMNS} FROM notes WHERE id IN (${placeholders})`,
+    [...noteIds],
+  );
+
+  return rows.map(toNoteProjection);
+}
+
+/**
+ * Читает страницу, начинающуюся сразу после известной строки (E2-S5, AC1).
+ *
+ * Курсор остаётся внутренним (AC1): вызывающий отдаёт позицию уже прочитанной
+ * строки, а не разбирает и не собирает `nextCursor`. Окну prefetch это и нужно —
+ * «следующие n строк списка после последней видимой» — иначе ему пришлось бы
+ * листать список с начала, чтобы дойти до места, где остановился скролл.
+ */
+export async function listAfter(
+  driver: SqlDriver,
+  workspaceId: string,
+  anchor: NotesAnchor,
+  options: ListNotesOptions = {},
+): Promise<NotesPage> {
+  return listByWorkspace(driver, workspaceId, {
+    ...options,
+    cursor: encodeCursor(anchor),
+  });
+}
+
+/**
+ * Число строк workspace с тем же фильтром, что у `listByWorkspace` (AC3, AC4). *
  * Сумма всех страниц обязана совпадать с этим числом, поэтому фильтр
  * жизненного цикла здесь не отдельная опция «для удобства», а тот же
  * `READY` по умолчанию.

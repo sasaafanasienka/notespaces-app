@@ -9,7 +9,7 @@ import { openNodeDatabase } from '../../db/nodeDriver';
 import { openDatabase } from '../../db/openDatabase';
 import * as storageApi from '../../index';
 import { toNoteProjection, type NoteRow } from '../noteMapping';
-import { count, insertMany, listByWorkspace, upsertMany } from '../notesRepository';
+import { count, insertMany, listAfter, listByIds, listByWorkspace, upsertMany } from '../notesRepository';
 import type { ListNotesOptions, NoteInput } from '../types';
 
 /**
@@ -537,8 +537,97 @@ describe('upsertMany', () => {
   });
 });
 
-describe('note mapping', () => {
-  it('marks unknown enum values as UNSUPPORTED instead of coercing them (AC5, AD-38)', () => {
+describe('listByIds (E2-S5, AC1)', () => {
+  it('reads exactly the requested rows and nothing else', async () => {
+    const db = await openTestDatabase();
+    await insertMany(db.driver, [
+      makeNote({ id: 'note-1' }),
+      makeNote({ id: 'note-2', updatedAt: updatedAtBefore(1) }),
+      makeNote({ id: 'note-3', updatedAt: updatedAtBefore(2) }),
+    ]);
+
+    const rows = await listByIds(db.driver, ['note-1', 'note-3']);
+
+    expect(rows.map((row) => row.id).sort()).toEqual(['note-1', 'note-3']);
+    expect(rows.every((row) => typeof row.noteGeneration === 'number')).toBe(true);
+  });
+
+  it('returns nothing for an empty list without touching the database', async () => {
+    const db = await openTestDatabase();
+
+    expect(await listByIds(db.driver, [])).toEqual([]);
+  });
+
+  it('ignores unknown ids instead of throwing', async () => {
+    const db = await openTestDatabase();
+    await insertMany(db.driver, [makeNote({ id: 'note-1' })]);
+
+    const rows = await listByIds(db.driver, ['note-1', 'ghost']);
+
+    expect(rows.map((row) => row.id)).toEqual(['note-1']);
+  });
+});
+
+describe('listAfter (E2-S5, AC1)', () => {
+  it('starts right after the anchor row in list order', async () => {
+    const db = await openTestDatabase();
+    await insertMany(db.driver, [
+      makeNote({ id: 'note-1' }),
+      makeNote({ id: 'note-2', updatedAt: updatedAtBefore(1) }),
+      makeNote({ id: 'note-3', updatedAt: updatedAtBefore(2) }),
+      makeNote({ id: 'note-4', updatedAt: updatedAtBefore(3) }),
+    ]);
+
+    const page = await listAfter(
+      db.driver,
+      WORKSPACE_A,
+      { updatedAt: updatedAtBefore(1), id: 'note-2' },
+      { limit: 2 },
+    );
+
+    expect(page.rows.map((row) => row.id)).toEqual(['note-3', 'note-4']);
+    expect(page.nextCursor).toBeNull();
+  });
+
+  it('returns an empty page when the anchor row is the last one', async () => {
+    const db = await openTestDatabase();
+    await insertMany(db.driver, [
+      makeNote({ id: 'note-1' }),
+      makeNote({ id: 'note-2', updatedAt: updatedAtBefore(1) }),
+    ]);
+
+    const page = await listAfter(
+      db.driver,
+      WORKSPACE_A,
+      { updatedAt: updatedAtBefore(1), id: 'note-2' },
+      { limit: 8 },
+    );
+
+    expect(page.rows).toEqual([]);
+    expect(page.nextCursor).toBeNull();
+  });
+
+  it('keeps the READY filter and the workspace scope', async () => {
+    const db = await openTestDatabase();
+    await insertMany(db.driver, [
+      makeNote({ id: 'note-1' }),
+      makeNote({ id: 'note-2', updatedAt: updatedAtBefore(1), lifecycle: 'TOMBSTONED' }),
+      makeNote({ id: 'note-3', updatedAt: updatedAtBefore(2) }),
+      makeNote({ id: 'note-4', workspaceId: WORKSPACE_B, updatedAt: updatedAtBefore(3) }),
+    ]);
+
+    const page = await listAfter(
+      db.driver,
+      WORKSPACE_A,
+      { updatedAt: BASE_UPDATED_AT, id: 'note-1' },
+      { limit: 8 },
+    );
+
+    expect(page.rows.map((row) => row.id)).toEqual(['note-3']);
+  });
+});
+
+describe('note mapping', () => {  it('marks unknown enum values as UNSUPPORTED instead of coercing them (AC5, AD-38)', () => {
     const projection = toNoteProjection(FAKE_UNSUPPORTED_ROW);
 
     expect(projection.type).toBe('UNSUPPORTED');
@@ -566,6 +655,8 @@ describe('storage public API', () => {
       'SchemaNewerThanAppError',
       'count',
       'insertMany',
+      'listAfter',
+      'listByIds',
       'listByWorkspace',
       'openAppDatabase',
       'upsertMany',
