@@ -67,6 +67,16 @@ export interface ActiveWorkspaceAuth {
 export interface UseActiveWorkspaceOptions {
   /** Состояние сессии как строка: `AUTHENTICATED` — единственное разрешающее (AC6). */
   readonly sessionState: string;
+  /**
+   * Поколение сессии (`SessionSnapshot.epoch`), приходит от страницы.
+   *
+   * Нужно триггеру обновления: явный logout увеличивает поколение, и следующий
+   * вход обязан выгрузить проекцию заново, даже если состояние сессии успело
+   * снова стать `AUTHENTICATED` между двумя рендерами. Это примитив, а не
+   * объект: такие зависимости эффекта переживают React Compiler (см.
+   * `useActiveWorkspace.ts`).
+   */
+  readonly sessionEpoch: number;
   /** Доступ к сессии; в приложении — `sessionAuth` из `entities/session`. */
   readonly auth: ActiveWorkspaceAuth;
   /** Адаптер `AppState`; по умолчанию — настоящий из `react-native` (AC6). */

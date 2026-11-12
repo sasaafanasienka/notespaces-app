@@ -4,8 +4,8 @@
  * Хук — тонкая привязка к чистому ядру `notesListState.ts`: вся логика
  * (страницы, дедупликация, защита от параллельных загрузок, повтор) живёт там и
  * покрыта тестами без рендера (AC8). Здесь остаётся только React: один
- * контроллер на пару `workspaceId`/`revision`, подписка через
- * `useSyncExternalStore` и запуск первой страницы при монтировании.
+ * контроллер на `workspaceId`, подписка через `useSyncExternalStore` и чтение
+ * первой страницы при монтировании и при росте версии проекции.
  *
  * Чтение идёт только из локальной базы (`shared/lib/storage`): ни одного
  * сетевого вызова в этом срезе нет (NFR5, AC7, AC10). Это единственный модуль
@@ -14,6 +14,17 @@
  *
  * `workspaceId: null` (E2-S3, AC5) — workspace ещё не найден: хука контроллера
  * нет, к базе не уходит ни одного запроса, состояние — пустое.
+ *
+ * **Почему версия проекции — зависимость эффекта, а не ключ `useMemo`.**
+ * В сборке включён React Compiler (`app.json` → `experiments.reactCompiler`), и
+ * он **пересчитывает ключи `useMemo` по потоку данных**: рукописный массив
+ * зависимостей он игнорирует (правило компилятора — «зависимости выводятся из
+ * значения, а не из списка»). `revision` не участвует в создании контроллера,
+ * поэтому компилятор выкидывал её из ключей, контроллер создавался один раз на
+ * workspace, а эффект чтения с зависимостями `[controller]` не перезапускался:
+ * после входа строки не перечитывались и список оставался пустым до перезапуска
+ * приложения. Массив зависимостей эффекта компилятор сохраняет как написан, и
+ * именно на нём держится перечитывание.
  */
 
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
@@ -73,8 +84,12 @@ const EMPTY_NOTES_LIST_RESULT: NotesListResult = {
  * `error` (AC6, AC8).
  */
 export function useNotesList(options: UseNotesListOptions): NotesListResult {
-  const { workspaceId, revision } = options;
+  const { workspaceId, revision = 0 } = options;
 
+  // Контроллер живёт столько же, сколько workspace: чтение — не его свойство, а
+  // отдельный эффект ниже. `revision` здесь ключом быть не может: React
+  // Compiler выводит ключи `useMemo` из значения и выбрасывает всё, что в него
+  // не входит (см. комментарий в шапке файла).
   const controller = useMemo(
     () =>
       workspaceId === null
@@ -85,7 +100,7 @@ export function useNotesList(options: UseNotesListOptions): NotesListResult {
             loadTotal: loadNotesTotal,
             pageSize: NOTES_PAGE_SIZE,
           }),
-    [workspaceId, revision],
+    [workspaceId],
   );
 
   const state = useSyncExternalStore(
@@ -94,14 +109,24 @@ export function useNotesList(options: UseNotesListOptions): NotesListResult {
     controller?.getState ?? getEmptyState,
   );
 
+  // Чтение первой страницы: при монтировании и на каждый рост версии проекции
+  // (E2-S3, AC6). `revision` — примитив в массиве зависимостей эффекта, поэтому
+  // он переживает компилятор и не может быть «оптимизирован» вместе с `useMemo`.
   useEffect(() => {
     if (controller === null) {
       return;
     }
 
-    // Первая страница читается при монтировании; смена workspace или версии
-    // проекции даёт новый контроллер, поэтому данные прошлого показа не липнут.
-    void controller.loadFirst();
+    void controller.reload();
+  }, [controller, revision]);
+
+  // Жизненный цикл контроллера: смена workspace и размонтирование. Отдельный
+  // эффект, потому что `dispose` не должен срабатывать на рост версии: он
+  // отписывает подписчиков, и список перестал бы перерисовываться.
+  useEffect(() => {
+    if (controller === null) {
+      return;
+    }
 
     return () => {
       controller.dispose();

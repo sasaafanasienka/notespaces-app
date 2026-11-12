@@ -170,6 +170,15 @@ export interface NotesListController {
   subscribe: (listener: () => void) => () => void;
   /** Читает первую страницу; во время уже идущей загрузки ничего не делает. */
   loadFirst: () => Promise<void>;
+  /**
+   * Перечитывает первую страницу, отменяя незавершённую загрузку.
+   *
+   * Нужен триггеру «версия проекции выросла» (E2-S3, AC6): страница, которую
+   * список читает прямо сейчас, могла быть прочитана до того, как проекция
+   * записала строки, и её ответ обязан проиграть новому чтению, а не
+   * заблокировать его флагом `inFlight`.
+   */
+  reload: () => Promise<void>;
   /** Читает следующую страницу; во время уже идущей загрузки ничего не делает. */
   loadMore: () => Promise<void>;
   /** Повторяет отказ: первую страницу, если строк нет, иначе догрузку. */
@@ -283,6 +292,21 @@ export function createNotesListController(
     await readPage(null, generation);
   };
 
+  /**
+   * Перечитывает список после роста версии проекции (E2-S3, AC6).
+   *
+   * Отличие от `loadFirst` — в судьбе уже идущего запроса. Чтение, начатое до
+   * записи строк, вернёт пустую страницу, и если просто вызвать `loadFirst`,
+   * флаг `inFlight` отбросил бы новый запрос: список остался бы пустым до
+   * следующего триггера. Поэтому поколение растёт до запуска — ответ в полёте
+   * становится устаревшим и в состояние не попадает.
+   */
+  const reload = async (): Promise<void> => {
+    generation += 1;
+    inFlight = false;
+    await loadFirst();
+  };
+
   const loadMore = async (): Promise<void> => {
     if (disposed || inFlight || state.status !== 'ready' || !state.hasMore) {
       return;
@@ -316,6 +340,7 @@ export function createNotesListController(
       };
     },
     loadFirst,
+    reload,
     loadMore,
     retry,
     dispose: () => {

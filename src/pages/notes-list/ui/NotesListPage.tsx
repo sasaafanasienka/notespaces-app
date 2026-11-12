@@ -100,6 +100,9 @@ export function NotesListPage() {
   const session = useSession();
   const workspace = useActiveWorkspace({
     sessionState: session.state,
+    // Поколение сессии: после явного выхода и нового входа проекция обязана
+    // выгрузиться заново, даже если состояние уже снова `AUTHENTICATED` (AC6).
+    sessionEpoch: session.epoch,
     auth: sessionAuth,
   });
 

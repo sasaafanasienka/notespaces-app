@@ -58,6 +58,9 @@ interface FakeRepositoryOptions {
  */
 function createFakeRepository(options: FakeRepositoryOptions) {
   const calls: NotesPageRequest[] = [];
+  // Копия: тест меняет содержимое базы между чтениями (проекция записала строки).
+  const pages: Record<string, NotesPage> = { ...options.pages };
+  let total = options.total;
 
   const loadPage = vi.fn(async (request: NotesPageRequest): Promise<NotesPage> => {
     const callIndex = calls.length;
@@ -68,7 +71,7 @@ function createFakeRepository(options: FakeRepositoryOptions) {
       throw new Error(failure);
     }
 
-    const page = options.pages[request.cursor ?? 'first'];
+    const page = pages[request.cursor ?? 'first'];
     if (page === undefined) {
       throw new Error(`unexpected cursor ${String(request.cursor)}`);
     }
@@ -77,14 +80,26 @@ function createFakeRepository(options: FakeRepositoryOptions) {
   });
 
   const loadTotal = vi.fn(async (): Promise<number> => {
-    if (options.total === null) {
+    if (total === null) {
       throw new Error('count failed');
     }
 
-    return options.total ?? 0;
+    return total ?? 0;
   });
 
-  return { calls, loadPage, loadTotal };
+  return {
+    calls,
+    loadPage,
+    loadTotal,
+    /** Меняет содержимое базы под курсором: так выглядит запись проекции. */
+    setPage(cursor: string, page: NotesPage): void {
+      pages[cursor] = page;
+    },
+    /** Меняет подпись «Всего»: `count` читает ту же базу, что и страницы. */
+    setTotal(next: number | null): void {
+      total = next;
+    },
+  };
 }
 
 function createController(repository: ReturnType<typeof createFakeRepository>) {
@@ -366,5 +381,80 @@ describe('useNotesList core (controller)', () => {
 
     expect(controller.getState().rows.map((row) => row.id)).toEqual(['a']);
     expect(controller.getState().loadingMore).toBe(false);
+  });
+});
+
+describe('revision bump re-reads the list (E2-S3, AC6; дефект E2-S5)', () => {
+  it('shows rows written after the first read when the projection version grows', async () => {
+    // Так выглядит вход на пустой базе: список прочитал базу до того, как
+    // проекция записала строки, и увидел пусто.
+    const repository = createFakeRepository({
+      pages: { first: makePage([], null) },
+      total: 0,
+    });
+    const controller = createController(repository);
+
+    await controller.loadFirst();
+    expect(controller.getState().status).toBe('empty');
+
+    // Проекция выгрузила 25 строк и подняла версию — эффект версии перечитывает.
+    repository.setPage('first', makePage(pageIds(25, 'note'), null));
+    repository.setTotal(25);
+
+    await controller.reload();
+
+    const state = controller.getState();
+    expect(state.status).toBe('ready');
+    expect(state.rows).toHaveLength(25);
+    expect(state.total).toBe(25);
+    expect(repository.calls).toHaveLength(2);
+  });
+
+  it('lets the newer read win over a first read that is still in flight', async () => {
+    let releaseFirst = (): void => undefined;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const repository = createFakeRepository({
+      pages: { first: makePage([], null) },
+      total: 0,
+    });
+    const controller = createController(repository);
+
+    const original = repository.loadPage.getMockImplementation()!;
+    let reads = 0;
+    repository.loadPage.mockImplementation(async (request) => {
+      const page = await original(request);
+      reads += 1;
+
+      // Первое чтение «зависает»: страница уже прочитана, но ответ ещё не пришёл.
+      if (reads === 1) {
+        await firstGate;
+      }
+
+      return page;
+    });
+
+    const stale = controller.loadFirst();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Версия выросла, строки уже в базе: новое чтение обязано вытеснить старое,
+    // а не быть отброшенным флагом «в полёте».
+    repository.setPage('first', makePage(pageIds(25, 'note'), null));
+    repository.setTotal(25);
+
+    const reloaded = controller.reload();
+    await reloaded;
+
+    expect(controller.getState().rows).toHaveLength(25);
+
+    // Поздний ответ первого чтения не затирает 25 строк пустой страницей.
+    releaseFirst();
+    await stale;
+
+    const state = controller.getState();
+    expect(state.status).toBe('ready');
+    expect(state.rows).toHaveLength(25);
+    expect(state.total).toBe(25);
   });
 });
