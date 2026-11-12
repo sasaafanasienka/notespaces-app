@@ -25,6 +25,7 @@ import {
   loadNoteContent,
   readContentUnavailableReason,
   readNoteContentState,
+  setOpenNoteId,
   type NoteContentClient,
 } from '@/shared/lib/content';
 import { openAppDatabase, type Db } from '@/shared/lib/storage';
@@ -155,6 +156,18 @@ export function useNoteContent(options: UseNoteContentOptions): NoteContentResul
       controller.dispose();
     };
   }, [controller]);
+
+  // Открытая заметка защищена от вытеснения (E2-S6, AC2; AD-55). Метка живёт
+  // ровно столько, сколько открыт документ: пока пользователь смотрит заметку,
+  // её контент не удаляется, даже если бюджет превышен. Снимается на уходе с
+  // экрана — тогда следующий проход по бюджету сможет её вытеснить.
+  useEffect(() => {
+    setOpenNoteId(noteId);
+
+    return () => {
+      setOpenNoteId(null);
+    };
+  }, [noteId]);
 
   const load = useCallback(() => {
     void controller.load();

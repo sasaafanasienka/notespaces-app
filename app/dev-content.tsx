@@ -9,14 +9,15 @@ import {
 import { Box, Button, Screen, Text } from '@/shared/ui';
 
 /**
- * Dev-маршрут счётчиков prefetch (E2-S5, AC8).
+ * Dev-маршрут счётчиков prefetch и бюджета контента (E2-S5, AC8; E2-S6, AC9).
  *
- * Зачем. AC8 требует, чтобы те же числа, что попали в `measurements.md`, были
+ * Зачем. Стори требуют, чтобы те же числа, что попали в `measurements.md`, были
  * видны на устройстве: сколько запросов ушло, сколько из них `304`, сколько
  * применено, сколько байт скачано, какой был максимум параллельности и где
- * очередь остановилась. Это инструмент наблюдения, а не продуктовая
- * поверхность: ни одного продуктового элемента здесь нет, и в production-сборке
- * маршрут сразу уводит на главный экран (как `/dev-seed`).
+ * очередь остановилась (S5), а с E2-S6 — занятые байты, число снапшотов, бюджет
+ * устройства и результат последнего вытеснения (AC9). Это инструмент наблюдения,
+ * а не продуктовая поверхность: ни одного продуктового элемента здесь нет, и в
+ * production-сборке маршрут сразу уводит на главный экран (как `/dev-seed`).
  *
  * Почему опрос, а не подписка. Счётчики пишет движок из JS-цикла сетевых
  * ответов; `useSyncExternalStore` над ними означал бы ре-рендер на каждый
@@ -29,6 +30,19 @@ import { Box, Button, Screen, Text } from '@/shared/ui';
 
 /** Период обновления счётчиков, мс: чаще — уже влияние на измеряемое. */
 const REFRESH_INTERVAL_MS = 1000;
+
+/**
+ * Открыт ли маршрут диагностики (E2-S6, AC9).
+ *
+ * В debug-сборке — всегда. В release-сборке — только если она собрана с
+ * `EXPO_PUBLIC_DEV_CONTENT_ROUTE=1`: это инструмент приёмки, а не продуктовая
+ * поверхность, и обычная production-сборка обязана уводить `/dev-content` на
+ * главный экран, как раньше. Значение встраивается на этапе сборки (Metro
+ * подставляет `EXPO_PUBLIC_*` в бандл), поэтому включить маршрут из UI или
+ * настройки нельзя.
+ */
+const DEV_CONTENT_ROUTE_ENABLED =
+  __DEV__ || process.env.EXPO_PUBLIC_DEV_CONTENT_ROUTE === '1';
 
 function formatSnapshot(snapshot: PrefetchDiagnosticsSnapshot): readonly string[] {
   return [
@@ -45,6 +59,17 @@ function formatSnapshot(snapshot: PrefetchDiagnosticsSnapshot): readonly string[
     `Бюджет сессии: ${snapshot.sessionBytes} / ${snapshot.sessionBudgetBytes}`,
     `Пауза: ${snapshot.paused ? 'да' : 'нет'}`,
     `Остановка: ${snapshot.stoppedReason ?? '—'}`,
+    // Панель бюджета устройства (E2-S6, AC9): те же числа, что попадают в
+    // `measurements.md`, только с устройства.
+    `Занято контентом: ${snapshot.contentBytes} байт`,
+    `Снапшотов: ${snapshot.snapshotRows}`,
+    `Бюджет устройства: ${snapshot.contentBudgetBytes} байт`,
+    `Последнее вытеснение: ${
+      snapshot.lastEvictedNotes === null
+        ? 'не выполнялось'
+        : `${snapshot.lastEvictedNotes} заметок`
+    }`,
+    `Бюджет исчерпан: ${snapshot.budgetExhausted ? 'да (prefetch стоит)' : 'нет'}`,
   ];
 }
 
@@ -69,9 +94,10 @@ function DevContentContent() {
   return (
     <Screen>
       <Box padding="md" gap="sm">
-        <Text variant="title">Dev: prefetch контента</Text>
+        <Text variant="title">Dev: prefetch и бюджет контента</Text>
         <Text variant="caption" tone="muted">
-          Счётчики окна и очереди. Обновляются раз в секунду; ни контента, ни id заметок здесь нет.
+          Счётчики окна, очереди и бюджета устройства. Обновляются раз в секунду; ни контента, ни
+          id заметок здесь нет.
         </Text>
         {formatSnapshot(snapshot).map((line) => (
           <Text key={line}>{line}</Text>
@@ -85,7 +111,7 @@ function DevContentContent() {
 }
 
 export default function DevContentScreen() {
-  if (!__DEV__) {
+  if (!DEV_CONTENT_ROUTE_ENABLED) {
     return <Redirect href="/" />;
   }
 

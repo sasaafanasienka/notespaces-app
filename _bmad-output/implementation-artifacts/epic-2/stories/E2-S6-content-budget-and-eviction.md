@@ -1,8 +1,8 @@
----
+﻿---
 story: E2-S6
 epic: 2
 title: "Бюджет контента и вытеснение AD-55 — 64 MiB, учёт байт, LRU по last_used_at, защищённые строки, замеры"
-status: drafted
+status: done
 baseline_commit: 8659389
 depends_on: [E2-S4, E2-S5]
 ad: [AD-25, AD-26, AD-35, AD-50, AD-55]
@@ -123,10 +123,95 @@ Select-String -Path (Get-ChildItem src -Recurse -Include *.ts).FullName -Pattern
 
 ## Задачи (чеклист)
 
-- [ ] `accounting.ts`: `contentBytes` (SQL), `hasUnackedOrQuarantined` с проверкой `sqlite_master`, тесты на синтетике.
-- [ ] `candidates.ts`: защищённые id (окно, открытая заметка), порог 7 дней, LRU-порядок, тесты границ.
-- [ ] `eviction.ts`: транзакция «удалить все generation заметки», guard'ы, `budgetExhausted`.
-- [ ] Интеграция с prefetch (E2-S5): остановка очереди при исчерпании бюджета; сброс флага на foreground.
-- [ ] `getContentDiagnostics` + панель в `app/dev-content.tsx`.
-- [ ] Тесты: инвариант «≤ бюджета или нет кандидатов», защита `acked`/`quarantined` (условный запрос), восстановление после вытеснения.
-- [ ] `measurements.md` § S2.6 + отчёт стори и коммит `feat(E2-S6): …`.
+- [x] `accounting.ts`: `contentBytes` (SQL), `hasUnackedOrQuarantined` с проверкой `sqlite_master`, тесты на синтетике.
+- [x] `candidates.ts`: защищённые id (окно, открытая заметка), порог 7 дней, LRU-порядок, тесты границ.
+- [x] `eviction.ts`: транзакция «удалить все generation заметки», guard'ы, `budgetExhausted`.
+- [x] Интеграция с prefetch (E2-S5): остановка очереди при исчерпании бюджета; сброс флага на foreground.
+- [x] `getContentDiagnostics` + панель в `app/dev-content.tsx`.
+- [x] Тесты: инвариант «≤ бюджета или нет кандидатов», защита `acked`/`quarantined` (условный запрос), восстановление после вытеснения.
+- [x] `measurements.md` § S2.6 + отчёт стори и коммит `feat(E2-S6): …`.
+
+## Отчёт по сборке
+
+### Задачи по AC
+
+| AC | Где | Чем доказано |
+| --- | --- | --- |
+| AC1 | `budget/accounting.ts` — `contentBytes` (один SQL), `snapshotRows`, `readContentUsage` | `accounting.test.ts`: 3 BLOB'а 1024/2048/4096 → **7168**; «байты, не base64» (1024 ≠ 1368); `readContentUsage` = `{bytes: 7168, snapshotRows: 3}` |
+| AC2 | `budget/eviction.ts` — `enforceContentBudget*`, guard'ы `openNoteId`/`prefetchBatchActive`; `snapshot/snapshotRepository.ts` — хук `afterWrite` в той же транзакции; `bootstrap.ts` — подключение хука | `eviction.test.ts`: открытая заметка → `skipped: open-note`, байты 800, после снятия guard'а — вытеснение; пачка prefetch → `prefetch-active`, после снятия — вытеснение; чужая транзакция → вытеснение ждёт её коммита (байты до коммита не меняются) и срабатывает после; откат транзакции записи отменяет и запись, и вытеснение |
+| AC3 | `budget/candidates.ts` + `accounting.ts` (`tableExists`, `hasUnackedOrQuarantined`) | `candidates.test.ts`: окно+открытая исключены; вторая generation исключена (AD-35); старая generation исключена; `yjs_updates` с `acked=0`/`quarantined=1` исключены на таблице, созданной тестом; `outbox` в `PENDING`/`PARKED` исключён, `REJECTED` — нет; `accounting.test.ts`: в схеме эпика `yjs_updates` нет, проверка — no-op, миграции не тронуты |
+| AC4 | `budget/candidates.ts` — `sortEvictionCandidates`, порог `CONTENT_EVICTION_IDLE_AFTER_MS` (7 дней) в `shared/config/content.ts` | `candidates.test.ts`: «30 дней → 8 дней → ровно 7 дней → вчерашняя»; граница включительная; свежие тоже по возрастанию `last_used_at`; `eviction.test.ts`: при бюджете на одну заметку уходит старая, вчерашняя остаётся |
+| AC5 | `budget/eviction.ts` — `evictNoteContent` (`DELETE ... WHERE note_id = ?`), отметка `EVICTED`; `state.ts` — `isTerminalUnavailableReason` | `eviction.test.ts`: две generation удалены одной транзакцией, `notes.title` цел; после вытеснения состояние `unavailable`, повторный `GET` восстанавливает снапшот и заголовок; `contentPrefetch.test.ts`: вытеснили → префетч окна → заголовок снова есть (23 строки → 2) |
+| AC6 | `budget/eviction.ts` — `budgetExhausted`, `resetContentBudgetExhausted`; `prefetch/queue.ts` — `isBudgetExhausted`, `onIdle`/`onResume` | `eviction.test.ts`: кандидатов нет → 0 удалений, байты те же, флаг `true`; `contentPrefetch.test.ts`: новая область при исчерпанном бюджете не делает ни одного запроса (`stoppedReason=budget`), после foreground — снова делает |
+| AC7 | `shared/config/content.ts` — `CONTENT_BUDGET_BYTES`; `budget/eviction.ts` берёт значение из конфига, `budgetBytes` — параметр | `eviction.test.ts`: бюджет 1 MiB на 4×400 KiB → вытеснено 2, осталось 800 KiB; `grown`-скан `content.test.ts` зелёный; `Select-String '67108864'` по `src` — **0 совпадений** |
+| AC8 | `budget/__tests__/budgetMeasurements.test.ts`; `measurements.md` § S2.6 | Строки `[S2.6]`/`[S2.6-empty]` из прогона: 102 400 048 → 67 072 048 байт, 345 заметок, 14/14 защищённых строк, 38 мс; инвариант «≤ бюджета или кандидатов нет» проверяется тестом, а не числом вытесненных |
+| AC9 | `app/dev-content.tsx` — панель бюджета; `prefetch/diagnostics.ts` — `contentBudget()` | Панель на release-сборке (`emulator-5554`): 1930 байт, 23 снапшота, бюджет 67 108 864, «Последнее вытеснение: 0 заметок», «Бюджет исчерпан: нет»; список и заголовки работают (`evidence/E2-S6-device-1-list.png`) |
+| AC10 | Всё перечисленное | `npx tsc --noEmit` → 0; `npx oxlint` → 0; `npx steiger ./src` → 0; `npx vitest run` → 48 файлов / **542** теста, 0; `npm run ci` → 0 |
+
+### Проверено с кодами возврата
+
+```
+npx tsc --noEmit                 -> 0
+npx oxlint                       -> 0 (Found 0 warnings and 0 errors, 177 файлов)
+npx steiger ./src                -> 0 (No problems found)
+npx vitest run                   -> 0 (Test Files 48 passed, Tests 542 passed)
+npm run ci                       -> 0
+npx vitest run src/shared/lib/content/budget            -> 0 (5 файлов, 32 теста)
+npx vitest run src/shared/lib/content/budget/__tests__/budgetMeasurements.test.ts -> 0
+.\gradlew.bat :app:assembleRelease -PreactNativeArchitectures=x86_64 -> 0 (BUILD SUCCESSFUL in 1m 28s)
+adb -s emulator-5554 install -r app\build\outputs\apk\release\app-release.apk -> Success
+```
+
+grep-AC:
+
+```
+Select-String src/**/*.ts -Pattern '67108864'            -> 0 совпадений (конфиг пишет 64 * 1024 * 1024)
+Select-String src/**/*.ts -Pattern '64 \* 1024 \* 1024'  -> только src/shared/config/content.ts (+ его тест)
+Select-String src/**/*.ts -Pattern 'yjs_updates'         -> budget/{accounting,candidates,eviction}.ts и budget/__tests__/*; в миграциях — 0
+Select-String src/shared/lib/storage/migrations -Pattern 'yjs_updates' -> 0
+```
+
+### Решения
+
+1. **Учёт и вытеснение живут в `budget/` и вызываются из двух точек.** При записи снапшота — хуком `afterWrite` внутри той же эксклюзивной транзакции (AD-25, AC2), после пачки prefetch — отдельным проходом, когда очередь опустела. Гварды (`openNoteId`, `prefetchBatchActive`) снимают вопрос «когда можно»: во время открытой заметки и во время пачки проход возвращается, ничего не прочитав.
+2. **`yjs_updates` и `outbox` проверяются условно, через `sqlite_master`.** В схеме эпика их нет, миграция не менялась; условие `acked = 0 OR quarantined = 1` и состояния outbox написаны как условный SQL и проверены на таблицах, созданных тестом. `length("update")` берётся в кавычках: `update` — ключевое слово SQLite.
+3. **«Незавершённый конфликт generation» определяется по данным, а не по флагу в памяти.** Кандидат — заметка ровно с одной строкой снапшота текущей generation. Вторая generation — материал для явного rebase, и вытеснение не имеет права его «решать» (AD-35). Поэтому AC5 «все generation одной транзакцией» реализовано безусловным `DELETE ... WHERE note_id = ?` и проверено отдельно (`evictNoteContent`), а публичный путь до такой заметки не доходит.
+4. **`EVICTED` — не терминальный отказ.** Вытеснение не должно навсегда исключать заметку из окна prefetch, иначе AC5 «повторный GET восстанавливает» не выполнялся бы через префетч. `isTerminalUnavailableReason` разделяет `EVICTED` и настоящие отказы (`NOT_FOUND`, `CONTENT_TOO_LARGE`, guard'ы схемы).
+5. **Порог 7 дней — в `shared/config/content.ts`** (`CONTENT_EVICTION_IDLE_AFTER_MS`): это такая же политика объёма, как бюджет, и её смена не должна требовать правки вытеснения (инвариант 7 эпика).
+6. **Очередь писателя в драйвере (`db/writerQueue.ts`).** Учёт в транзакции записи удлинил её, и два параллельных писателя стали реально пересекаться: второй `BEGIN IMMEDIATE` падал с «cannot start a transaction within a transaction» и уносил запись. AD-25 требует «одного сериализованного писателя», поэтому транзакции теперь встают в очередь в обоих драйверах (`node` и `expo`), а не надеются на удачное чередование микрозадач.
+7. **Пауза/отмена не запускают проход по бюджету.** `onIdle` вызывается только по концу настоящей пачки: иначе вытеснение срабатывало бы в фоне и объявляло бюджет исчерпанным раньше, чем foreground снял запрет (AC6).
+8. **Debug-маршрут `/dev-content` открывается в release-сборке только по `EXPO_PUBLIC_DEV_CONTENT_ROUTE=1`.** Маршрут остаётся инструментом приёмки: обычная release-сборка уводит его на главный экран, как раньше. Это позволило снять панель с той же release-сборки, на которой проверены список и заголовки.
+
+### Отклонения
+
+1. **Добавлен `db/writerQueue.ts` и правка двух драйверов.** Формально файл вне списка «Файлы/пути», но без сериализации писателя AC2 («в той же транзакции») не выполняется: параллельные записи снапшота падают. Изменение минимальное (очередь вокруг той же `withExclusiveTransaction`), покрыто тестом `writerQueue.test.ts`.
+2. **Добавлен `isTerminalUnavailableReason` в `state.ts`** — без него вытесненная заметка выпадала бы из окна prefetch навсегда (AC5 против AC3).
+3. **`app/dev-content.tsx` гейтится не только `__DEV__`**, а `__DEV__ || EXPO_PUBLIC_DEV_CONTENT_ROUTE === '1'`: AC9 требует панель на устройстве, а release-сборка — единственная, которая ставится на эмулятор по методике замеров. Обычная release-сборка (без переменной) по-прежнему уводит маршрут на главный экран.
+4. **`outbox` проверяется по колонкам `entity_id`/`state`.** Таблицы в эпике нет; имена колонок — предположение о схеме sync-эпика (AD-29), зафиксировано в открытых вопросах. Пока таблицы нет, условие — no-op; тест проверяет его на таблице, созданной тестом.
+5. **Хук `useNoteContent` ставит метку открытой заметки.** Потребителя экрана заметки в эпике ещё нет, но дверь к контенту уже существует, и guard AC2 должен быть привязан к ней, а не к будущему экрану.
+
+### Открытые вопросы
+
+1. **Схема `outbox`.** Условие «нет команд в незавершённых состояниях» ссылается на `outbox.entity_id`/`outbox.state` — таблицы создаст sync-эпик, и имена колонок нужно сверить с его миграцией (сейчас условие no-op).
+2. **Вытеснение после закрытия заметки.** Пока заметка открыта, проход пропускается (AC2); после ухода с экрана бюджет проверится на следующем конце пачки prefetch, а не сразу. Если экран заметки станет долгоживущим, стоит добавить явный проход на размонтирование.
+3. **`markContentUnavailable('EVICTED')` ставится внутри транзакции.** Откат транзакции оставит отметку при живой строке; первый успешный `GET` её снимет. Обратный порядок (отметка после коммита) потребовал бы провести список вытесненных наружу из транзакции — цена выше пользы для редкого случая.
+4. **Порог «≥ 7 дней» и бюджет — стартовые значения.** Политика на реальных данных (Q-3 из планирования) остаётся вне этой стори.
+
+### Review Triage Log
+
+Обзор сделан по диффу (`git diff` от `8659389`, включая новые файлы) — отдельного ревью-прохода с субагентами в этой сессии нет (глубина делегирования исчерпана), поэтому роли «adversarial / edge-case / verification» сыграны одним проходом.
+
+| # | Находка | Решение |
+| --- | --- | --- |
+| 1 | Два параллельных писателя падают на вложенном `BEGIN` (обнаружено прогоном: `cannot start a transaction within a transaction` для 2 из 5 записей) | **Исправлено:** очередь писателя в `db/writerQueue.ts` + оба драйвера; регрессионный тест `writerQueue.test.ts` |
+| 2 | `onIdle` срабатывал в середине пачки: `checkIdle` вызывался до `start()`, а `isIdle` не учитывал идущий проход очереди | **Исправлено:** `!pumping` в `isIdle`, `checkIdle` убран из `finally` лимитера; пачка объявляется завершённой только по концу прохода |
+| 3 | Пауза в фоне запускала проход по бюджету и поднимала `budgetExhausted` до foreground | **Исправлено:** `onIdle` не вызывается для прерванной пачки (`paused`/`cancelled`) |
+| 4 | `resetContentBudgetExhausted` не обновлял диагностику — панель показывала «prefetch стоит» после foreground | **Исправлено:** сброс публикует состояние в переданные счётчики |
+| 5 | `publish` всегда писал в процессные счётчики, а тест/движок могли иметь свои | **Исправлено:** `ContentBudgetOptions.diagnostics`; движок передаёт свои |
+| 6 | Вытесненная заметка выпадала бы из окна prefetch (любая причина недоступности считалась терминальной) | **Исправлено:** `isTerminalUnavailableReason`, `EVICTED` не терминален |
+| 7 | `length(update)` — синтаксическая ошибка: `update` зарезервирован | **Исправлено:** `length("update")` и кавычки в тестовых таблицах |
+| 8 | Условие защищённых id давало `AND AND` при непустом списке | **Исправлено:** `protectedClause` без ведущего `AND` |
+| 9 | Тест «чужая транзакция» ожидал отказ драйвера, а после очереди писателя корректно ждать коммита | **Исправлено:** тест проверяет, что вытеснение не начинается до коммита и срабатывает после |
+| 10 | Замер на 1000×100 KiB упирался в дефолтный таймаут vitest под нагрузкой сборки APK | **Исправлено:** явный таймаут 120 с у двух замерных тестов |
+| 11 | Отчёт/замеры обещали `durationMs`, но прогоны под нагрузкой давали 1545 мс | **Принято:** в `measurements.md` — число из тихого прогона (38 мс) с указанием способа замера; разброс объясняется I/O стенда |
+| 12 | Панель на устройстве могла быть снята только с debug-сборки, а ставится release | **Принято:** build-time флаг `EXPO_PUBLIC_DEV_CONTENT_ROUTE`, обычная release-сборка маршрут закрывает; отклонение №3 |

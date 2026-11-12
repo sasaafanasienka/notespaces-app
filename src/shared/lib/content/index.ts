@@ -8,6 +8,9 @@
  *   `missing` / `unavailable`, AC7);
  * - `resetContentAvailability` — забыть отметки недоступности при полном wipe
  *   (AD-37);
+ * - `enforceContentBudget` — учёт объёма и LRU-вытеснение по бюджету устройства
+ *   в одной транзакции (E2-S6: AC2, AC5, AC6; AD-55), плюс guard'ы, которые
+ *   ставят `entities/note` (открытая заметка, пачка prefetch, окно);
  * - `ContentError` — типизированный отказ контентного слоя (AD-38).
  *
  * Чего здесь нет и почему: кодек, схема документа, репозиторий снапшота и
@@ -32,6 +35,7 @@ export {
 } from './bootstrap';
 export {
   clearContentUnavailable,
+  isTerminalUnavailableReason,
   markContentUnavailable,
   readContentUnavailableReason,
   readNoteContentState,
@@ -40,6 +44,22 @@ export {
   type NoteContentState,
   type NoteContentUnavailableReason,
 } from './state';
+export {
+  enforceContentBudget,
+  enforceContentBudgetInTransaction,
+  getContentBudgetState,
+  isContentBudgetExhausted,
+  resetContentBudgetExhausted,
+  resetContentBudgetState,
+  setOpenNoteId,
+  setPrefetchBatchActive,
+  setProtectedNoteIds,
+  type ContentBudgetOptions,
+  type ContentBudgetState,
+  type EvictionOutcome,
+  type EvictionReason,
+} from './budget/eviction';
+export { sortEvictionCandidates, type EvictionCandidate } from './budget/candidates';
 export {
   computePrefetchWindow,
   createPrefetchQueue,

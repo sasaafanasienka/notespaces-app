@@ -82,6 +82,20 @@ export interface PrefetchQueueOptions {
   readonly appState?: AppStateLike;
   /** Параллельность; по умолчанию `CONTENT_MAX_CONCURRENT` (2), потолок — 4. */
   readonly concurrency?: number;
+  /**
+   * Бюджет устройства исчерпан, кандидатов на вытеснение нет (E2-S6, AC6).
+   *
+   * Очередь не начинает новых запросов, пока флаг поднят: качать контент,
+   * который заведомо не поместится, — значит растить объём и тратить лимит
+   * запросов впустую. Флаг снимает foreground, а не очередь (AD-55).
+   */
+  readonly isBudgetExhausted?: () => boolean;
+  /** Пачка началась: первый запрос ушёл в полёт (E2-S6, AC2). */
+  readonly onActive?: () => void;
+  /** Пачка завершилась: очередь опустела (E2-S6, AC2, AC5). */
+  readonly onIdle?: () => void;
+  /** Возврат в foreground: сброс флагов бюджета устройства (E2-S6, AC6). */
+  readonly onResume?: () => void;
 }
 
 /** Снимок очереди: то, что нужно тесту и диагностике. */
@@ -191,19 +205,64 @@ export function createPrefetchQueue(options: PrefetchQueueOptions): PrefetchQueu
   const idleWaiters = new Set<() => void>();
 
   let pumping = false;
+  /** Пачка началась и ещё не завершилась: guard вытеснения (E2-S6, AC2). */
+  let batchActive = false;
 
   function isIdle(): boolean {
     return (
+      // Пока идёт проход очереди, она не «пуста», даже если между двумя
+      // запросами в этот момент нет ни одного в полёте: следующий уже взят из
+      // `pending` и ждёт слота лимитера. Без этого условия пачка объявлялась бы
+      // завершённой в середине (E2-S6, AC2), и вытеснение срабатывало бы тогда,
+      // когда байты ещё поступают.
+      !pumping &&
       requests.size === 0 &&
       reserved.size === 0 &&
       (pending.length === 0 || paused || cancelled || stoppedReason !== null)
     );
   }
 
+  /**
+   * Отмечает начало пачки и её конец (E2-S6, AC2).
+   *
+   * «Пачка» — это не «один запрос», а «очередь работает»: guard вытеснения
+   * поднят от первого запроса до момента, когда очередь опустела. Иначе
+   * вытеснение могло бы сработать между двумя запросами пачки, когда байты ещё
+   * поступают.
+   */
+  function markActive(): void {
+    if (batchActive || cancelled) {
+      return;
+    }
+
+    batchActive = true;
+    options.onActive?.();
+  }
+
+  function markIdle(): void {
+    if (!batchActive) {
+      return;
+    }
+
+    batchActive = false;
+
+    // Прерванная пачка — не завершённая: в фоне байты ещё не все, а после
+    // отмены считать нечего. Проход по бюджету запускается только по концу
+    // настоящей пачки (E2-S6, AC2), иначе он сработал бы на паузе и объявил
+    // бюджет исчерпанным раньше, чем foreground успел снять запрет (AC6).
+    if (paused || cancelled) {
+      return;
+    }
+
+    options.onIdle?.();
+  }
+
   function checkIdle(): void {
     if (!isIdle()) {
       return;
     }
+
+    markIdle();
 
     for (const resolve of Array.from(idleWaiters)) {
       resolve();
@@ -303,6 +362,8 @@ export function createPrefetchQueue(options: PrefetchQueueOptions): PrefetchQueu
   }
 
   function start(target: PrefetchTarget): void {
+    markActive();
+
     const controller = new AbortController();
     const detach = linkAbort(scope.signal, controller);
 
@@ -374,6 +435,15 @@ export function createPrefetchQueue(options: PrefetchQueueOptions): PrefetchQueu
 
     try {
       while (!cancelled && !paused && requests.size < concurrency && pending.length > 0) {
+        if (options.isBudgetExhausted?.() === true) {
+          // Бюджет устройства исчерпан, а вытеснять некого (E2-S6, AC6): качать
+          // дальше — значит растить объём, который всё равно не удержится, и
+          // тратить лимит запросов. Остановка снимается foreground'ом.
+          stoppedReason = 'budget';
+          diagnostics.stopped('budget');
+          break;
+        }
+
         if (!options.budget.canStart()) {
           // Бюджет сессии исчерпан: новые запросы не начинаются, уже скачанное
           // остаётся (AC3).
@@ -402,8 +472,11 @@ export function createPrefetchQueue(options: PrefetchQueueOptions): PrefetchQueu
         try {
           granted = await options.rateLimiter.acquire(scope.signal);
         } finally {
+          // Только снять резерв: `checkIdle` здесь вызывать нельзя — в этот
+          // момент запрос ещё не начат (он стартует строкой ниже), и очередь
+          // выглядела бы пустой в середине пачки (E2-S6, AC2). Проход очереди
+          // сам вызовет `checkIdle` в своём `finally`.
           reserved.delete(target.noteId);
-          checkIdle();
         }
 
         if (!granted) {
@@ -451,6 +524,10 @@ export function createPrefetchQueue(options: PrefetchQueueOptions): PrefetchQueu
 
       return;
     }
+
+    // Возврат в foreground снимает запрет «бюджет исчерпан» (E2-S6, AC6): окно
+    // могло смениться, и вечный запрет на запросы был бы дефектом.
+    options.onResume?.();
 
     stoppedReason = null;
     diagnostics.stopped(null);
@@ -518,7 +595,13 @@ export function createPrefetchQueue(options: PrefetchQueueOptions): PrefetchQueu
 
       // Бюджет мог быть сброшен вызывающим (возврат в `AUTHENTICATED` после
       // `DEGRADED`, AC3): тогда остановка снимается и очередь продолжает работу.
-      if (stoppedReason === 'budget' && options.budget.canStart()) {
+      // Тот же сброс нужен после `budgetExhausted` (E2-S6, AC6): флаг снимает
+      // foreground, а окно выставляет его повторно при следующем превышении.
+      if (
+        stoppedReason === 'budget' &&
+        options.budget.canStart() &&
+        options.isBudgetExhausted?.() !== true
+      ) {
         stoppedReason = null;
         diagnostics.stopped(null);
       }

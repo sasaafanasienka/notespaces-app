@@ -33,6 +33,7 @@ import {
 } from '../../api';
 import { CONTENT_MAX_BASE64_CHARS, CONTENT_MAX_NOTE_BYTES } from '../../config';
 import { openAppDatabase, type Db, type SqlDriver } from '../storage';
+import { enforceContentBudgetInTransaction } from './budget/eviction';
 import { decodeBase64 } from './codec';
 import { applyNoteContent } from './document';
 import {
@@ -339,13 +340,23 @@ export async function loadNoteContent(
 
   const state = Y.encodeStateAsUpdate(applied.doc);
 
-  await writeSnapshot(db.driver, {
-    noteId: input.noteId,
-    generation: input.noteGeneration,
-    state,
-    etag: fetched.etag,
-    lastUsedAt: now(),
-  });
+  await writeSnapshot(
+    db.driver,
+    {
+      noteId: input.noteId,
+      generation: input.noteGeneration,
+      state,
+      etag: fetched.etag,
+      lastUsedAt: now(),
+    },
+    {
+      // Учёт объёма и (если бюджет превышен) вытеснение — в той же транзакции,
+      // что и запись снапшота (E2-S6, AC2; AD-25, AD-55). Готовность к этому
+      // решает не загрузчик, а guard'ы вытеснения: при открытой заметке или
+      // идущей пачке prefetch проход вернётся, ничего не удалив.
+      afterWrite: (tx) => enforceContentBudgetInTransaction(tx).then(() => undefined),
+    },
+  );
 
   clearContentUnavailable(input.noteId, input.noteGeneration);
   // Документ живёт дальше только в писателе заголовка: он прочитает из него

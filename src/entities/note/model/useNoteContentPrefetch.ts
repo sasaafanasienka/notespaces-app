@@ -251,12 +251,18 @@ export function useNoteContentPrefetch(
         const after = getContentDiagnostics().getSnapshot();
 
         if (after.requests > before.requests) {
+          // Числа бюджета устройства дописываются в ту же строку (E2-S6, AC9):
+          // на release-сборке debug-маршрут закрыт, а logcat даёт те же байты,
+          // число снапшотов и результат последнего вытеснения.
           console.info(
             `[content] prefetch window=${ids.length} requests=${after.requests - before.requests} ` +
               `notModified=${after.notModified - before.notModified} ` +
               `applied=${after.applied - before.applied} ` +
               `bytes=${after.downloadedBytes - before.downloadedBytes} ` +
-              `sessionBytes=${after.sessionBytes} maxInFlight=${after.maxInFlight}`,
+              `sessionBytes=${after.sessionBytes} maxInFlight=${after.maxInFlight} ` +
+              `storedBytes=${after.contentBytes} snapshots=${after.snapshotRows} ` +
+              `budget=${after.contentBudgetBytes} ` +
+              `evicted=${after.lastEvictedNotes ?? 'none'} exhausted=${after.budgetExhausted}`,
           );
         }
 

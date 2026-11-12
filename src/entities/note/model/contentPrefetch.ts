@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Сборка окна prefetch для экрана списка (E2-S5, AC1, AC5, AC6, AC9).
  *
  * Зачем отдельный модуль, а не всё в хуке. Рендерера в тестовом стеке нет
@@ -31,10 +31,16 @@ import {
   createPrefetchQueue,
   createRateLimiter,
   createSessionBudget,
+  enforceContentBudget,
   getContentDiagnostics,
   getSessionBudget,
+  isContentBudgetExhausted,
+  isTerminalUnavailableReason,
   loadNoteContent,
   readContentUnavailableReason,
+  resetContentBudgetExhausted,
+  setPrefetchBatchActive,
+  setProtectedNoteIds,
   type AppStateLike,
   type NoteContentClient,
   type PrefetchDiagnostics,
@@ -72,6 +78,14 @@ export interface ContentPrefetchDeps {
    * бессмысленно, а «остановка ровно на границе» проверяется на малом пределе.
    */
   readonly sessionBudgetBytes?: number;
+  /**
+   * Предел бюджета устройства, байт (E2-S6).
+   *
+   * По умолчанию — `CONTENT_BUDGET_BYTES` из конфига. Вход нужен тестам и
+   * замерам: 64 MiB синтетики гонять бессмысленно, а «вытеснение ровно до
+   * бюджета» проверяется на малом пределе (AC7).
+   */
+  readonly contentBudgetBytes?: number;
   /** Часы лимитера; в тестах — модельные. */
   readonly now?: () => number;
   /** Пауза лимитера; в тестах — двигающая модельные часы. */
@@ -196,16 +210,21 @@ export async function collectPrefetchTargets(
   // известны из реестра в памяти (E2-S4, AC7): повторять такой запрос в этой
   // сессии бессмысленно, поэтому строки исключаются из окна до очереди.
   //
+  // Вытеснение (`EVICTED`, E2-S6) сюда не попадает: контент удалён ради бюджета,
+  // и `GET` вернёт его снова (AD-55). Если бы вытесненная заметка выпадала из
+  // окна навсегда, вытеснение выглядело бы как «контент пропал».
+  //
   // Снапшоты при этом **не** исключаются: повторный запрос по заметке, у которой
   // контент уже скачан, уходит с `If-None-Match` и получает `304` — дешёвую
   // проверку актуальности без тела и без применения (AC5, AD-54). Внутри одной
   // области повторы отсекает очередь, поэтому 25 прокруток списка не дают 25
   // запросов по одной строке.
   const unavailableIds = candidates
-    .filter(
-      (row) =>
-        readContentUnavailableReason(row.id, row.noteGeneration) !== null,
-    )
+    .filter((row) => {
+      const reason = readContentUnavailableReason(row.id, row.noteGeneration);
+
+      return reason !== null && isTerminalUnavailableReason(reason);
+    })
     .map((row) => row.id);
 
   const windowIds = computePrefetchWindow({
@@ -305,6 +324,45 @@ export function createContentPrefetchEngine(deps: ContentPrefetchDeps): ContentP
         });
   const rateLimiter =
     deps.rateLimiter ?? createRateLimiter({ now: deps.now ?? (() => Date.now()), sleep: deps.sleep });
+
+  let generation = 0;
+  let disposed = false;
+  /**
+   * Очередь проходов по бюджету: каждый следующий ждёт предыдущий.
+   *
+   * Зачем цепочка, а не `void enforce()`: проходы открывают эксклюзивную
+   * транзакцию (AD-25), и два одновременных прохода подрались бы за писателя.
+   * Заодно `drain` может дождаться, пока числа бюджета окажутся в диагностике
+   * (AC8: строка `[content] …` на устройстве, AC9: панель).
+   */
+  let pendingEnforcement: Promise<void> = Promise.resolve();
+
+  /**
+   * Один проход по бюджету устройства (E2-S6, AC2, AC5).
+   *
+   * Ошибка не выходит наружу: вытеснение — обслуживание хранилища, а не путь
+   * пользователя. Если база занята чужой транзакцией или файл недоступен,
+   * очередь prefetch продолжает работать, а бюджет будет проверен следующим
+   * проходом.
+   */
+  async function enforceOnce(): Promise<void> {
+    if (disposed) {
+      return;
+    }
+
+    try {
+      const db = await openDatabase();
+
+      await enforceContentBudget(db.driver, {
+        budgetBytes: deps.contentBudgetBytes,
+        diagnostics,
+      });
+    } catch {
+      // Намеренно тихо: диагностика бюджета обновится следующим проходом, а
+      // prefetch не должен падать из-за неудавшегося вытеснения.
+    }
+  }
+
   const queue: PrefetchQueue = createPrefetchQueue({
     load: createLoader(deps.client, openDatabase, deps.titleWriter),
     rateLimiter,
@@ -312,9 +370,24 @@ export function createContentPrefetchEngine(deps: ContentPrefetchDeps): ContentP
     diagnostics,
     appState: deps.appState,
     concurrency: deps.concurrency,
+    // Бюджет устройства (E2-S6, AC6): исчерпан и вытеснять некого — новых
+    // запросов не начинаем до foreground.
+    isBudgetExhausted: () => isContentBudgetExhausted(),
+    onResume: () => {
+      // Возврат в foreground снимает «не качать» (AC6). Проход по бюджету здесь
+      // не запускается намеренно: он снова увидел бы то же превышение и
+      // остановил бы prefetch до того, как окно успело бы измениться. Следующий
+      // проход случится по концу пачки — когда байты уже не поступают.
+      resetContentBudgetExhausted(diagnostics);
+    },
+    // Пачка — единственное окно, в котором вытеснение запрещено (AC2): байты
+    // ещё поступают. Начало и конец пачки объявляет очередь.
+    onActive: () => setPrefetchBatchActive(true),
+    onIdle: () => {
+      setPrefetchBatchActive(false);
+      pendingEnforcement = pendingEnforcement.then(() => enforceOnce());
+    },
   });
-
-  let generation = 0;
 
   return {
     async update(visibleIds: readonly string[]): Promise<readonly string[]> {
@@ -325,6 +398,7 @@ export function createContentPrefetchEngine(deps: ContentPrefetchDeps): ContentP
 
       if (visibleIds.length === 0) {
         queue.setWindow([]);
+        setProtectedNoteIds([]);
 
         return [];
       }
@@ -340,6 +414,11 @@ export function createContentPrefetchEngine(deps: ContentPrefetchDeps): ContentP
           return [];
         }
 
+        // Окну принадлежит всё, что в него попало: и видимые строки, и «впереди»
+        // (AC3). Снимок делается до постановки в очередь, чтобы вытеснение,
+        // запущенное соседним проходом, уже видело новое окно.
+        setProtectedNoteIds(targets.map((target) => target.noteId));
+
         queue.setWindow(targets);
 
         return targets.map((target) => target.noteId);
@@ -347,6 +426,7 @@ export function createContentPrefetchEngine(deps: ContentPrefetchDeps): ContentP
         // Отказ чтения проекции не должен ломать экран: список продолжает
         // показывать плейсхолдеры, а окно попробует собраться на следующем кадре.
         queue.setWindow([]);
+        setProtectedNoteIds([]);
 
         return [];
       }
@@ -368,9 +448,17 @@ export function createContentPrefetchEngine(deps: ContentPrefetchDeps): ContentP
       };
     },
 
-    drain: () => queue.drain(),
+    async drain(): Promise<void> {
+      await queue.drain();
+      await pendingEnforcement;
+    },
 
     dispose(): void {
+      disposed = true;
+      // Экран ушёл: защищать больше нечего, а guard пачки не должен пережить
+      // размонтирование (иначе вытеснение не запустится до следующего экрана).
+      setProtectedNoteIds([]);
+      setPrefetchBatchActive(false);
       queue.dispose();
     },
   };

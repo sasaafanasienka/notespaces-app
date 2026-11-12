@@ -144,6 +144,21 @@ export async function readSnapshotMeta(
 }
 
 /**
+ * Дополнительная работа в той же транзакции, что и запись снапшота (AD-25).
+ *
+ * Единственный потребитель — учёт и вытеснение по бюджету (E2-S6, AC2, AD-55):
+ * пересчёт объёма обязан произойти после записи и до коммита, иначе между
+ * «записали» и «посчитали» поместится чужая запись, и решение по бюджету будет
+ * принято по устаревшему числу. Хук, а не прямой вызов, потому что репозиторий
+ * не должен знать о политике вытеснения: он умеет писать строку и не решает,
+ * сколько контента держать на устройстве.
+ */
+export interface SnapshotWriteHooks {
+  /** Выполняется в той же эксклюзивной транзакции после upsert. */
+  readonly afterWrite?: (tx: SqlDriver) => Promise<void>;
+}
+
+/**
  * Пишет снапшот одной эксклюзивной транзакцией (AC5, AD-25).
  *
  * `applied_seq` — из входа или 0: tail-апдейтов в эпике нет, и любое другое
@@ -152,6 +167,7 @@ export async function readSnapshotMeta(
 export async function writeSnapshot(
   driver: SqlDriver,
   input: NoteSnapshotInput,
+  hooks: SnapshotWriteHooks = {},
 ): Promise<void> {
   const appliedSeq = input.appliedSeq ?? 0;
 
@@ -164,6 +180,11 @@ export async function writeSnapshot(
       input.etag,
       input.lastUsedAt,
     ]);
+
+    // Учёт и вытеснение — здесь, а не после `await writeSnapshot`: транзакция
+    // ещё открыта, и коммит фиксирует либо запись вместе с вытеснением, либо
+    // ничего (AD-25, AD-55).
+    await hooks.afterWrite?.(tx);
   });
 }
 

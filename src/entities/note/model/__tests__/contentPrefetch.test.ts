@@ -35,9 +35,11 @@ import { CONTENT_SESSION_BUDGET_BYTES } from '@/shared/config';
 import {
   createPrefetchDiagnostics,
   createRateLimiter,
+  enforceContentBudget,
   markContentUnavailable,
   readContentUnavailableReason,
   resetContentAvailability,
+  resetContentBudgetState,
   type AppStateLike,
   type PrefetchDiagnostics,
   type RateLimiter,
@@ -63,6 +65,7 @@ afterEach(async () => {
     engines.pop()?.dispose();
   }
   resetContentAvailability();
+  resetContentBudgetState();
   await db?.close();
   db = undefined;
 });
@@ -255,6 +258,7 @@ interface Harness {
     readonly budgetBytes?: number;
     readonly appState?: AppStateLike;
     readonly concurrency?: number;
+    readonly contentBudgetBytes?: number;
   }): ContentPrefetchEngine;
 }
 
@@ -310,6 +314,7 @@ async function setup(options: SetupOptions): Promise<Harness> {
         now: clock.now,
         sleep: clock.sleep,
         sessionBudgetBytes: engineOptions.budgetBytes,
+        contentBudgetBytes: engineOptions.contentBudgetBytes,
         appState: engineOptions.appState,
         concurrency: engineOptions.concurrency,
       });
@@ -697,5 +702,128 @@ describe('scenario: 25 notes, window 10, two list revisions (AC8)', () => {
     expect(rows[0]?.total).toBe(3);
     expect(harness.diagnostics.getSnapshot().downloadedBytes).toBe(boundaryBytes);
     expect(CONTENT_SESSION_BUDGET_BYTES).toBeGreaterThan(boundaryBytes);
+  });
+});
+
+describe('engine: бюджет устройства и вытеснение (E2-S6, AC2, AC5, AC6)', () => {
+  it('stops starting requests when the content budget is exhausted (AC6)', async () => {
+    const harness = await setup({
+      notes: 2,
+      steps: [...okSteps(idsOf(2, 1, 2)), ...okSteps(idsOf(2, 1, 2))],
+    });
+    // Предел меньше, чем весит окно: вытеснять некого — обе строки в окне.
+    const engine = harness.engine({ contentBudgetBytes: 1, concurrency: 1 });
+
+    await engine.update(idsOf(2, 1, 2));
+    await engine.drain();
+
+    const diagnostics = harness.diagnostics.getSnapshot();
+
+    expect(diagnostics.budgetExhausted).toBe(true);
+    // Обе строки защищены окном: ни одна не удалена (AC6).
+    expect(diagnostics.snapshotRows).toBe(2);
+
+    const requestsAfterFirstPass = harness.transport.requests.length;
+
+    // Новая область (как после перезапуска): для неё заметки не «завершены», и
+    // единственное, что мешает запросам, — исчерпанный бюджет (AC6).
+    const second = harness.engine({ contentBudgetBytes: 1, concurrency: 1 });
+    await second.update(idsOf(2, 1, 2));
+    await second.drain();
+
+    expect(harness.transport.requests).toHaveLength(requestsAfterFirstPass);
+    expect(second.getSnapshot().stoppedReason).toBe('budget');
+  });
+
+  it('clears the exhausted flag on foreground and allows requests again (AC6)', async () => {
+    const listeners = new Set<(state: string) => void>();
+    let current = 'active';
+    const appState: AppStateLike = {
+      get currentState(): string | null {
+        return current;
+      },
+      addEventListener(_type, listener) {
+        listeners.add(listener);
+
+        return {
+          remove: () => {
+            listeners.delete(listener);
+          },
+        };
+      },
+    };
+    const emit = (state: string): void => {
+      current = state;
+
+      for (const listener of Array.from(listeners)) {
+        listener(state);
+      }
+    };
+
+    const harness = await setup({
+      notes: 2,
+      steps: [...okSteps(idsOf(2, 1, 2)), ...okSteps(idsOf(2, 1, 2))],
+    });
+    const engine = harness.engine({ contentBudgetBytes: 1, concurrency: 1, appState });
+
+    await engine.update(idsOf(2, 1, 2));
+    await engine.drain();
+
+    expect(harness.diagnostics.getSnapshot().budgetExhausted).toBe(true);
+
+    emit('background');
+    emit('active');
+    await flush();
+
+    expect(harness.diagnostics.getSnapshot().budgetExhausted).toBe(false);
+
+    // Флаг снят — новая область снова ходит в сеть: запрет был «до foreground»,
+    // а не «навсегда» (AC6).
+    const second = harness.engine({ contentBudgetBytes: 1, concurrency: 1 });
+    await second.update(idsOf(2, 1, 2));
+    await second.drain();
+
+    expect(harness.transport.requests.length).toBeGreaterThan(2);
+  });
+
+  it('re-downloads an evicted note and restores its title (AC5)', async () => {
+    const harness = await setup({
+      notes: 2,
+      steps: [...okSteps(idsOf(2, 1, 2)), ...okSteps(idsOf(2, 1, 2))],
+    });
+
+    const first = harness.engine({ concurrency: 1 });
+    await first.update(idsOf(2, 1, 2));
+    await first.drain();
+    first.dispose();
+
+    const downloaded = await harness.database.driver.getAll<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM yjs_snapshot',
+    );
+
+    expect(downloaded[0]?.total).toBe(2);
+
+    // Бюджет 1 байт: обе строки вытеснены, состояние — `unavailable`.
+    await enforceContentBudget(harness.database.driver, { budgetBytes: 1 });
+
+    expect(
+      await harness.database.driver.getAll<{ total: number }>(
+        'SELECT COUNT(*) AS total FROM yjs_snapshot',
+      ),
+    ).toEqual([{ total: 0 }]);
+
+    // Повторный префетч окна возвращает снапшот и заголовок (AD-55, AC5):
+    // `EVICTED` не терминален, поэтому заметка снова попадает в окно.
+    const second = harness.engine({ concurrency: 1 });
+    await second.update(idsOf(2, 1, 2));
+    await second.drain();
+
+    expect(harness.writer.titles.get('note-01')).toBe(titleFor('note-01'));
+
+    const rows = await harness.database.driver.getAll<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM yjs_snapshot',
+    );
+
+    expect(rows[0]?.total).toBe(2);
   });
 });

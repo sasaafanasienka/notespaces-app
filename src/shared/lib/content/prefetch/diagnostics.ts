@@ -44,6 +44,22 @@ export interface PrefetchDiagnosticsSnapshot {
   readonly sessionBytes: number;
   /** Предел бюджета сессии, байт (AC3). */
   readonly sessionBudgetBytes: number;
+  /**
+   * Занято контентом на устройстве, байт (E2-S6, AC1).
+   *
+   * Это бюджет устройства (`CONTENT_BUDGET_BYTES`, 64 MiB), а не сессии: число
+   * приходит из учёта по `length(state)` и обновляется там, где вытеснение
+   * принимает решение. Панель не считает его сама — экран не читает базу (AD-50).
+   */
+  readonly contentBytes: number;
+  /** Число строк снапшота: сколько заметок держат контент (AC9). */
+  readonly snapshotRows: number;
+  /** Предел бюджета устройства, байт (AD-55). */
+  readonly contentBudgetBytes: number;
+  /** Сколько заметок вытеснило последнее вытеснение; `null` — его ещё не было. */
+  readonly lastEvictedNotes: number | null;
+  /** Бюджет исчерпан, кандидатов нет: prefetch стоит до foreground (AC6). */
+  readonly budgetExhausted: boolean;
 }
 
 /** Писатель счётчиков: методы вызывает только очередь и хук. */
@@ -64,6 +80,8 @@ export interface PrefetchDiagnostics {
   stopped(reason: 'budget' | 'cancelled' | null): void;
   /** Зеркало бюджета сессии для снимка. */
   session(spentBytes: number, budgetBytes: number): void;
+  /** Зеркало бюджета устройства и последнего вытеснения (E2-S6, AC9). */
+  contentBudget(snapshot: ContentBudgetDiagnostics): void;
   /** Полный сброс: новая область (монтаж экрана) или logout. */
   reset(): void;
 }
@@ -85,7 +103,27 @@ function emptySnapshot(): PrefetchDiagnosticsSnapshot {
     stoppedReason: null,
     sessionBytes: 0,
     sessionBudgetBytes: 0,
+    contentBytes: 0,
+    snapshotRows: 0,
+    contentBudgetBytes: 0,
+    lastEvictedNotes: null,
+    budgetExhausted: false,
   };
+}
+
+/**
+ * Зеркало бюджета устройства для снимка (E2-S6, AC9).
+ *
+ * Отдельный тип, а не параметры по месту: вытеснение публикует все числа одним
+ * присваиванием, иначе панель могла бы показать байты одного прохода вместе с
+ * результатом другого.
+ */
+export interface ContentBudgetDiagnostics {
+  readonly bytes: number;
+  readonly snapshotRows: number;
+  readonly budgetBytes: number;
+  readonly evictedNotes: number | null;
+  readonly exhausted: boolean;
 }
 
 /** Создаёт независимый набор счётчиков (у тестов — свой, у приложения — общий). */
@@ -159,6 +197,17 @@ export function createPrefetchDiagnostics(): PrefetchDiagnostics {
 
     session(spentBytes: number, budgetBytes: number): void {
       emit({ ...snapshot, sessionBytes: spentBytes, sessionBudgetBytes: budgetBytes });
+    },
+
+    contentBudget(next: ContentBudgetDiagnostics): void {
+      emit({
+        ...snapshot,
+        contentBytes: next.bytes,
+        snapshotRows: next.snapshotRows,
+        contentBudgetBytes: next.budgetBytes,
+        lastEvictedNotes: next.evictedNotes ?? snapshot.lastEvictedNotes,
+        budgetExhausted: next.exhausted,
+      });
     },
 
     reset(): void {

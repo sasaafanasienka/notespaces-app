@@ -14,9 +14,12 @@
 import { DatabaseSync } from 'node:sqlite';
 
 import type { DbHandle, SqlDriver, SqlParams } from './driver';
+import { createWriterQueue } from './writerQueue';
 
 /** Обёртка над `node:sqlite`, приводящая его синхронный API к `SqlDriver`. */
 class NodeSqlDriver implements SqlDriver {
+  private readonly exclusive = createWriterQueue();
+
   constructor(private readonly database: DatabaseSync) {}
 
   async exec(sql: string): Promise<void> {
@@ -34,21 +37,25 @@ class NodeSqlDriver implements SqlDriver {
   async withExclusiveTransaction<T>(
     task: (tx: SqlDriver) => Promise<T>,
   ): Promise<T> {
-    this.database.exec('BEGIN IMMEDIATE');
+    // Очередь писателя (AD-25): второе `BEGIN IMMEDIATE` на том же соединении
+    // иначе попадает внутрь первой транзакции и падает, а не ждёт.
+    return this.exclusive(async () => {
+      this.database.exec('BEGIN IMMEDIATE');
 
-    try {
-      const result = await task(this);
-      this.database.exec('COMMIT');
-      return result;
-    } catch (error) {
       try {
-        this.database.exec('ROLLBACK');
-      } catch {
-        // Откат мог уже произойти (например, SQLite закрыл транзакцию сам);
-        // исходная ошибка важнее и не должна быть затёрта ошибкой отката.
+        const result = await task(this);
+        this.database.exec('COMMIT');
+        return result;
+      } catch (error) {
+        try {
+          this.database.exec('ROLLBACK');
+        } catch {
+          // Откат мог уже произойти (например, SQLite закрыл транзакцию сам);
+          // исходная ошибка важнее и не должна быть затёрта ошибкой отката.
+        }
+        throw error;
       }
-      throw error;
-    }
+    });
   }
 }
 
