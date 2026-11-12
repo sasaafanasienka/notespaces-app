@@ -47,14 +47,14 @@ tail персистится до отправки и компактится то
 | E3-S2 | `5a28e8b` `feat(E3-S2): realtime ticket, socket URL and ticket redaction` | Тикет: 43 символа, ≤60 с, query-only URL, без кеша/логов, redaction, типизированные отказы |
 | E3-S2 (фиксы) | `3f4d0c6` `fix(E3-S2): review follow-ups - epoch before parse, strict ticket pattern, BLOB scan` | `epoch` до разбора, строгий паттерн, скан BLOB |
 | E3-S3 | `36dae98` `feat(E3-S3): realtime engine - one socket per note, frames, close codes, backoff, epoch` | Движок: один сокет на `(userId, noteId)`, кадры, таблица кодов, backoff 250–30 000 full jitter, epoch |
-| E3-S3 (пост-фикс) | `fix(E3-S3): reconnect on local transport closures (1006/1005/1001/1015)` | Авиарежим закрывает сокет локальным `1006`: теперь это backoff-переподключение, а не `UNKNOWN_CLOSE_CODE`/`stop` |
+| E3-S3 (пост-фикс) | `3d75627` `fix(E3-S3): reconnect on local transport closures (1006/1005/1001/1015)` | Авиарежим закрывает сокет локальным `1006`: теперь это backoff-переподключение, а не `UNKNOWN_CLOSE_CODE`/`stop` |
 | E3-S4 | `292b4f8` `feat(E3-S4): durable tail, snapshot+tail by seq, generation quarantine` | Миграция v3 `yjs_updates`, «персист → отправка», снапшот+tail, карантин generation |
 | E3-S5 | `72dd1e4` `feat(E3-S5): compact tail by durable state vector - coverage at DV, acked before merge, no timer` | Компакция только по DV, `acked=1` до переноса, без таймера |
 | E3-S6 | `6e5c62d` `feat(E3-S6): open note read-only screen - native Y.XML render, realtime indicator, loading/error/unavailable` | Экран открытой заметки: нативный рендер, индикатор, `loading`/`error`/`unavailable` |
 | E3-S6 (пост-фикс) | `45e28f3` `fix(E3-S6): restore principal after a degraded refresh so realtime has a userId` | Принципал после DEGRADED-старта (сокет получает `userId`) |
 | E3-S7 | `33371f4` `feat(E3-S7): conformance - convergence, limits, close codes, fixtures` | Сходимость, лимиты до отправки, таблица кодов, фикстуры |
 | E3-S8 | `578b9bf` `docs(E3-S8): epic acceptance - live update, close codes, gates and final report` | Приёмка: скрипт второго клиента, staging, устройство, § S3.4, этот отчёт |
-| E3-S8 (пост-фикс) | `docs(E3-S8): re-run the break scenario after the 1006 reconnect fix` | Повторный прогон разрыва/восстановления, обновлённые числа и этот отчёт |
+| E3-S8 (пост-фикс) | `e10277e` `docs(E3-S8): re-run the break scenario after the 1006 reconnect fix` | Повторный прогон разрыва/восстановления, обновлённые числа и этот отчёт |
 
 Каждая стори — отдельный коммит с её id (NFR6); пуша в remote не было (ограничение приёмки).
 Пост-фиксы — следствие приёмки: `1006` (локальное закрытие транспорта) и принципал после
