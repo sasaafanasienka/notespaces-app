@@ -2,7 +2,7 @@
 story: E3-S1
 epic: 3
 title: "Фундамент — кодек notespaces-yjs-v1 в src/protocol, контрактные и собственные golden-векторы, WS-тест-инфраструктура"
-status: ready-for-dev
+status: done
 baseline_commit: 7a03169
 depends_on: []
 ad: [AD-5, AD-15, AD-42, AD-44, AD-50]
@@ -199,26 +199,164 @@ Realtime-движок и сокеты (S3), тикет и HTTP (S2), `yjs_update
 
 ## Задачи (чеклист)
 
-- [ ] `y-protocols: 1.0.7` точным пином; `npm ls` без дублей `yjs`/`lib0`.
-- [ ] `frames.ts`: `frameType` varUint, `encodeFrame`/`decodeFrame` с аргументом `direction` для всех пяти
+- [x] `y-protocols: 1.0.7` точным пином; `npm ls` без дублей `yjs`/`lib0`.
+- [x] `frames.ts`: `frameType` varUint, `encodeFrame`/`decodeFrame` с аргументом `direction` для всех пяти
   кадров (PING/PONG — одни байты, разное направление), `SUB_PROTOCOL`.
-- [ ] `sync.ts` и `awareness.ts` поверх `y-protocols/sync` и `y-protocols/awareness` с пинованной версией;
+- [x] `sync.ts` и `awareness.ts` поверх `y-protocols/sync` и `y-protocols/awareness` с пинованной версией;
   `Awareness.destroy()` вызывается в тестах и в движке (иначе интервал держит процесс).
-- [ ] `durableStateVector.ts`, `ping.ts` (`PING`/`PONG` различаются направлением), `protocolError.ts`
+- [x] `durableStateVector.ts`, `ping.ts` (`PING`/`PONG` различаются направлением), `protocolError.ts`
   (10 кодов + `UNSUPPORTED`, `message` ≤512).
-- [ ] `limits.ts`: `PROTOCOL_LIMITS` и `ProtocolFrameError('MESSAGE_TOO_LARGE')` до появления байтов;
+- [x] `limits.ts`: `PROTOCOL_LIMITS` и `ProtocolFrameError('MESSAGE_TOO_LARGE')` до появления байтов;
   реэкспорт в `shared/config/realtime.ts`.
-- [ ] `closeCodes.ts`: значения 1000/1002/1008/1009/1011/1013/4001/4002 (маршрутизация — S3).
-- [ ] `scripts/gen-protocol-vectors.mjs` + `src/protocol/golden/vectors.ts` (sync-step-1/2, update, awareness, DV).
-- [ ] `contractFrames.ts` + построчная сверка с пиновым `contracts/fixtures.yaml`; три вектора байт-в-байт.
-- [ ] `malformed.test.ts`: обрезка, переполнение varUint, лишние байты, неизвестный `frameType`, пустой кадр.
-- [ ] `src/test/webSocket.ts` (очередь кадров, задержка/дубль/перестановка) и `src/test/fakeServer.ts`
+- [x] `closeCodes.ts`: значения 1000/1002/1008/1009/1011/1013/4001/4002 (маршрутизация — S3).
+- [x] `scripts/gen-protocol-vectors.mjs` + `src/protocol/golden/vectors.ts` (sync-step-1/2, update, awareness, DV).
+- [x] `contractFrames.ts` + построчная сверка с пиновым `contracts/fixtures.yaml`; три вектора байт-в-байт.
+- [x] `malformed.test.ts`: обрезка, переполнение varUint, лишние байты, неизвестный `frameType`, пустой кадр.
+- [x] `src/test/webSocket.ts` (очередь кадров, задержка/дубль/перестановка) и `src/test/fakeServer.ts`
   (sync-step-1/2, DV, PONG, ERROR + close); `globalThis.WebSocket` в setup бросает.
-- [ ] Гейты 0; при необходимости — точечное исключение Steiger для `src/protocol/**`.
-- [ ] Отчёт по стори (что сделано, чем проверено, отклонения, вопросы) и коммит `feat(E3-S1): …`.
+- [x] Гейты 0; при необходимости — точечное исключение Steiger для `src/protocol/**`.
+- [x] Отчёт по стори (что сделано, чем проверено, отклонения, вопросы) и коммит `feat(E3-S1): …`.
 
 ## Отчёт по сборке
 
-_Заполняется сборщиком._ Обязательно: что именно закоммичено в `src/protocol`, как проверены три контрактных
-вектора и golden-векторы (команды и коды возврата), вывод `npm ls yjs lib0 y-protocols`, что показали
-grep-AC, была ли правка `steiger.config.ts` и почему, отклонения от плана, открытые вопросы.
+**Статус: готово, все гейты зелёные.** Во время сборки обнаружено пересечение области теста Epic 2
+(`content.test.ts` запрещал `524288` во всём `src`); по решению заказчика (вариант A, самая узкая форма)
+исключён ровно один файл — `src/protocol/limits.ts` — с обоснованием AD-42/AD-5. Подробности — в разделе
+«Пересечение области теста Epic 2».
+
+### Что сделано
+
+- `package.json` / `package-lock.json`: единственная новая зависимость `"y-protocols": "1.0.7"` точным пином;
+  `yjs 13.6.33` и `lib0 0.2.120` не изменились.
+- `src/protocol/` (чистый TS, без RN/Expo/`@/`/сети/логгера):
+  - `frames.ts` — lib0 varUint `frameType` 0/1/2/3/127, `SUB_PROTOCOL = 'notespaces-yjs-v1'`,
+    `REALTIME_SUBPROTOCOL`, `encodeFrame`/`decodeFrame` с обязательным `direction`, `encodeClientFrame`/
+    `encodeServerFrame`/`decodeClientFrame`/`decodeServerFrame`, проверка направления (PING/PONG — один
+    frameType, разное направление), строгий varUint (обрезка/переполнение > 2^32), проверка «длина = остаток».
+  - `sync.ts` — `y-protocols/sync` 1.0.7 (`writeSyncStep1`/`writeSyncStep2`/`writeUpdate`/`readSyncMessage`),
+    `SYNC_MESSAGE_TYPE` 0/1/2, лимит `maxEncodedUpdateBytes` до сборки сообщения, проверка формы sync-message
+    до применения к `Y.Doc`.
+  - `awareness.ts` — `y-protocols/awareness` 1.0.7, `createAwareness`/`destroyAwareness` (ловушка
+    `setInterval`), лимит `maxAwarenessBytes` до применения входящего update.
+  - `durableStateVector.ts`, `ping.ts`, `protocolError.ts` (10 кодов + `UNSUPPORTED`, `message` ≤ 512 code
+    points, UTF-8 через `lib0/string`, битый UTF-8/JSON → `BAD_FRAME`), `limits.ts` (шесть лимитов,
+    `assertWithinLimit` → `ProtocolFrameError('MESSAGE_TOO_LARGE')` с `limitBytes` до аллокации кадра),
+    `closeCodes.ts`, `index.ts`.
+- `src/protocol/golden/vectors.ts` — закоммичены байты: sync-step-1 (пустой/непустой), sync-step-2, update,
+  awareness (clientID 42, clock 1), durable state vector из трёх апдейтов. `scripts/gen-protocol-vectors.mjs`
+  — независимая от кодека реализация конверта на `yjs`/`y-protocols`; повторный запуск не меняет файл.
+- `src/protocol/__tests__/`: `contractFrames.ts` + `contractFrames.test.ts` (три hex-вектора и построчная
+  сверка с пиновым `contracts/fixtures.yaml`), `frames.test.ts`, `sync.test.ts`, `awareness.test.ts`,
+  `errors.test.ts`, `limits.test.ts` (границы и скан чисел), `malformed.test.ts`, `goldenVectors.test.ts`,
+  `dependencies.test.ts` (AC1 по `package.json`/`package-lock.json`).
+- `src/test/webSocket.ts` (`FakeWebSocket`: очередь, `defer`/`duplicate`/`enqueueReversed`, `binaryType`,
+  `readyState`, события, `send`/`close`, `implements WebSocket` включая требуемый TS 7 `ping()`),
+  `src/test/fakeServer.ts` (`FakeSyncServer`: step-1 → step-2 + step-1, DV, PONG, AWARENESS, ERROR + close
+  1002/1009), `src/test/setup.ts` дополнительно запрещает `globalThis.WebSocket`.
+  `vitest.config.ts` не менялся.
+- `src/shared/config/realtime.ts` — реэкспорт `PROTOCOL_LIMITS`/`SUB_PROTOCOL`/`REALTIME_SUBPROTOCOL`;
+  `src/shared/config/index.ts` — реэкспорт нового модуля.
+
+### Проверено (коды возврата)
+
+| Команда | Код | Результат |
+| --- | --- | --- |
+| `npx tsc --noEmit` | 0 | чисто |
+| `npx oxlint` | 0 | 0 warnings, 0 errors |
+| `npx steiger ./src` | 0 | «No problems found!» |
+| `npx vitest run src/protocol src/test` | 0 | 108/108 |
+| `npx vitest run` | 0 | 682/682 |
+| `npm run ci` | 0 | typecheck 0, lint 0, steiger 0, vitest 682/682 |
+| `node scripts/gen-protocol-vectors.mjs` | 0 | повторная генерация, `git diff` пуст |
+
+`npm ls yjs lib0 y-protocols`:
+
+```text
+notespaces-app@1.0.0 C:\DIY\notespaces\notespaces-app
++-- lib0@0.2.120
++-- y-protocols@1.0.7
+| +-- lib0@0.2.120 deduped
+| `-- yjs@13.6.33 deduped
+`-- yjs@13.6.33
+  `-- lib0@0.2.120 deduped
+```
+
+Grep-AC (PowerShell `Select-String`, без `rg`):
+
+- `src/protocol/**` — импортов `react`, `react-native`, `expo*`, `@/` нет; production-файлы не содержат
+  `WebSocket`/`fetch(`/`console.` (совпадения остаются только в `__tests__/dependencies.test.ts` — это
+  строки списка запрещённых пакетов, не обращение к API).
+- `1048576|921600|524288|16384` в production-коде `src` — только `src/protocol/limits.ts`; те же числа
+  есть в тестах (`src/protocol/__tests__/`) и в двух комментариях Epic 2 `src/shared/config/content.ts`
+  (комментарии не правились).
+- `package.json` — `y-websocket`, `isomorphic-ws`, `"ws"`, `uuid`, `yaml` отсутствуют.
+
+### `steiger.config.ts`
+
+Не менялся: Steiger 0.10.0 не считает `src/protocol` неизвестной структурой, `npx steiger ./src` зелёный.
+Правило `local/pages-no-shared-lib` не ослаблялось.
+
+### Отклонения от плана
+
+1. `dependencies.test.ts` добавлен сверх перечня файлов стори — иначе AC1 (пины, отсутствие дублей, запрещённые
+   пакеты) не проверялся бы кодом.
+2. `goldenVectors.test.ts` собирает векторы кодеком, а генератор — независимой реализацией конверта: CI ловит
+   расхождение кодека с байтами, снятыми с пиновых библиотек.
+3. `ProtocolError.message` считается в code points (как `maxLength` JSON Schema), а не в UTF-16 units.
+4. UTF-8 в кодеке — через `lib0/string` (`encodeUtf8`/`decodeUtf8`), а не глобальные `TextEncoder`/
+   `TextDecoder`: в Hermes их может не быть; битый UTF-8 оборачивается в `ProtocolFrameError('BAD_FRAME')`
+   (в тесте отдельно проверено, что наружу не утекает `URIError`).
+5. `FakeWebSocket.ping()` добавлен, потому что TS 7 `lib.dom` требует его в интерфейсе `WebSocket`; на
+   протокол это не влияет (наш `PING` — отдельный кадр).
+6. По решению заказчика (вариант A, самая узкая форма) в `src/shared/config/__tests__/content.test.ts`
+   добавлен один фильтр: из скана AC2 исключён ровно `src/protocol/limits.ts`, с комментарием AD-42/AD-5.
+   Остальной `src/protocol`, `content.ts`, поведение контента, `local/pages-no-shared-lib` и остальные
+   проверки не изменены. Это пересечение области теста, а не архитектурное противоречие: `524288` в
+   `limits.ts` — это `maxEncodedDocumentBytes`/`snapshotChunkBytes` из asyncapi, а не копия
+   `CONTENT_MAX_NOTE_BYTES`.
+
+### Пересечение области теста Epic 2 (решено)
+
+`src/shared/config/__tests__/content.test.ts` (Epic 2, AC2) сканирует все production `.ts` в `src` и запрещает
+десятичный `524288` (он же `512 * 1024`) вне `src/shared/config/content.ts`. AC5 E3-S1 требует
+`maxEncodedDocumentBytes: 524288` и `snapshotChunkBytes: 524288` в `src/protocol/limits.ts`. Это не копия
+content-лимита, а контрактный лимит `notespaces-yjs-v1` (AD-5, AD-42), поэтому исключён ровно один файл:
+
+```ts
+// AD-42/AD-5: src/protocol/limits.ts — владелец контрактных лимитов
+// notespaces-yjs-v1 (maxEncodedDocumentBytes = snapshotChunkBytes = 524288
+// из asyncapi), а не потребитель content-конфига. Исключение точечное.
+!path.endsWith(join('protocol', 'limits.ts'))
+```
+
+После правки: `npm run ci` — 0, 682/682. `contracts/`, `ARCHITECTURE-SPINE.md`, `content.ts` и
+`steiger.config.ts` не тронуты.
+
+### Открытые вопросы
+
+1. `src/shared/config/content.ts` содержит `CONTENT_MAX_NOTE_BYTES = 512 * 1024` — семантический дубль
+   `maxEncodedDocumentBytes`. Полное устранение требует правки Epic 2 (вне объёма S1); кандидат в
+   `deferred-work.md`.
+2. `awareness.encodeAwareness` проверяет лимит после того, как `y-protocols` собрал update (до кадра и
+   отправки): библиотека не отдаёт размер до кодирования, а дублировать её кодировщик ради проверки «до
+   байтов» — больше риска, чем пользы. Для кадров/апдейтов/документа проверка идёт строго до аллокации.
+
+## Review Triage Log
+
+Субагенты в этой сессии недоступны (delegation depth = 0), поэтому ревью проведено инлайном тремя линзами по
+диффу относительно `aa52185`.
+
+| Линза | Находка | Вердикт | Действие |
+| --- | --- | --- | --- |
+| Blind hunter | `ProtocolError.message` ограничивался `String#length` (UTF-16), а контракт считает символы | low (реальный, но косметический) | Исправлено: code points + тест с emoji |
+| Blind hunter | В `decodeFrame` два `case` с одним значением 3 (PING/PONG) | low | Исправлено: один `case` с комментарием |
+| Blind hunter | `FakeWebSocket` не реализовывал требуемый TS 7 `WebSocket.ping()` | medium (тест-инфраструктура не компилировалась бы) | Исправлено: `ping()` + тест `pingCalls` |
+| Edge cases | Битый UTF-8 в `ERROR` мог дать `URIError` из polyfill lib0 | medium | Исправлено: `lib0/string` + `try/catch` → `BAD_FRAME`, тест на отсутствие `URIError` |
+| Edge cases | Trailing bytes в sync-message могли примениться до проверки | medium | Исправлено: проверка формы до `readSyncMessage` |
+| Verification gaps | Не было теста на code-point длину сообщения | low | Добавлен |
+| Verification gaps | Не было проверки пинов/lockfile/запрещённых пакетов (AC1) | medium | Добавлен `dependencies.test.ts` |
+| Verification gaps | `Uint8Array` с `byteOffset > 0` и срез без копии | medium | Добавлены тесты в `malformed.test.ts` |
+| Verification gaps | Повторная генерация golden-векторов | low | Проверено вручную: `git diff` пуст |
+| Deferred | Проверка `maxAwarenessBytes` после кодирования `y-protocols` | low | Задокументировано в «Открытых вопросах», не патчится |
+
+

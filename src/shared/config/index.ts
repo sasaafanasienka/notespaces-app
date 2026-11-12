@@ -25,3 +25,5 @@ export {
   JWT_AUDIENCE,
   JWT_ISSUER,
 } from './env';
+export { PROTOCOL_LIMITS, type ProtocolLimitName } from './realtime';
+export { REALTIME_SUBPROTOCOL, SUB_PROTOCOL } from './realtime';

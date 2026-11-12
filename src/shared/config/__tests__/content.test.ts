@@ -159,7 +159,14 @@ describe('content limits', () => {
 
   it('keeps the limit literals out of consumer code (AC2)', () => {
     const files = collectSourceFiles(SRC_ROOT).filter(
-      (path) => !path.endsWith(join('config', 'content.ts')),
+      (path) =>
+        !path.endsWith(join('config', 'content.ts')) &&
+        // AD-42/AD-5: `src/protocol/limits.ts` — владелец контрактных лимитов
+        // `notespaces-yjs-v1` (`maxEncodedDocumentBytes` = `snapshotChunkBytes` =
+        // 524288 из asyncapi), а не потребитель content-конфига. Исключение
+        // точечное — ровно этот файл; сканирование остального `src/protocol`
+        // и правило `local/pages-no-shared-lib` не ослабляются.
+        !path.endsWith(join('protocol', 'limits.ts')),
     );
 
     expect(files.length).toBeGreaterThan(0);
