@@ -18,24 +18,26 @@
  * импортирует `entities/session` (AD-50).
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { createApiClient, createFetchTransport, type HttpTransport } from '@/shared/api';
 import {
   getContentDiagnostics,
+  readContentUnavailableReason,
   resetContentAvailability,
   resetContentDiagnostics,
   subscribeTitleWrites,
   type AppStateLike,
   type NoteContentClient,
 } from '@/shared/lib/content';
-import { openAppDatabase, type Db } from '@/shared/lib/storage';
+import { openAppDatabase, type Db, type NoteProjection } from '@/shared/lib/storage';
 
 import {
   createContentPrefetchEngine,
   type ContentPrefetchEngine,
 } from './contentPrefetch';
 import { deviceAppState } from './deviceAppState';
+import { resolveNoteRowContentState, type NoteRowContentState } from './noteRowFormat';
 import type { NoteContentAuth } from './useNoteContent';
 
 /** Параметры хука (AC9). */
@@ -87,6 +89,23 @@ export interface NoteContentPrefetchResult {
   readonly windowSize: number;
   /** Запросов в очереди прямо сейчас (диагностика, AC8). */
   readonly pending: number;
+  /**
+   * Растёт, когда меняется реестр недоступности контента (AC2).
+   *
+   * Отметки `unavailable` живут в памяти контентного слоя и меняются по ходу
+   * пачки prefetch, не меняя ни `titles`, ни размер окна. Без этого счётчика
+   * строка осталась бы «ещё не скачано» после того, как сервер уже ответил
+   * отказом, и подпись была бы неверной.
+   */
+  readonly availabilityEpoch: number;
+  /**
+   * Состояние контента строки: `loaded` | `missing` | `unavailable` (AC2).
+   *
+   * Читает только локальное состояние (проекция и реестр недоступности) — в
+   * сеть не ходит (AC1). Функция, а не карта: строку состояния нужно считать
+   * для того, что экран уже прочитал, и не держать второй список id.
+   */
+  contentStateFor(note: NoteProjection): NoteRowContentState;
 }
 
 const EMPTY_VISIBLE: readonly string[] = [];
@@ -154,6 +173,9 @@ export function useNoteContentPrefetch(
   );
   const [pending, setPending] = useState(0);
   const [windowSize, setWindowSize] = useState(0);
+  // Счётчик состояния контента (AC2): отметки недоступности меняются вне
+  // `titles` и вне размера окна, поэтому нужен явный повод перерисовать строки.
+  const [availabilityEpoch, setAvailabilityEpoch] = useState(0);
   const windowIds = useRef<ReadonlySet<string>>(new Set());
 
   // Заголовки пишет только контентный слой (AD-26); подписка — единственный
@@ -219,6 +241,7 @@ export function useNoteContentPrefetch(
     if (!enabled) {
       windowIds.current = new Set();
       setWindowSize(0);
+      setAvailabilityEpoch((epoch) => epoch + 1);
       void engine.update([]);
 
       return;
@@ -234,6 +257,9 @@ export function useNoteContentPrefetch(
       windowIds.current = new Set(ids);
       setWindowSize(ids.length);
       setPending(engine.getSnapshot().pending);
+      // Окно сменилось: у новых id могла уже стоять отметка недоступности из
+      // прошлых проходов (AC2), поэтому состояние контента пересчитывается.
+      setAvailabilityEpoch((epoch) => epoch + 1);
 
       if (ids.length === 0) {
         return;
@@ -267,6 +293,10 @@ export function useNoteContentPrefetch(
         }
 
         setPending(engine.getSnapshot().pending);
+        // Пачка закончилась: за время неё контентный слой мог пометить заметку
+        // недоступной (`404`, guard схемы, слишком крупный ответ, вытеснение).
+        // Подписи строк обязаны это увидеть (AC2).
+        setAvailabilityEpoch((epoch) => epoch + 1);
       });
     });
 
@@ -277,5 +307,30 @@ export function useNoteContentPrefetch(
     // массив приходит новым объектом на каждый кадр прокрутки.
   }, [engine, enabled, visibleKey, revision]);
 
-  return { titles, windowSize, pending };
+  /**
+   * Состояние контента строки для списка (AC2).
+   *
+   * Только чтение: проекция (`notes.title`), реестр недоступности контентного
+   * слоя и заголовки, записанные в этой сессии. Ни базы, ни сети — поэтому
+   * список из 25 строк не стоит ни одного запроса (AC1).
+   *
+   * `availabilityEpoch` в зависимостях — не «лишняя»: он и есть повод
+   * пересоздать функцию, когда отметки недоступности изменились, не тронув ни
+   * `titles`, ни размер окна. Список реагирует на идентичность функции, поэтому
+   * без счётчика подпись строки осталась бы прежней.
+   */
+  const resolveContentStateFor = useCallback(
+    (note: NoteProjection): NoteRowContentState => {
+      void availabilityEpoch;
+
+      return resolveNoteRowContentState({
+        unavailable: readContentUnavailableReason(note.id, note.noteGeneration) !== null,
+        sessionTitle: titles.get(note.id),
+        projectedTitle: note.title,
+      });
+    },
+    [titles, availabilityEpoch],
+  );
+
+  return { titles, windowSize, pending, availabilityEpoch, contentStateFor: resolveContentStateFor };
 }

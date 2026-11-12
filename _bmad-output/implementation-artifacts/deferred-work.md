@@ -8,3 +8,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/stories/E1-S6-notes-list-screen.md`
   summary: Кнопка «Повторить» на экране списка не помогает, если упало открытие базы (например, схема новее приложения): `openAppDatabase` кэширует отклонённый промис до перезапуска процесса.
   evidence: `src/shared/lib/storage/db/openDatabase.ts` хранит `appDatabase` вместе с отказом (`appDatabase ??= openApplicationDatabase()`), поэтому повторный вызов в том же процессе возвращает тот же rejected promise. UI-повтор после такой ошибки гарантированно упадёт снова; чтобы кнопка имела смысл, нужен сброс кэша соединения в движке хранилища (Story 1.4/1.5) либо классификация ошибок и отдельный текст «перезапустите приложение». Найдено на ревью E1-S6.
+
+- source_spec: `_bmad-output/implementation-artifacts/epic-2/stories/E2-S7-notes-list-ui-and-offline-states.md`
+  summary: Показать состояние строки `unavailable` («контент не загружен, нужна сеть») на устройстве, а не только в тестах.
+  evidence: На приёмочном стенде `unavailable` недостижим: при 25 заметках и бюджете 64 MiB вытеснения нет (`evicted=0`), staging отдаёт `200`/`304`, заметки с `404` в аккаунте нет. Подпись и `testID note-row-content-unavailable` проверены только `noteRowFormat.test.ts` и проводкой `contentStateFor` в `useNoteContentPrefetch`; E2-S8 может воспроизвести состояние синтетически (приёмочный сценарий вытеснения на малом бюджете или одноразовая заметка с `404`) и приложить `uiautomator dump`.

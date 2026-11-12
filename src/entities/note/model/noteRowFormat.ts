@@ -149,3 +149,130 @@ export function formatNoteTitle(
 
   return title === '' ? formatNotePlaceholder(note, options) : title;
 }
+
+/**
+ * Состояние контента строки, каким его видит список (AC2, UX-DR2).
+ *
+ * Значения совпадают с `NoteContentState` контентного слоя, но объявлены здесь
+ * заново: `pages` не импортируют `shared/lib`, а строка списка — публичный тип
+ * среза `entities/note`. Расхождение поймает `tsc`: `resolveNoteRowContentState`
+ * возвращает именно этот тип, а `entities/note/model/useNoteContent` типизирован
+ * контентным слоем.
+ */
+export type NoteRowContentState = 'loaded' | 'missing' | 'unavailable';
+
+/** Пометка под заголовком: текст и `testID` для проверки на устройстве (AC2). */
+export interface NoteRowContentNotice {
+  /** `testID` пометки: по нему `uiautomator dump` подтверждает состояние (AC7). */
+  readonly testID: string;
+  /** Текст пометки; пустым не бывает — пустая пометка была бы дырой в вёрстке. */
+  readonly text: string;
+}
+
+/**
+ * Подписи «контент не загружен» (AC2).
+ *
+ * Две разные подписи, а не одна, потому что причины разные и возможности
+ * пользователя разные: `missing` — «ещё не скачано, подождите следующего окна
+ * префетча», `unavailable` — «контент вытеснен или недоступен, без сети его не
+ * вернуть» (AD-47, AD-55). Различимость закреплена `testID`: проверка на
+ * устройстве не должна зависеть от формулировки текста.
+ */
+export const NOTE_ROW_CONTENT_NOTICES = {
+  missing: {
+    testID: 'note-row-content-missing',
+    text: 'контент не загружен',
+  },
+  unavailable: {
+    testID: 'note-row-content-unavailable',
+    text: 'контент не загружен, нужна сеть',
+  },
+} as const satisfies Readonly<Record<'missing' | 'unavailable', NoteRowContentNotice>>;
+
+/**
+ * Пометка для состояния контента; `null` — контент скачан, пометки нет (AC2).
+ *
+ * Возвращает объект той же ссылки из константы: строка списка перерисовывается
+ * на каждом кадре прокрутки, и лишний объект на строку здесь не нужен.
+ */
+export function formatNoteContentNotice(
+  contentState: NoteRowContentState,
+): NoteRowContentNotice | null {
+  if (contentState === 'loaded') {
+    return null;
+  }
+
+  return NOTE_ROW_CONTENT_NOTICES[contentState];
+}
+
+/**
+ * Готовая строка списка: что показать и какую пометку добавить (AC2).
+ *
+ * Одна чистая функция на оба решения, чтобы у строки не было двух источников
+ * правды: заголовок и пометка описывают одно и то же состояние контента.
+ */
+export interface NoteRowView {
+  /** Первая строка: заголовок либо детерминированный плейсхолдер; не пустая. */
+  readonly title: string;
+  /** Вторая-третья строка: пометка «контент не загружен» или `null`. */
+  readonly notice: NoteRowContentNotice | null;
+}
+
+/** Собирает вид строки: заголовок по правилам AD-47 и пометку по AC2. */
+export function formatNoteRow(
+  note: Pick<NoteProjection, 'title' | 'type' | 'updatedAt'>,
+  contentState: NoteRowContentState,
+  options: FormatNoteDateOptions = {},
+): NoteRowView {
+  return {
+    title: formatNoteTitle(note, options),
+    notice: formatNoteContentNotice(contentState),
+  };
+}
+
+/** Входы разрешения состояния строки: всё, что список уже знает (AC2). */
+export interface ResolveNoteRowContentStateInput {
+  /**
+   * Контент помечен недоступным для текущей generation (AD-55, AD-54).
+   *
+   * Сильнее любого заголовка: после вытеснения проекция и `title` остаются
+   * (AD-55), но контента на устройстве нет — обещать его строке нельзя.
+   */
+  readonly unavailable: boolean;
+  /**
+   * Заголовок, записанный контентным слоем в этой сессии префетча.
+   *
+   * `undefined` — записи не было; пустая строка — запись была, но документ без
+   * заголовка. Различие важно: пустой заголовок означает «контент скачан», и
+   * показывать «контент не загружен» было бы ложью.
+   */
+  readonly sessionTitle: string | null | undefined;
+  /** `notes.title` из проекции: последнее производное значение (AD-26). */
+  readonly projectedTitle: string | null;
+}
+
+/**
+ * Состояние контента строки из того, что список уже прочитал (AC2).
+ *
+ * Чистое ядро: ни базы, ни сети, ни React — поэтому различие `missing` и
+ * `unavailable` проверяется тестом, а не рендером (инвариант 3 эпика 2).
+ *
+ * Порядок решений:
+ * 1. отметка недоступности — `unavailable` (AD-55: вытеснение, `404`, guard схемы);
+ * 2. запись заголовка в этой сессии — `loaded`, даже если заголовок пуст;
+ * 3. непустой `notes.title` — `loaded` (контент был скачан в прошлой сессии);
+ * 4. иначе — `missing`: «ещё не скачано», нормальный старт списка.
+ */
+export function resolveNoteRowContentState(
+  input: ResolveNoteRowContentStateInput,
+): NoteRowContentState {
+  if (input.unavailable) {
+    return 'unavailable';
+  }
+
+  if (input.sessionTitle !== undefined) {
+    return 'loaded';
+  }
+
+  return (input.projectedTitle?.trim() ?? '') === '' ? 'missing' : 'loaded';
+}

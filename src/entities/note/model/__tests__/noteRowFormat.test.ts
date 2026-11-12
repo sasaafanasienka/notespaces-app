@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest';
 
 import type { NoteProjection } from '@/shared/lib/storage';
 import {
+  NOTE_ROW_CONTENT_NOTICES,
+  formatNoteContentNotice,
   formatNoteDate,
   formatNoteDateFallback,
   formatNotePlaceholder,
+  formatNoteRow,
   formatNoteTitle,
   formatNoteType,
+  resolveNoteRowContentState,
 } from '../noteRowFormat';
 
 /**
@@ -121,6 +125,149 @@ describe('formatNoteTitle', () => {
 
     for (const shape of shapes) {
       expect(formatNoteTitle(makeNote(shape), UTC).trim()).not.toBe('');
+    }
+  });
+});
+
+/**
+ * Пометка «контент не загружен» (AC2, UX-DR2).
+ *
+ * Две подписи обязаны различаться и по тексту, и по `testID`: проверка на
+ * устройстве опирается на `testID`, а пользователь — на слова. Пустой пометки не
+ * бывает: пустая строка под заголовком была бы дырой в вёрстке.
+ */
+describe('formatNoteContentNotice', () => {
+  it('has no notice when the content is loaded', () => {
+    expect(formatNoteContentNotice('loaded')).toBeNull();
+  });
+
+  it('distinguishes "ещё не скачано" from "нужна сеть"', () => {
+    const missing = formatNoteContentNotice('missing');
+    const unavailable = formatNoteContentNotice('unavailable');
+
+    expect(missing).toEqual({
+      testID: 'note-row-content-missing',
+      text: 'контент не загружен',
+    });
+    expect(unavailable).toEqual({
+      testID: 'note-row-content-unavailable',
+      text: 'контент не загружен, нужна сеть',
+    });
+    expect(missing?.testID).not.toBe(unavailable?.testID);
+    expect(missing?.text).not.toBe(unavailable?.text);
+  });
+
+  it('never returns an empty notice text', () => {
+    for (const state of ['missing', 'unavailable'] as const) {
+      expect(formatNoteContentNotice(state)?.text.trim()).not.toBe('');
+    }
+  });
+
+  it('keeps the two testIDs stable: they are the device contract', () => {
+    expect(NOTE_ROW_CONTENT_NOTICES.missing.testID).toBe('note-row-content-missing');
+    expect(NOTE_ROW_CONTENT_NOTICES.unavailable.testID).toBe('note-row-content-unavailable');
+  });
+});
+
+/**
+ * Полный вид строки (AC2): заголовок и пометка из одного состояния контента.
+ *
+ * Здесь же закрывается требование «пустая строка заголовка невозможна ни при
+ * каких данных»: перебираются `null`, `''`, `'   '` вместе со всеми состояниями
+ * контента.
+ */
+describe('formatNoteRow', () => {
+  it('shows the title without a notice when the content is loaded', () => {
+    const view = formatNoteRow(makeNote({ title: 'План на неделю' }), 'loaded', UTC);
+
+    expect(view).toEqual({ title: 'План на неделю', notice: null });
+  });
+
+  it('shows the placeholder and the notice when the content is missing', () => {
+    const view = formatNoteRow(makeNote({ title: null }), 'missing', UTC);
+
+    expect(view.title).toBe('Текст от 1 янв. 2026');
+    expect(view.notice?.testID).toBe('note-row-content-missing');
+  });
+
+  it('shows the placeholder and the network notice when the content is unavailable', () => {
+    const view = formatNoteRow(makeNote({ title: null }), 'unavailable', UTC);
+
+    expect(view.title).toBe('Текст от 1 янв. 2026');
+    expect(view.notice?.testID).toBe('note-row-content-unavailable');
+  });
+
+  it('never produces an empty title for any title shape and any content state', () => {
+    const titles: Array<string | null> = [null, '', '   ', 'Заголовок'];
+    const states = ['loaded', 'missing', 'unavailable'] as const;
+
+    for (const title of titles) {
+      for (const state of states) {
+        const view = formatNoteRow(makeNote({ title }), state, UTC);
+
+        expect(view.title.trim()).not.toBe('');
+      }
+    }
+  });
+});
+
+/**
+ * Состояние строки из данных, которые список уже прочитал (AC2).
+ *
+ * Проверяется различие `missing` и `unavailable` — именно оно требует разных
+ * подписей, — и приоритет отметки недоступности над сохранённым заголовком
+ * (AD-55: после вытеснения `title` остаётся, контента нет).
+ */
+describe('resolveNoteRowContentState', () => {
+  it('is "unavailable" when the content is marked unavailable, even with a title', () => {
+    expect(
+      resolveNoteRowContentState({
+        unavailable: true,
+        sessionTitle: 'Скачанный заголовок',
+        projectedTitle: 'Скачанный заголовок',
+      }),
+    ).toBe('unavailable');
+  });
+
+  it('is "loaded" when the content layer wrote a title in this session', () => {
+    expect(
+      resolveNoteRowContentState({ unavailable: false, sessionTitle: 'Новый', projectedTitle: null }),
+    ).toBe('loaded');
+  });
+
+  it('is "loaded" for a downloaded document without a title', () => {
+    expect(
+      resolveNoteRowContentState({ unavailable: false, sessionTitle: '', projectedTitle: null }),
+    ).toBe('loaded');
+  });
+
+  it('is "loaded" when the projection still has a title from a previous session', () => {
+    expect(
+      resolveNoteRowContentState({
+        unavailable: false,
+        sessionTitle: undefined,
+        projectedTitle: 'Старый заголовок',
+      }),
+    ).toBe('loaded');
+  });
+
+  it('is "missing" for a note that has no content yet', () => {
+    for (const projectedTitle of [null, '', '   ']) {
+      expect(
+        resolveNoteRowContentState({
+          unavailable: false,
+          sessionTitle: undefined,
+          projectedTitle,
+        }),
+      ).toBe('missing');
+    }
+  });
+
+  it('agrees with the notice table: every state has a defined notice or none', () => {
+    for (const state of ['loaded', 'missing', 'unavailable'] as const) {
+      const notice = formatNoteContentNotice(state);
+
+      expect(state === 'loaded' ? notice === null : notice !== null).toBe(true);
     }
   });
 });

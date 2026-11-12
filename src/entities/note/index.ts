@@ -37,6 +37,19 @@ export type {
   NoteContentUnavailableReason,
 } from '@/shared/lib/content';
 export type { NotesListResult, UseNotesListOptions } from './model/types';
+export type { NotesListStatus } from './model/types';
+export {
+  NOTE_ROW_CONTENT_NOTICES,
+  formatNoteContentNotice,
+  formatNoteRow,
+  resolveNoteRowContentState,
+} from './model/noteRowFormat';
+export type {
+  NoteRowContentNotice,
+  NoteRowContentState,
+  NoteRowView,
+  ResolveNoteRowContentStateInput,
+} from './model/noteRowFormat';
 export { NoteListRow } from './ui/NoteListRow';
 export type { NoteListRowProps } from './ui/NoteListRow';
 export { NoteListRowSkeleton } from './ui/NoteListRowSkeleton';
