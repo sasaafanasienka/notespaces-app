@@ -111,7 +111,7 @@ function buildAwareness() {
   try {
     // Клиент конструируется с пустым состоянием (clock 0), поэтому первая
     // установка поля даёт clock 1 — ровно как в контрактном описании.
-    awareness.setLocalStateField('user', { name: 'notespaces', color: '#3366ff' });
+    awareness.setLocalStateField('user', { name: 'notespaces', color: 'blue' });
     const update = encodeAwarenessUpdate(awareness, [GOLDEN_CLIENT_ID]);
     return awarenessFrame(update);
   } finally {

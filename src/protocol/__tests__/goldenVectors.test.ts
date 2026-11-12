@@ -92,7 +92,7 @@ function buildAwareness(): Uint8Array {
   const awareness = createAwareness(doc);
 
   try {
-    awareness.setLocalStateField('user', { name: 'notespaces', color: '#3366ff' });
+    awareness.setLocalStateField('user', { name: 'notespaces', color: 'blue' });
     return encodeFrame(
       { frameType: 'AWARENESS', payload: encodeAwareness(awareness) },
       { direction: 'client-to-server' },
@@ -234,7 +234,7 @@ describe('golden vectors (AC4)', () => {
     }
 
     expect(peer.getStates().get(GOLDEN_CLIENT_ID)).toEqual({
-      user: { name: 'notespaces', color: '#3366ff' },
+      user: { name: 'notespaces', color: 'blue' },
     });
 
     const reencoded = encodeFrame(

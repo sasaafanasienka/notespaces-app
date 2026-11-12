@@ -55,7 +55,7 @@ describe('awareness', () => {
 
   it('round-trips an awareness update through the AWARENESS frame', () => {
     const local = makeAwareness(42);
-    local.setLocalStateField('user', { name: 'notespaces', color: '#3366ff' });
+    local.setLocalStateField('user', { name: 'notespaces', color: 'blue' });
 
     const update = encodeAwareness(local);
     const bytes = encodeFrame(
@@ -71,7 +71,7 @@ describe('awareness', () => {
       applyAwareness(peer, frame.payload, 'test');
     }
 
-    expect(peer.getStates().get(42)).toEqual({ user: { name: 'notespaces', color: '#3366ff' } });
+    expect(peer.getStates().get(42)).toEqual({ user: { name: 'notespaces', color: 'blue' } });
   });
 
   it('rejects an awareness update larger than maxAwarenessBytes (AC5)', () => {
