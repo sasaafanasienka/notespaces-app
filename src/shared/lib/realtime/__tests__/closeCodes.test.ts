@@ -147,8 +147,19 @@ describe('close code routing (AC6)', () => {
     expect(routing.code).toBe('SCHEMA_VERSION_UNSUPPORTED');
   });
 
+  it('reconnects with backoff on local transport closures 1001/1005/1006/1015', () => {
+    for (const code of [1001, 1005, 1006, 1015]) {
+      const routing = routeClose(context({ code }));
+      expect(routing.action).toBe('reconnect-backoff');
+      expect(routing.status).toBe('reconnecting');
+      expect(routing.code).toBe('NETWORK_CLOSED');
+      expect(routing.defect).toBeNull();
+      expect(routing.recordError).toBe(false);
+    }
+  });
+
   it('stops with UNKNOWN_CLOSE_CODE for an unknown code instead of reconnecting', () => {
-    for (const code of [4000, 4003, 4999, 1001, 1003, 1006]) {
+    for (const code of [4000, 4003, 4999, 1003]) {
       const routing = routeClose(context({ code }));
       expect(routing.action).toBe('stop');
       expect(routing.status).toBe('offline');

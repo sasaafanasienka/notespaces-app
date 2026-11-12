@@ -77,6 +77,20 @@ const REASON_UNAUTHORIZED = 'UNAUTHORIZED';
 const REASON_TICKET_EXPIRED = 'TICKET-EXPIRED';
 
 /**
+ * Локальные коды закрытия WebSocket, которых нет в контракте.
+ *
+ * `1006` — abnormal closure: именно так браузер/RN сообщает «связь оборвалась»
+ * (авиарежим, потеря сети). `1005` — «код не пришёл», `1001` — «ухожу»,
+ * `1015` — провал TLS. Это транспортные события, а не присланные сервером
+ * решения, поэтому они не могут означать «остановись»: без переподключения
+ * заметка навсегда осталась бы `offline` после возврата сети.
+ */
+const LOCAL_GOING_AWAY = 1001;
+const LOCAL_NO_STATUS = 1005;
+const LOCAL_ABNORMAL_CLOSURE = 1006;
+const LOCAL_TLS_FAILURE = 1015;
+
+/**
  * Разбирает строку причины закрытия в код контракта или `'ticket-expired'`.
  *
  * Сравнение терпимое к форме: берутся начальные `A-Z_`/`A-Z-`, регистр не важен,
@@ -123,6 +137,14 @@ export function routeClose(context: RealtimeCloseContext): RealtimeCloseRouting 
   switch (code) {
     case CLOSE_CODES.NORMAL:
       return reconnect('NORMAL_CLOSE');
+
+    case LOCAL_GOING_AWAY:
+    case LOCAL_NO_STATUS:
+    case LOCAL_ABNORMAL_CLOSURE:
+    case LOCAL_TLS_FAILURE:
+      // Сеть оборвалась или узел ушёл: серверного решения здесь нет, и
+      // единственное правильное поведение — backoff с новым тикетом (AD-33).
+      return reconnect('NETWORK_CLOSED');
 
     case CLOSE_CODES.PROTOCOL_ERROR:
       // Битый кадр — расхождение с контрактом, а не сбой сети. Повтор
