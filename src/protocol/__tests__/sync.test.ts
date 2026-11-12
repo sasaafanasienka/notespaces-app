@@ -9,8 +9,10 @@ import {
   SYNC_MESSAGE_TYPE,
   decodeSyncMessage,
   encodeSyncStep1,
+  encodeSyncStep1FromStateVector,
   encodeSyncStep2,
   encodeSyncUpdate,
+  readSyncMessageType,
 } from '../sync';
 
 /**
@@ -52,6 +54,30 @@ describe('sync-v1 messages', () => {
     expect(filled[0]).toBe(SYNC_MESSAGE_TYPE.SYNC_STEP_1);
     // state vector клиента 42 с пятью изменениями ('Hello'): 01 2a 05
     expect([...filled.subarray(1)]).toEqual([0x03, 0x01, 0x2a, 0x05]);
+  });
+
+  it('builds sync-step-1 from a state vector without a Y.Doc (engine port)', () => {
+    const empty = new Y.Doc();
+    expect([...encodeSyncStep1FromStateVector(Y.encodeStateVector(empty))]).toEqual([
+      ...encodeSyncStep1(empty),
+    ]);
+
+    const filled = withTitle(42, 'Hello');
+    expect([...encodeSyncStep1FromStateVector(Y.encodeStateVector(filled))]).toEqual([
+      ...encodeSyncStep1(filled),
+    ]);
+  });
+
+  it('reads the sync subtype without touching a document (engine port)', () => {
+    const doc = withTitle(42, 'Hello');
+
+    expect(readSyncMessageType(encodeSyncStep1(doc))).toBe(SYNC_MESSAGE_TYPE.SYNC_STEP_1);
+    expect(readSyncMessageType(encodeSyncStep2(doc))).toBe(SYNC_MESSAGE_TYPE.SYNC_STEP_2);
+    expect(
+      readSyncMessageType(encodeSyncUpdate(Y.encodeStateAsUpdate(doc))),
+    ).toBe(SYNC_MESSAGE_TYPE.UPDATE);
+
+    expect(() => readSyncMessageType(new Uint8Array([0x05]))).toThrow(ProtocolFrameError);
   });
 
   it('answers sync-step-1 with sync-step-2 that delivers missing updates', () => {

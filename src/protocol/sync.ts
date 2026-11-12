@@ -58,6 +58,20 @@ export function encodeSyncStep1(doc: Y.Doc): Uint8Array {
 }
 
 /**
+ * `sync-step-1` из готового state vector — без `Y.Doc`.
+ *
+ * Движок realtime не владеет документом (AD-27): контентный слой отдаёт ему
+ * байты `Y.encodeStateVector(doc)` через порт, а конверт собирается здесь.
+ * Для того же документа результат байт-в-байт совпадает с `encodeSyncStep1`.
+ */
+export function encodeSyncStep1FromStateVector(stateVector: Uint8Array): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, SYNC_MESSAGE_TYPE.SYNC_STEP_1);
+  encoding.writeVarUint8Array(encoder, stateVector);
+  return encoding.toUint8Array(encoder);
+}
+
+/**
  * `sync-step-2`: недостающие апдейты относительно `stateVector` (по умолчанию —
  * полный документ).
  *
@@ -97,7 +111,7 @@ export function decodeSyncMessage(
   doc: Y.Doc,
   options: DecodeSyncMessageOptions = {},
 ): SyncMessageResult {
-  const messageType = readMessageType(bytes);
+  const messageType = readSyncMessageType(bytes);
   const decoder = decoding.createDecoder(bytes);
   const encoder = encoding.createEncoder();
 
@@ -127,8 +141,14 @@ export function decodeSyncMessage(
   return { messageType, reply };
 }
 
-/** Проверяет форму одного sync-сообщения, ничего не применяя к документу. */
-function readMessageType(bytes: Uint8Array): SyncMessageType {
+/**
+ * Читает subtype одного sync-сообщения, ничего не применяя к документу.
+ *
+ * Нужен движку: `SYNC`-кадр от сервера бывает `sync-step-2` или `update`, и
+ * решение «это апдейт, его надо персистить» принимается по subtype, а не по
+ * догадке. Ошибки формы — `ProtocolFrameError`, как и у полного разбора.
+ */
+export function readSyncMessageType(bytes: Uint8Array): SyncMessageType {
   const decoder = decoding.createDecoder(bytes);
 
   if (!decoding.hasContent(decoder)) {
