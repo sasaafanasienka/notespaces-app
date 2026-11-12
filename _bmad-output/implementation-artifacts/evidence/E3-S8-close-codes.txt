@@ -1,0 +1,36 @@
+E3-S8 — коды закрытия и кадры staging (текстовый лог, не скриншот)
+=================================================================
+Все значения — числа и коды. Тикеты, токены и текст заголовка не печатались (AD-39).
+Команды: node %TEMP%\e3s8\probe-raw4001.mjs / probe-close.mjs invalid / probe-close.mjs expired
+Дата: 2026-11-12, staging REST https://notespaces-backend-staging.afanasienka.workers.dev/v1
+
+1) Второй upgrade одним тикетом (сырой WS-upgrade, чтобы увидеть close-кадр)
+--------------------------------------------------------------------------
+TICKET_HTTP=201 TICKET_LEN=43
+A_FRAMES=388b:0,89b:2 A_STATE=1          # A: SYNC step-2 (388 B) + DV (89 B)
+B_HTTP=101 B_PROTOCOL=notespaces-yjs-v1 B_HEAD=0
+B_FRAMES=CLOSE(code=4001,reasonLen=12)
+UPGRADES=2 TICKETS_REQUESTED=1
+
+2) Невалидный тикет (43 символа, не выдан сервером)
+---------------------------------------------------
+INVALID_HTTP=101 INVALID_FRAMES=CLOSE(code=1008,reasonLen=12)
+TICKETS_REQUESTED=1 UPGRADES=1 TICKET_REAL_LEN=43
+
+3) Просроченный тикет (ожидание TTL+3 c перед upgrade)
+-----------------------------------------------------
+TICKET_TTL_MS=60092 WAIT_MS=63092
+EXPIRED_HTTP=101 EXPIRED_FRAMES=CLOSE(code=1008,reasonLen=12)
+TICKETS_REQUESTED=1 UPGRADES=1
+
+4) Живой обмен кадрами (scripts/realtime-live-update.mts), прогоны 1–7
+---------------------------------------------------------------------
+FRAME_ORDER=SYNC_STEP_2,DV,DV для каждого прогона; FRAMES_IN=3; UPDATE_FRAMES=0
+(сервер не отражает апдейт отправителю; второй DV — подтверждение durable state).
+STEP2_BYTES 177..309, UPDATE_BYTES 71..117, DV_BYTES 41..75, DV_AFTER_MS 130..148.
+
+5) 1013 (try again later)
+-------------------------
+Недостижим без разрушительных действий: требует перегрузки актора заметки
+(нагрузочного генератора нет, а создание нагрузки на общий staging —
+разрушительное действие). Строка 1013 остаётся доказанной таблицей S7.
