@@ -22,11 +22,20 @@ import { getHeader, parseRetryAfterMs, type HttpHeaders } from './transport';
 export type ProblemCode = components['schemas']['Problem']['code'];
 
 /**
- * Коды, которые клиент понимает: enum контракта плюс собственный `UNSUPPORTED`.
- * `UNSUPPORTED` в контракте отсутствует намеренно — это клиентское состояние
- * «сервер прислал код, которого эта сборка не знает» (AD-38).
+ * Коды, которые выставляет сам клиент, а не сервер (AD-38).
+ *
+ * `UNSUPPORTED` — «сервер прислал код, которого эта сборка не знает».
+ * `UNEXPECTED_REALTIME_HOST` — ответ `201` указывает на чужой хост: это не
+ * `Problem` и не «сеть», а отказ клиента подключаться туда, куда среда не
+ * собиралась (AD-45). Оба значения отделены от `Problem.code` контракта, чтобы
+ * их нельзя было перепутать с серверным документом.
  */
-export type ProblemCodeValue = ProblemCode | 'UNSUPPORTED';
+export type ClientProblemCode = 'UNSUPPORTED' | 'UNEXPECTED_REALTIME_HOST';
+
+/**
+ * Коды, которые клиент понимает: enum контракта плюс коды самого клиента.
+ */
+export type ProblemCodeValue = ProblemCode | ClientProblemCode;
 
 /**
  * Все коды enum контракта.
@@ -166,6 +175,24 @@ export class ApiError extends Error {
       retryable: false,
     });
   }
+
+  /**
+   * `websocketUrl` указывает не на хост закреплённой среды (AD-45, AC3).
+   *
+   * Отдельный код, а не `INVALID_REQUEST`: «сервер ответил не по адресу» и
+   * «сервер ответил мусором» — разные решения движка. В сообщении только хосты:
+   * тикет сюда не попадает ни в каком виде (AD-39).
+   */
+  static unexpectedRealtimeHost(expectedHost: string, actualHost: string): ApiError {
+    const detail = `realtime host ${actualHost} does not match ${expectedHost}`;
+    return new ApiError('invalid-response', `Unexpected realtime host: ${detail}`, {
+      code: 'UNEXPECTED_REALTIME_HOST',
+      status: undefined,
+      traceId: '',
+      detail,
+      retryable: false,
+    });
+  }
 }
 
 /** Узкая проверка: значение — код из enum контракта. */
@@ -244,4 +271,57 @@ export function parseProblemResponse(response: ProblemResponse): ApiError {
 /** `ETag` ответа; отсутствие валидатора — не пустая строка, а `undefined`. */
 export function readEtag(headers: HttpHeaders): string | undefined {
   return getHeader(headers, 'etag');
+}
+
+/**
+ * Что движку делать с отказом тикета (AC6).
+ *
+ * Набор закрыт тремя формами, и в нём нет «попробуем ещё раз, вдруг поможет»:
+ *
+ * - `{ retryable: true }` — `429`, `503`, сетевой отказ: новый тикет на новую
+ *   попытку с backoff (AD-33);
+ * - `{ readOnly: true }` — `409`-класс «схема/жизненный цикл не поддерживает
+ *   realtime»: заметку показываем только для чтения, сокет не открываем;
+ * - `{ terminal: true }` — всё остальное: `404` («заметки нет»), `401` после
+ *   refresh, неизвестный `code` (`UNSUPPORTED`), отмена. Движок прекращает
+ *   работу с заметкой и не выдумывает поведение.
+ *
+ * Тип — не объект с флагами `retryable`/`terminal`/`readOnly: boolean`
+ * одновременно: комбинации «и terminal, и retryable» быть не может, и
+ * компилятор это держит.
+ */
+export type RealtimeTicketAction =
+  | { readonly retryable: true }
+  | { readonly terminal: true }
+  | { readonly readOnly: true };
+
+const RETRY_TICKET: RealtimeTicketAction = { retryable: true };
+const READ_ONLY_TICKET: RealtimeTicketAction = { readOnly: true };
+const TERMINAL_TICKET: RealtimeTicketAction = { terminal: true };
+
+/**
+ * Классифицирует отказ тикета в одно действие движка (AC6).
+ *
+ * Решение принимается по `code`, а не по статусу: `409` с `CONFLICT` — это
+ * read-only, а `409` с незнакомым кодом — `UNSUPPORTED` и терминальный отказ.
+ * Статус без кода (`invalid-response`, `UNEXPECTED_REALTIME_HOST`) не
+ * ретраится: повторять бессмысленный ответ значит повторять ту же ошибку.
+ */
+export function realtimeTicketAction(error: ApiError): RealtimeTicketAction {
+  if (error.kind === 'aborted') return TERMINAL_TICKET;
+  if (error.kind === 'network') return RETRY_TICKET;
+
+  switch (error.code) {
+    case 'RATE_LIMITED':
+    case 'SERVICE_UNAVAILABLE':
+      return RETRY_TICKET;
+    // `409` по контракту — «жизненный цикл не разрешает realtime», а
+    // `SCHEMA_VERSION_UNSUPPORTED` — «эту схему эта сборка не ведёт». В обоих
+    // случаях заметка остаётся читаемой: сокет не открываем, данные не рвём.
+    case 'CONFLICT':
+    case 'SCHEMA_VERSION_UNSUPPORTED':
+      return READ_ONLY_TICKET;
+    default:
+      return TERMINAL_TICKET;
+  }
 }

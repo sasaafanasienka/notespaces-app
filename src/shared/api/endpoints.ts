@@ -17,6 +17,18 @@ export function noteContentPath(noteId: string): string {
 }
 
 /**
+ * `POST /notes/{noteId}/realtime-ticket` — одноразовый тикет realtime (AD-6).
+ *
+ * Путь собирается только здесь: в клиенте нет ни одного шаблона URL по месту.
+ * `noteId` кодируется — идентификатор приходит с сервера, и `../` в чужом
+ * значении иначе сменил бы эндпоинт. Query-параметров у операции нет: тикет
+ * запрашивается голым POST, а в URL сокета попадает только `ticket`.
+ */
+export function realtimeTicketPath(noteId: string): string {
+  return `/notes/${encodeURIComponent(noteId)}/realtime-ticket`;
+}
+
+/**
  * Пути сессии (E2-S2).
  *
  * Пути не собираются из строк-шаблонов по месту: `authPaths` — единственный

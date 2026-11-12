@@ -2,7 +2,7 @@
 story: E3-S2
 epic: 3
 title: "Тикет realtime — POST /v1/notes/{id}/realtime-ticket, 43 символа, ≤60 с, только query, redaction"
-status: ready-for-dev
+status: done
 baseline_commit: 7a03169
 depends_on: [E3-S1]
 ad: [AD-5, AD-6, AD-15, AD-33, AD-36, AD-38, AD-39, AD-45, AD-50]
@@ -195,20 +195,169 @@ npx vitest run src/shared/config
 
 ## Задачи (чеклист)
 
-- [ ] `realtimeTicketPath` + `createRealtimeTicket` в `shared/api` (POST, без автоповтора, `AbortSignal`).
-- [ ] Валидация ответа: паттерн 43, `protocol`, `noteGeneration ≥ 1`, `expiresAt` ≤60 с + skew, `wss://`.
-- [ ] `buildRealtimeSocketUrl`: `websocketUrl` обязателен (без фолбэка на `REALTIME_ORIGIN`), ровно один
+- [x] `realtimeTicketPath` + `createRealtimeTicket` в `shared/api` (POST, без автоповтора, `AbortSignal`).
+- [x] Валидация ответа: паттерн 43, `protocol`, `noteGeneration ≥ 1`, `expiresAt` ≤60 с + skew, `wss://`.
+- [x] `buildRealtimeSocketUrl`: `websocketUrl` обязателен (без фолбэка на `REALTIME_ORIGIN`), ровно один
   query-параметр `ticket`, проверка хоста закреплённой среды.
-- [ ] `redactTicket`/`redactTicketUrl` + тест на перехват `console` по всем путям ошибок.
-- [ ] Типизированные отказы и закрытый набор действий движка (`retryable`/`terminal`/`readOnly`).
-- [ ] Конфиг: `REALTIME_ORIGIN`, `REALTIME_SUBPROTOCOL`, длина/паттерн/возраст тикета, skew; тест-скан дублей.
-- [ ] `epoch`-проверка ответа; токен только в заголовке; URL без `?` в REST-запросе.
-- [ ] Staging-проба `201`/`404` через `HttpClient`; в отчёт — без тикета.
-- [ ] Гейты 0 и grep-AC; отчёт по стори; коммит `feat(E3-S2): …`.
+- [x] `redactTicket`/`redactTicketUrl` + тест на перехват `console` по всем путям ошибок.
+- [x] Типизированные отказы и закрытый набор действий движка (`retryable`/`terminal`/`readOnly`).
+- [x] Конфиг: `REALTIME_ORIGIN`, `REALTIME_SUBPROTOCOL`, длина/паттерн/возраст тикета, skew; тест-скан дублей.
+- [x] `epoch`-проверка ответа; токен только в заголовке; URL без `?` в REST-запросе.
+- [x] Staging-проба `201`/`404` через `HttpClient`; в отчёт — без тикета.
+- [x] Гейты 0 и grep-AC; отчёт по стори; коммит `feat(E3-S2): …`.
 
 ## Отчёт по сборке
 
-_Заполняется сборщиком._ Обязательно: вывод staging-пробы (код, длина и паттерн тикета, `noteGeneration`,
-`expiresAt`), как доказана одноразовость и отсутствие кеша, что именно перехватывает тест redaction, какие
-grep-AC прошли, отклонения, открытые вопросы (например, поведение при `409` «схема не поддержана» до
-появления генерации).
+Дата: 2026-11-12. Baseline: `7a03169` — значение из front matter сохранено как есть
+(правило «не перезаписывать»), HEAD на старте сборки — `d2b6a12` (`feat(E3-S1): …`),
+дерево на старте было чистым. Реальный diff этой стори — от `d2b6a12`; от `7a03169`
+в него вошёл бы закрытый E3-S1. `.env.local` читался только пробой, в коммит не входит,
+пароль не печатался ни в консоль, ни в файл.
+
+### Что сделано
+
+| Файл | Содержимое |
+| --- | --- |
+| `src/shared/config/env.ts` | `REALTIME_ORIGIN = 'wss://notespaces-backend-staging.afanasienka.workers.dev/v1/realtime'` (build-time литерал) |
+| `src/shared/config/realtime.ts` | `REALTIME_TICKET_LENGTH = 43`, `REALTIME_TICKET_ALPHABET`, `REALTIME_TICKET_PATTERN` (из длины), `REALTIME_TICKET_MAX_AGE_MS = 60000`, `REALTIME_CLOCK_SKEW_MS = 5000`, реэкспорты `REALTIME_SUBPROTOCOL`/`SUB_PROTOCOL`/`PROTOCOL_LIMITS` |
+| `src/shared/config/index.ts` | реэкспорт новых констант |
+| `src/shared/api/endpoints.ts` | `realtimeTicketPath(noteId)` c `encodeURIComponent` |
+| `src/shared/api/types.ts` | `RealtimeTicketBody = components['schemas']['RealtimeTicket']`, `ValidatedRealtimeTicket = RealtimeTicketBody & { expiresAtMs }`, `CreateRealtimeTicketInput`, `CreateRealtimeTicketResult` (`applied: false` \| `applied: true` + `ticket` + `socketUrl`) |
+| `src/shared/api/client.ts` | `buildRealtimeSocketUrl`, `createRealtimeTicket`, разбор RFC 3339 своим парсером, опции `now`/`getEpoch` |
+| `src/shared/api/errors.ts` | `ClientProblemCode` (`UNSUPPORTED`, `UNEXPECTED_REALTIME_HOST`), `ApiError.unexpectedRealtimeHost`, `RealtimeTicketAction` (закрытый набор) и `realtimeTicketAction` |
+| `src/shared/api/redaction.ts` | `TICKET_PATTERN`, `REDACTED_TICKET`, `redactTicket`, `redactTicketUrl` |
+| `src/shared/api/index.ts` | публичные экспорты перечисленного |
+
+`createRealtimeTicket` делает ровно один POST на `realtimeTicketPath` (тела нет,
+`Content-Type` не ставится, query-параметров нет), `Authorization` берётся из
+`getAccessToken` в момент запроса, `AbortSignal` пробрасывается в транспорт.
+`401` — существующий путь: `onUnauthorized` один раз и один повтор (отдельного
+кода в клиенте не появилось). `expiresAt` разбирается вручную (RFC 3339 +
+проверка компонентов через `Date.UTC`), сравнивается с `now() + 60000 + 5000`.
+
+### Одноразовость и отсутствие кеша (AC4)
+
+- Два вызова подряд на `FakeTransport` дают **два** запроса и **два разных** тикета
+  (`realtimeTicket.test.ts`, «issues a separate POST and a separate ticket for every call»).
+- В `client.ts` нет ни модульной переменной, ни `Map`, ни замыкания на тикет:
+  единственные замыкания — `getAccessToken`/`getEpoch`/`now`, значения тикета в них не попадают.
+- `ticketRedaction.test.ts` сканирует `src/shared/lib/storage` и `src/shared/lib/content`
+  на подстроку `ticket` — 0 совпадений (тест падает при первом же).
+- Тест со `openTestDatabase()`: после успешного `createRealtimeTicket` перебираются
+  **все** таблицы из `sqlite_master` (не только `notes`/`sync_state`/`yjs_snapshot`) и все
+  строковые значения — ни одно не содержит тикет; таблиц в базе ≥ 3, `notes` непустая.
+
+### Redaction (AC5)
+
+`redactTicket(value)` заменяет любое 43-символьное значение из алфавита тикета на
+`[redacted]`, `redactTicketUrl(url)` — сначала значение параметра `ticket` (в том числе
+пустое), затем любое оставшееся 43-символьное значение в других параметрах.
+Тест подменяет `console.log/info/warn/error/debug` на путях `404`, `409`, `429`, `503`,
+сеть и `invalid-response`: клиент в этих путях не логирует вовсе (проверяется, что
+перехвачено 0 записей), а диагностика, которую движку разрешено выводить
+(`noteId`, `traceId`, `code`, длина тикета, `redactTicket(message)`, `redactTicketUrl(socketUrl)`),
+не содержит ни самого тикета, ни совпадения `/ticket=[A-Za-z0-9_-]{43}/`, ни любого
+43-символьного фрагмента — при этом `noteId`, `traceId`, `code` и длина в логе остаются.
+Контрольный тест доказывает, что без redaction тот же URL тикет содержит, — перехват
+не «пустой».
+
+### Отказы (AC6)
+
+`404 → NOT_FOUND` (terminal), `409 → CONFLICT` (readOnly), `429 → RATE_LIMITED`
+(retryable), `503 → SERVICE_UNAVAILABLE` (retryable), сеть → `kind: 'network'`
+(retryable), неизвестный `problem.code` → `UNSUPPORTED` (terminal),
+`invalid-response`/`UNEXPECTED_REALTIME_HOST` → terminal, `aborted` → terminal.
+Набор действий закрыт типом `retryable | terminal | readOnly` (ровно один ключ) и
+покрыт табличным тестом на каждый исход.
+
+### Epoch (AC8)
+
+`getEpoch` читается до запроса и сверяется после разбора ответа; ответ старого
+поколения превращается в `{ applied: false }` без тикета и без URL. Тест меняет
+поколение в момент ответа (обёртка над `FakeTransport`) и проверяет, что запрос
+был один, а результат — только `{ applied: false }`. Токен читается на каждом
+запросе (тест меняет `access-1` на `access-2` между вызовами) и попадает только в
+`Authorization`; полный URL REST-запроса сравнивается целиком и `?` в нём нет.
+
+### Staging-проба (AC9) — тикет не печатался
+
+Метод: только `System.Net.Http.HttpClient` (+ `TryAddWithoutValidation`), логин из
+`.env.local` (пароль не печатался). Запросов тикета — ровно два: один успешный и один
+`404`.
+
+| Случай | Ожидание | Факт |
+| --- | --- | --- |
+| `POST /v1/notes/01M75ZH132A82KSVXSQ8F1X5SK/realtime-ticket` | 201 | **201**, `application/json` |
+| `ticket` | 43, `[A-Za-z0-9_-]{43}` | **длина 43, паттерн true** (сам тикет не выводился) |
+| `protocol` / `noteGeneration` | `notespaces-yjs-v1` / 1 | **`notespaces-yjs-v1` / 1** |
+| `expiresAt` | ≈ +60 с | **+62117 мс** (60 с + расхождение часов ≈ 2.1 с) |
+| `websocketUrl` | `wss://…/v1/realtime/notes/{noteId}`, без query | **`wss` / хост staging / путь `/v1/realtime/notes/01M75ZH132A82KSVXSQ8F1X5SK` / query пуст** |
+| неизвестный ULID `01ARZ3NDEKTSV4RRFFQ69G5FAV` | 404 + problem+json | **404**, `application/problem+json`, `code: NOT_FOUND` |
+
+Аккаунт приёмочный — `notespaces.e2e.20261111215646@example.com`. Тикет не попал ни в
+консоль, ни в файл (в скрипте печатались только длина/паттерн/поля, скрипт во временном
+каталоге удалён).
+
+### Гейты (коды возврата)
+
+| Команда | Код | Итог |
+| --- | --- | --- |
+| `npx tsc --noEmit` | 0 | ошибок нет |
+| `npx oxlint` | 0 | 0 warnings, 0 errors (209 файлов) |
+| `npx steiger ./src` | 0 | No problems found |
+| `npx vitest run` | 0 | 62 файла, **749** тестов (из них новых: 46 + 14 + 7 = 67) |
+| `npm run ci` | 0 | все четыре гейта зелёные |
+
+### grep-AC
+
+1. `ticket` в `src/pages`, `src/entities`, `src/shared/lib/storage` — **7 совпадений,
+   все предсуществующие** в `src/entities/note/model/notesListState.ts` (локальная
+   переменная-«тикет» защиты от гонки страниц из E1-S6/E2-S3, к realtime отношения не
+   имеет; файл Epic 1/2 не менялся). E3-S2 в этих каталогах не добавила ни одного
+   упоминания. Отклонение зафиксировано ниже.
+2. `\bfetch\(` в `src/pages`/`src/entities` — **0** (grep из стори без границы слова
+   ловит `prefetch(`, поэтому приведён вариант с `\b`).
+3. `notespaces-yjs-v1` — `src/protocol/*` (+ тесты, `src/test/fakeServer.ts`) и тесты
+   E3-S2. В production-коде вне `src/protocol` литерала нет: `config/realtime.ts`
+   реэкспортирует `REALTIME_SUBPROTOCOL` (AD-42 — одна константа), поэтому сам литерал
+   живёт в `src/protocol/frames.ts`.
+4. `43`/`60000` **в роли значений** — только `src/shared/config/realtime.ts` (проверено
+   тест-сканом `realtimeConfig.test.ts` по production-файлам, шаблон `(=|:|\?\?)\s*43\b`).
+   «Сырой» `Select-String '43|60000'` шумит: `43` матчится в `AD-43` в комментариях
+   (`content/*`, `client.ts`), а также в base64-фикстурах; поэтому в тесте сканируется
+   позиция значения, а не любое вхождение.
+
+### Отклонения
+
+1. **`ticket` в `src/entities`.** AC10 требует 0; фактически 7 предсуществующих
+   совпадений в `notesListState.ts` (E1-S6/E2-S3). Переименование — правка кода Epic 1/2,
+   что запрещено рамками стори; не трогал. Открытый вопрос для приёмки эпика.
+2. **`REALTIME_TICKET_ALPHABET`** добавлен в конфиг сверх списка AC7: без него алфавит
+   `[A-Za-z0-9_-]` пришлось бы продублировать в `redaction.ts`, а смена контракта чинила
+   бы валидацию, но не вычищала значение из логов.
+3. **`SCHEMA_VERSION_UNSUPPORTED` → `{ readOnly: true }`** наравне с `CONFLICT`: AC6
+   говорит о «409-классе „схема не поддержана“», а контракт различает эти коды. Оба
+   означают «realtime для этой заметки не открываем, данные не рвём».
+4. **`websocketUrl` с готовым query/fragment** отвергается как `INVALID_REQUEST`, а не
+   дополняется через `&`: иначе в URL оказался бы чужой параметр, и проверка «ровно один
+   `ticket`» ничего бы не доказывала.
+5. **Границы `expiresAt`.** Проверяется только верхняя граница (`now + 60000 + 5000`),
+   как в AC2; уже истёкший тикет клиент примет (см. открытые вопросы).
+6. **`src/shared/api/transport.ts`** содержит комментарии в двойной кодировке
+   (`РЎ...`) — предсуществующий дефект, к E3-S2 отношения не имеет, файл не менялся.
+
+### Открытые вопросы
+
+1. **`409` «схема не поддержана» до появления генерации.** Клиент отдаёт `readOnly`;
+   движку (S3) нужно подтвердить, что сервер кодирует этот класс как `CONFLICT` или
+   `SCHEMA_VERSION_UNSUPPORTED` (оба покрыты), и что `WORKSPACE_DELETION_IN_PROGRESS`
+   остаётся терминальным (сейчас — `terminal`).
+2. **Истёкший тикет.** AC2 задаёт только «не позже», поэтому `expiresAt` в прошлом
+   принимается; S3 должна трактовать `4002`/истёкший тикет как «один повтор с новым
+   тикетом» (AD-33), а не как валидный upgrade.
+3. **Проводка `getEpoch`.** Клиент принимает `getEpoch`, но `createWiredSessionController`
+   его пока не передаёт: это часть композиции realtime-движка (S3), в объём S2 не входит.
+4. **Сравнение хоста** — точное сравнение authority (регистр не важен, порт учитывается).
+   Для закреплённого литерала staging этого достаточно; если среда начнёт отдавать
+   `:443`, это будет видимый `UNEXPECTED_REALTIME_HOST`, а не тихое подключение.
+

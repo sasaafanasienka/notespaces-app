@@ -25,6 +25,17 @@ export const CONTRACT_VERSION = '1.1.0' as const;
  */
 export const API_ORIGIN = 'https://notespaces-backend-staging.afanasienka.workers.dev/v1' as const;
 
+/**
+ * Ожидаемый хост realtime закреплённой среды (AD-45, AC7).
+ *
+ * Это **не** источник URL сокета: URL приходит в `RealtimeTicket.websocketUrl`
+ * и используется как есть. Значение нужно ровно для одной проверки — совпадает
+ * ли хост из ответа с хостом среды, в которую собрано приложение. Поэтому
+ * подставить его вместо ответа («на всякий случай соберём из конфига») нельзя:
+ * такая подмена скрыла бы ошибку сервера и увела бы клиента на чужой хост.
+ */
+export const REALTIME_ORIGIN = 'wss://notespaces-backend-staging.afanasienka.workers.dev/v1/realtime' as const;
+
 /** Issuer закреплённой среды (AD-45); используется как ожидаемое значение в диагностике. */
 export const JWT_ISSUER = 'https://notespaces-backend-staging.afanasienka.workers.dev' as const;
 

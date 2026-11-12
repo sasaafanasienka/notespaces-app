@@ -3,13 +3,16 @@
  *
  * Наружу уходят: сгенерированные типы контракта (единственная дверь —
  * `contract.ts`), клиент с его типами результата, типизированные ошибки и
- * транспорт с политикой повторов. `FakeTransport` и пиновые транскрипции
- * фикстур сюда не входят: они живут в `__tests__` и импортируются тестами по
- * прямому пути, чтобы в бандл приложения не попадал тестовый код.
+ * транспорт с политикой повторов. Отдельно — тикет realtime: путь, сборка URL
+ * сокета, redaction и закрытый набор действий движка (E3-S2). `FakeTransport` и
+ * пиновые транскрипции фикстур сюда не входят: они живут в `__tests__` и
+ * импортируются тестами по прямому пути, чтобы в бандл приложения не попадал
+ * тестовый код.
  */
 
 export type { components, operations, paths } from './contract';
 export {
+  buildRealtimeSocketUrl,
   createApiClient,
   PROJECTION_PAGE_SIZE,
   type ApiClient,
@@ -17,7 +20,13 @@ export {
   type GetNoteContentInput,
   type Sleep,
 } from './client';
-export { authPaths, noteContentPath, pageQuery, projectionPaths } from './endpoints';
+export {
+  authPaths,
+  noteContentPath,
+  pageQuery,
+  projectionPaths,
+  realtimeTicketPath,
+} from './endpoints';
 export type { PageQuery } from './endpoints';
 export {
   ApiError,
@@ -25,12 +34,21 @@ export {
   parseProblemResponse,
   PROBLEM_CODES,
   readEtag,
+  realtimeTicketAction,
   type ApiErrorKind,
+  type ClientProblemCode,
   type ProblemCode,
   type ProblemCodeValue,
   type ProblemErrorInput,
   type ProblemResponse,
+  type RealtimeTicketAction,
 } from './errors';
+export {
+  redactTicket,
+  redactTicketUrl,
+  REDACTED_TICKET,
+  TICKET_PATTERN,
+} from './redaction';
 export {
   fullJitterDelayMs,
   isRetryableStatus,
@@ -57,6 +75,8 @@ export {
 export type {
   AuthTokenPair,
   AuthUser,
+  CreateRealtimeTicketInput,
+  CreateRealtimeTicketResult,
   ListNotesMetadataInput,
   ListWorkspacesInput,
   NoteContentBody,
@@ -65,7 +85,9 @@ export type {
   NoteMetadataPage,
   PasswordAuthInput,
   ProblemDocument,
+  RealtimeTicketBody,
   RefreshTokenInput,
+  ValidatedRealtimeTicket,
   Workspace,
   WorkspacePage,
 } from './types';

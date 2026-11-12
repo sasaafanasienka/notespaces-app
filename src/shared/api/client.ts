@@ -19,8 +19,19 @@ import {
   API_ORIGIN,
   HTTP_BASE_DELAY_MS,
   HTTP_MAX_ATTEMPTS,
+  REALTIME_CLOCK_SKEW_MS,
+  REALTIME_ORIGIN,
+  REALTIME_SUBPROTOCOL,
+  REALTIME_TICKET_MAX_AGE_MS,
+  REALTIME_TICKET_PATTERN,
 } from '../config';
-import { authPaths, noteContentPath, pageQuery, projectionPaths } from './endpoints';
+import {
+  authPaths,
+  noteContentPath,
+  pageQuery,
+  projectionPaths,
+  realtimeTicketPath,
+} from './endpoints';
 import {
   ApiError,
   parseProblemResponse,
@@ -39,6 +50,8 @@ import {
 import type {
   AuthTokenPair,
   AuthUser,
+  CreateRealtimeTicketInput,
+  CreateRealtimeTicketResult,
   ListNotesMetadataInput,
   ListWorkspacesInput,
   NoteContentBody,
@@ -46,7 +59,9 @@ import type {
   NoteMetadata,
   NoteMetadataPage,
   PasswordAuthInput,
+  RealtimeTicketBody,
   RefreshTokenInput,
+  ValidatedRealtimeTicket,
   Workspace,
   WorkspacePage,
 } from './types';
@@ -85,6 +100,22 @@ export interface ApiClientOptions {
   /** Максимум попыток, включая первую; по умолчанию из конфига. */
   readonly maxAttempts?: number;
   readonly baseDelayMs?: number;
+  /**
+   * Часы для проверки `expiresAt` тикета (AC2).
+   *
+   * Инъекция, а не `Date.now()` по месту: «тикет живёт не дольше 60 с плюс 5 с
+   * допуска» проверяется тестом на фиксированном `now`, без ожидания реального
+   * времени и без зависимости от часов машины.
+   */
+  readonly now?: () => number;
+  /**
+   * Текущее поколение сессии (`SessionSnapshot.epoch`, AD-36).
+   *
+   * Необязателен: без сессии движку нечего защищать. Когда он передан, ответ
+   * тикета, пришедший после смены поколения, отбрасывается (`applied: false`) и
+   * не «доживает» до новой сессии (AC8).
+   */
+  readonly getEpoch?: () => number;
 }
 
 export interface GetNoteContentInput {
@@ -137,6 +168,20 @@ export interface ApiClient {
    * Только метаданные: ни контента, ни заголовка в ответе нет (AD-47).
    */
   listNotes(input: ListNotesMetadataInput): Promise<NoteMetadataPage>;
+  /**
+   * `POST /notes/{noteId}/realtime-ticket` — одноразовый тикет realtime (E3-S2).
+   *
+   * Ровно один POST: тело и query-параметры не отправляются, `Authorization`
+   * берётся из сессии в момент запроса, автоповтора нет (`shouldRetry('POST')`
+   * ложно при любом отказе). `401` обрабатывается как у остальных
+   * авторизованных запросов — один refresh через `onUnauthorized` и один повтор.
+   *
+   * Тикет нигде не сохраняется: ни в модуле, ни в замыкании, ни в БД. Каждый
+   * вызов — новый запрос и новое значение (AD-33, AC4).
+   */
+  createRealtimeTicket(
+    input: CreateRealtimeTicketInput,
+  ): Promise<CreateRealtimeTicketResult>;
 }
 
 interface SendOptions {
@@ -329,6 +374,245 @@ function isNoteMetadata(value: unknown): value is NoteMetadata {
   );
 }
 
+/** Схема `websocketUrl` из контракта: `format: uri`, `pattern: ^wss://`. */
+const WSS_SCHEME = 'wss://';
+
+/**
+ * Статус единственного успешного ответа тикета (AC2).
+ *
+ * Нужен для ошибок `invalid-response` в `buildRealtimeSocketUrl`: эта функция
+ * строит URL только из ответа `201`, поэтому и статус в отказе — `201`.
+ */
+const REALTIME_TICKET_STATUS = 201;
+
+/**
+ * RFC 3339 с обязательным смещением (`Z` или `+HH:MM`) и необязательными
+ * долями секунды.
+ *
+ * Разбор свой, а не `Date.parse`: `Date.parse` прощает то, что контракт не
+ * разрешает (`2026-11-12` без времени, лишние пробелы), и в Hermes набор
+ * прощаемых форм не тот же, что в Node. Здесь важна строгость: `expiresAt` —
+ * граница жизни секрета.
+ */
+const RFC3339 =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
+
+/**
+ * `expiresAt` в миллисекунды эпохи; `null`, если значение не RFC 3339.
+ *
+ * Компоненты проверяются обратным ходом через `Date.UTC`: `2026-02-30` и
+ * `25:00:00` не «нормализуются» в соседнюю дату, а отвергаются.
+ */
+function parseRfc3339Ms(value: string): number | null {
+  const match = RFC3339.exec(value);
+  if (match === null) return null;
+
+  const year = Number(match[1] ?? '');
+  const month = Number(match[2] ?? '');
+  const day = Number(match[3] ?? '');
+  const hour = Number(match[4] ?? '');
+  const minute = Number(match[5] ?? '');
+  const second = Number(match[6] ?? '');
+
+  if (![year, month, day, hour, minute, second].every(Number.isInteger)) {
+    return null;
+  }
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+
+  const fraction = match[7];
+  const millis =
+    fraction === undefined ? 0 : Math.round(Number(`0.${fraction}`) * 1000);
+
+  const offsetHours = Number(match[9] ?? '0');
+  const offsetMinutes = Number(match[10] ?? '0');
+  if (offsetHours > 23 || offsetMinutes > 59) return null;
+
+  // Сначала проверяем сами компоненты (как если бы смещение было нулевым), и
+  // только потом сдвигаем: иначе сравнение с округлившейся датой отвергло бы
+  // любой законный `+03:00`.
+  const literalMs = Date.UTC(year, month - 1, day, hour, minute, second, millis);
+  const normalized = new Date(literalMs);
+
+  if (
+    normalized.getUTCFullYear() !== year ||
+    normalized.getUTCMonth() !== month - 1 ||
+    normalized.getUTCDate() !== day ||
+    normalized.getUTCHours() !== hour ||
+    normalized.getUTCMinutes() !== minute ||
+    normalized.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+
+  const offsetMs =
+    (match[8] === '-' ? -1 : 1) * (offsetHours * 3600 + offsetMinutes * 60) * 1000;
+
+  return literalMs - offsetMs;
+}
+
+/**
+ * Разбирает и валидирует `201` ответ `createRealtimeTicket` (AC2).
+ *
+ * Любое нарушение — `ApiError` с `kind: 'invalid-response'` и
+ * `code: 'INVALID_REQUEST'`: тикет не «подправляется», не обрезается и не
+ * возвращается с `null`-полем. В сообщениях нет значения тикета — только имя
+ * поля и причина (AD-39).
+ */
+function parseRealtimeTicket(
+  transport: HttpResponse,
+  nowMs: number,
+): ValidatedRealtimeTicket {
+  const parsed = parseJsonBody(transport, 'realtime ticket');
+
+  if (!isRecord(parsed)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'realtime ticket body is not an object',
+    );
+  }
+
+  const rawTicket = parsed['ticket'];
+  if (typeof rawTicket !== 'string' || !REALTIME_TICKET_PATTERN.test(rawTicket)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'realtime ticket.ticket does not match REALTIME_TICKET_PATTERN',
+    );
+  }
+
+  const rawProtocol = parsed['protocol'];
+  if (rawProtocol === undefined || rawProtocol !== REALTIME_SUBPROTOCOL) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      `realtime ticket.protocol is not ${REALTIME_SUBPROTOCOL}`,
+    );
+  }
+  const protocol = REALTIME_SUBPROTOCOL;
+
+  const rawGeneration = parsed['noteGeneration'];
+  if (
+    typeof rawGeneration !== 'number' ||
+    !Number.isInteger(rawGeneration) ||
+    rawGeneration < 1
+  ) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'realtime ticket.noteGeneration is not an integer >= 1',
+    );
+  }
+
+  const rawExpiresAt = parsed['expiresAt'];
+  if (typeof rawExpiresAt !== 'string') {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'realtime ticket.expiresAt is not a string',
+    );
+  }
+
+  const expiresAtMs = parseRfc3339Ms(rawExpiresAt);
+  if (expiresAtMs === null) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'realtime ticket.expiresAt is not RFC 3339',
+    );
+  }
+
+  // «Не позже now + 60 с» с допуском на расхождение часов (AC2, PRD §5).
+  if (expiresAtMs > nowMs + REALTIME_TICKET_MAX_AGE_MS + REALTIME_CLOCK_SKEW_MS) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'realtime ticket.expiresAt exceeds the maximum ticket age',
+    );
+  }
+
+  const rawWebsocketUrl = parsed['websocketUrl'];
+  if (
+    typeof rawWebsocketUrl !== 'string' ||
+    !rawWebsocketUrl.startsWith(WSS_SCHEME)
+  ) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      `realtime ticket.websocketUrl does not start with ${WSS_SCHEME}`,
+    );
+  }
+
+  return {
+    ticket: rawTicket,
+    websocketUrl: rawWebsocketUrl,
+    protocol,
+    noteGeneration: rawGeneration,
+    expiresAt: rawExpiresAt,
+    expiresAtMs,
+  };
+}
+
+/**
+ * Хост из абсолютного `wss://` URL: authority до первого `/`, `?` или `#`.
+ *
+ * Разбор свой, а не `new URL`: `URL`/`URLSearchParams` в Hermes зависят от
+ * полифила, а здесь нужно ровно одно поле — authority. Регистр приводится к
+ * нижнему: хосты регистронезависимы (RFC 3986 §3.2.2), и `WSS://EXAMPLE.COM`
+ * не должен выглядеть чужим.
+ */
+function readRealtimeHost(url: string, what: string): string {
+  if (!url.startsWith(WSS_SCHEME)) {
+    throw ApiError.invalidResponse(
+      REALTIME_TICKET_STATUS,
+      `${what} must be an absolute ${WSS_SCHEME} URL`,
+    );
+  }
+
+  const authority = url.slice(WSS_SCHEME.length).split(/[/?#]/, 1)[0] ?? '';
+  if (authority.length === 0) {
+    throw ApiError.invalidResponse(
+      REALTIME_TICKET_STATUS,
+      `${what} has no host`,
+    );
+  }
+
+  return authority.toLowerCase();
+}
+
+/**
+ * URL сокета: `websocketUrl` из ответа плюс ровно один query-параметр `ticket`
+ * (AC3, AD-45).
+ *
+ * Источник — только ответ. `REALTIME_ORIGIN` здесь не собирает URL: он задаёт
+ * ожидаемый хост, и несовпадение — отказ `UNEXPECTED_REALTIME_HOST`, а не повод
+ * «на всякий случай подключиться к своему». Ни `access`, ни `userId`, ни
+ * `epoch` в URL не добавляются: сокет авторизуется тикетом, а не сессией.
+ */
+export function buildRealtimeSocketUrl(
+  ticket: Pick<RealtimeTicketBody, 'ticket' | 'websocketUrl'>,
+  expectedOrigin: string = REALTIME_ORIGIN,
+): string {
+  const expectedHost = readRealtimeHost(expectedOrigin, 'REALTIME_ORIGIN');
+  const actualHost = readRealtimeHost(ticket.websocketUrl, 'websocketUrl');
+
+  if (actualHost !== expectedHost) {
+    throw ApiError.unexpectedRealtimeHost(expectedHost, actualHost);
+  }
+
+  // Query у `websocketUrl` — нарушение контракта, а не «приклеим через `&`»:
+  // тогда в URL оказался бы чужой параметр, и проверка «ровно один ticket»
+  // перестала бы что-либо доказывать.
+  if (ticket.websocketUrl.includes('?') || ticket.websocketUrl.includes('#')) {
+    throw ApiError.invalidResponse(
+      REALTIME_TICKET_STATUS,
+      'websocketUrl already carries a query or a fragment',
+    );
+  }
+
+  if (!REALTIME_TICKET_PATTERN.test(ticket.ticket)) {
+    throw ApiError.invalidResponse(
+      REALTIME_TICKET_STATUS,
+      'ticket does not match REALTIME_TICKET_PATTERN',
+    );
+  }
+
+  return `${ticket.websocketUrl}?ticket=${encodeURIComponent(ticket.ticket)}`;
+}
+
 /**
  * Создаёт клиент: транспорт и методы контракта, без кэша (AD-51).
  *
@@ -343,6 +627,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
   const maxAttempts = options.maxAttempts ?? HTTP_MAX_ATTEMPTS;
   const baseDelayMs = options.baseDelayMs ?? HTTP_BASE_DELAY_MS;
   const getAccessToken = options.getAccessToken ?? (() => null);
+  const now = options.now ?? Date.now;
+  const getEpoch = options.getEpoch;
 
   function buildHeaders(
     headers: HttpHeaders | undefined,
@@ -557,6 +843,32 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       );
 
       return parsePage(response, 'note metadata page', isNoteMetadata);
+    },
+
+    async createRealtimeTicket(
+      input: CreateRealtimeTicketInput,
+    ): Promise<CreateRealtimeTicketResult> {
+      // Поколение фиксируется до запроса: если пользователь выйдет (или войдёт
+      // другим аккаунтом), пока ответ едет, тикет уже не «текущий» (AC8).
+      const epoch = getEpoch?.();
+
+      // Ровно один POST: тело не передаётся, query-параметров нет, автоповтора
+      // не будет — `shouldRetry('POST', ...)` ложно при любом отказе (AC1).
+      const response = await send('POST', realtimeTicketPath(input.noteId), {
+        signal: input.signal,
+      });
+
+      const ticket = parseRealtimeTicket(response, now());
+
+      if (getEpoch !== undefined && getEpoch() !== epoch) {
+        return { applied: false };
+      }
+
+      return {
+        applied: true,
+        ticket,
+        socketUrl: buildRealtimeSocketUrl(ticket),
+      };
     },
   };
 }
