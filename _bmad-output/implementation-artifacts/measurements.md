@@ -1,4 +1,4 @@
-﻿# Замеры NoteSpaces Mobile
+# Замеры NoteSpaces Mobile
 
 Все числа ниже получены на одном стенде и воспроизводимы командами из разделов «Команды».
 Файл дополняется по эпопее 1: методика фиксируется один раз, дальше дописываются только новые
@@ -817,3 +817,106 @@ staging (см. отчёт стори, отклонение 2).
 сборке с синтетически малым `contentBudgetBytes = 1024` (локальная правка, в коммит не вошла):
 `evicted=4`, у четырёх строк `note-row-content-unavailable`, при открытии —
 `note-view-unavailable` с причиной «контент вытеснен с устройства по бюджету».
+
+## S3.2 — conformance: сходимость, коды закрытия, лимиты, redaction
+
+### Стенд
+
+- **Модель, а не устройство:** `vitest` (Node 22.23.4), настоящий `yjs 13.6.33` и кодек S1,
+  настоящая SQLite (`openTestDatabase()`) там, где проверяются записи.
+- **Сети нет:** `src/test/setup.ts` подменяет `globalThis.fetch`/`WebSocket` бросающими
+  функциями; realtime идёт через `FakeWebSocket`/`FakeSyncServer`, HTTP — через
+  `FakeTransport`.
+- **Реальных таймеров нет:** backoff, `PING` и задержки доставки идут по инъектированному
+  планировщику (`FakeTimers`) или по порядку доставки (`LoopbackTransport`).
+- **Сценарий сходимости:** два независимых `Y.Doc` (`clientID = 1001` и `2002`), общая база
+  схемы v1, по **3** правки на клиента (кусок `title` + параграф `body`), всего **6**
+  настоящих `SYNC`-кадров. Затем транспорт доставляет их по расписанию: дубли, перестановки,
+  задержки — и тест требует пустой `diffUpdate` в обе стороны.
+- **Сценарий кодов закрытия:** по одному соединению на код, `random = 1` (задержка повтора
+  ровно `backoffCeilingMs`), повтор запускается единственным запланированным таймером.
+
+### Команды (дословно)
+
+```powershell
+npx vitest run src/test/convergence --reporter=verbose
+npx vitest run src/shared/lib/realtime/__tests__/closeCodeTable.test.ts --reporter=verbose
+npx vitest run src/shared/api/__tests__/ticketLeak.test.ts --reporter=verbose
+npx vitest run src/protocol/__tests__/limits.test.ts --reporter=verbose
+```
+
+Полный прогон на момент записи: **94 файла / 1062 теста**, `npm run ci` — код 0.
+
+Команда `src/test/convergence` печатает и числа сходимости, и сводку кодов закрытия
+(таблица исполняется общим модулем `src/test/convergence/closeCodeObservations.ts`, поэтому
+числа повторов и POST'ов не дублируются в двух тестах). Отдельная команда для
+`closeCodeTable.test.ts` оставлена как точечный прогон AC4.
+
+### Числа: сходимость (`[S3.2]`, `src/test/convergence`)
+
+| Сценарий | кадров | доставлено | дублей | перестановок | задержек | апдейтов до | применений после | байт апдейтов до | байт документов после | `title`, символов | блоков `body` | в очереди |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| duplicate (`duplicateEvery: 1`) | 6 | 12 | 6 | 0 | 0 | 6 | 12 | 266 | 580 | 12 | 6 | 0 |
+| reorder (`reorderEvery: 1`) | 6 | 6 | 0 | 3 | 0 | 6 | 6 | 266 | 580 | 12 | 6 | 0 |
+| delay (`delayEvery: 2`, `delayDepth: 2`) | 6 | 6 | 0 | 0 | 3 | 6 | 6 | 266 | 580 | 12 | 6 | 0 |
+| combined | 6 | 8 | 2 | 2 | 1 | 6 | 8 | 266 | 580 | 12 | 6 | 0 |
+
+«Байт апдейтов до» — сумма настоящих Yjs-апдейтов, отправленных клиентами; «байт документов
+после» — сумма `Y.encodeStateAsUpdate(a) + Y.encodeStateAsUpdate(b)` после сходимости (у обоих
+клиентов она одна и та же, поэтому число сценарием не меняется). «Применений после» больше
+числа апдейтов в duplicate/combined потому, что дубль — это вторая доставка того же кадра:
+идемпотентность применения и есть проверяемое свойство.
+
+### Числа: коды закрытия (`[S3.2] codes`, `closeCodeTable.test.ts`)
+
+| Код | Смысл | `new WebSocket` | POST тикетов | Задержка повтора, мс | Финальный статус | `lastError.code` | Тикеты в повторах |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1000 | normal close | 2 | 2 | 250 | `reconnecting` | — | разные |
+| 1002 | protocol error | 1 | 1 | — | `offline` | `BAD_FRAME` | — |
+| 1009 | message too big | 1 | 1 | — | `offline` | `MESSAGE_TOO_LARGE` | — |
+| 1008 | `ACCESS_REVOKED` (барьер AD-32) | 1 | 1 | — | `read-only` | `ACCESS_REVOKED` | — |
+| 1008 | `NOTE_DELETED` | 1 | 1 | — | `offline` | `NOTE_DELETED` | — |
+| 1008 | `NOTE_GENERATION_STALE` | 1 | 1 | — | `read-only` | `NOTE_GENERATION_STALE` | — |
+| 1008 | истёкший тикет | 2 | 2 | 250 | `offline` | `UNAUTHORIZED` | разные |
+| 1011 | internal error | 2 | 2 | 250 | `reconnecting` | — | разные |
+| 1013 | try again later | 2 | 2 | 250 | `reconnecting` | — | разные |
+| 4001 | ticket already consumed | 2 | 2 | 250 | `offline` | `TICKET_ALREADY_CONSUMED` | разные |
+| 4002 | schema version unsupported | 1 | 1 | — | `read-only` | `SCHEMA_VERSION_UNSUPPORTED` | — |
+| неизвестный | 4999 | 1 | 1 | — | `offline` | `UNKNOWN_CLOSE_CODE` | — |
+
+«2» у повторов означает ровно один повтор: второе закрытие тем же `4001`/истёкшим тикетом не
+создаёт третьего соединения и не просит третий тикет. Отдельно проверено, что URL тикетов в
+повторах различаются (`new Set(urls).size === urls.length`).
+
+### Числа: лимиты (`limits.test.ts`)
+
+| Лимит | Граница, байт | Ровно граница | +1 байт | Что видит сокет при превышении |
+| --- | --- | --- | --- | --- |
+| `maxInboundFrameBytes` (кадр) | 1048576 | кадр собран и отправлен | отказ `MESSAGE_TOO_LARGE` | **0 кадров**: кодек отвергает до `send` |
+| `maxEncodedUpdateBytes` (апдейт) | 921600 | `handle.sendUpdate` → `true` | `false`, `lastError = MESSAGE_TOO_LARGE` | **0 кадров**: счётчик `sentFrames` не вырос |
+| `maxAwarenessBytes` (awareness) | 16384 | кадр 16386 байт отправлен (лимит про payload) | отказ `MESSAGE_TOO_LARGE` | **0 кадров**: кодек отвергает до `send` |
+| `maxEncodedDocumentBytes` (документ) | 524288 | `receiveRemoteUpdate` → `{applied: true, seq}` | `{rejected: true, reason: DOCUMENT_TOO_LARGE, limitBytes: 524288, documentBytes: 524289}` | **0 строк**: ни `yjs_updates`, ни `yjs_snapshot`; байты `Y.Doc` не изменились |
+
+Локальный путь S4 (`commitLocalUpdate`) при превышении 900 KiB бросает `MESSAGE_TOO_LARGE`
+**до** записи в tail: `send` не вызывается, строка не появляется — это вторая сторона
+«до отправки», проверенная в том же файле.
+
+### Числа: redaction (`[S3.2] redaction`, `ticketLeak.test.ts`)
+
+| Метрика | Значение |
+| --- | --- |
+| проверено путей | **10** (404, 409, 429, 503, сеть, invalid-response, 4001, 1008, ping-timeout, `MESSAGE_TOO_LARGE`) |
+| длина тикета | 43 символа (значение целиком и `ticket=<43>` ищутся в каждом тексте) |
+| перехваченных записей `console.*` | **100** |
+| найдено утечек | **0** |
+| доступные поля в диагностике | `noteId`, `traceId`, `code`, `ticketLength` |
+
+### Вердикт
+
+Числа выше — вход сценария и наблюдение, а не требования теста: ни одно из них не зашито в
+код ожиданием (проверяются инварианты — пустой `diffUpdate`, 0 кадров, 0 строк, отсутствие
+тикета). Сходимость доказана на настоящих кадрах кодека при дублях, перестановках и задержках;
+таблица кодов исполнена целиком с наблюдаемыми счётчиками; лимиты отвергаются до отправки, а
+документ сверх 512 KiB — до записи; redaction держится на всех путях, включая realtime-пути,
+где тикет существует только в URL сокета.
+

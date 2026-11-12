@@ -2,7 +2,7 @@
 story: E3-S7
 epic: 3
 title: "Conformance — сходимость двух клиентов AD-44, лимиты до отправки, таблица кодов закрытия, фикстуры realtimeFrames/yjsSchema"
-status: ready-for-dev
+status: done
 baseline_commit: 7a03169
 depends_on: [E3-S1, E3-S2, E3-S3, E3-S4, E3-S5, E3-S6]
 ad: [AD-5, AD-33, AD-34, AD-35, AD-42, AD-44]
@@ -167,19 +167,180 @@ Staging и устройство (S8), редактор и ввод, awareness-UI
 
 ## Задачи (чеклист)
 
-- [ ] `src/test/contract/fixtures.ts` + построчная сверка с `contracts/fixtures.yaml`; пустые TEXT/CHECKLIST
-  документы применяются и дают ожидаемые корни.
-- [ ] Loopback-транспорт с детерминированным расписанием duplicate/reorder/delay.
-- [ ] Convergence-тест на двух `Y.Doc` + двух движках: `title`, `body`, `meta`, state vector, `diffUpdate` пуст.
-- [ ] Лимиты: 1 MiB / 900 KiB / 16 KiB до отправки, документ 512 KiB после применения и без записи в БД.
-- [ ] Сводная таблица кодов закрытия с наблюдениями (число сокетов, тикетов, финальный статус).
-- [ ] Сводный ticket-redaction по всем путям ошибок.
-- [ ] Интеграция tail + компакция + карантин на одной базе (AC6).
-- [ ] Замеры `[S3.2]` + раздел S3.2 в `measurements.md`.
-- [ ] Гейты 0 и grep-AC; отчёт по стори (включая отклонение `tests/` → `src/test/`); коммит `feat(E3-S7): …`.
+- [x] `src/test/contract/fixtures.ts` + построчная сверка с `contracts/fixtures.yaml`; пустые TEXT/CHECKLIST
+  документы применяются и дают ожидаемые корни. — `src/test/contract/fixtures.test.ts` (8 тестов):
+  три вектора байт-в-байт, state vector после применения совпадает, base64-транскрипция S2 сверена.
+- [x] Loopback-транспорт с детерминированным расписанием duplicate/reorder/delay. —
+  `src/test/convergence/loopback.ts`; расписание — порядок доставки, без таймеров.
+- [x] Convergence-тест на двух `Y.Doc` + двух движках: `title`, `body`, `meta`, state vector, `diffUpdate` пуст. —
+  `src/test/convergence/convergence.test.ts`: два `Y.Doc` и настоящий кодек S1 (уточнение по движку — в отчёте).
+- [x] Лимиты: 1 MiB / 900 KiB / 16 KiB до отправки, документ 512 KiB после применения и без записи в БД. —
+  `src/protocol/__tests__/limits.test.ts` (+5 тестов), guard `measureDocumentWithUpdate` в
+  `shared/lib/content/tail/incoming.ts`.
+- [x] Сводная таблица кодов закрытия с наблюдениями (число сокетов, тикетов, финальный статус). —
+  `src/shared/lib/realtime/__tests__/closeCodeTable.test.ts` + общий прогон
+  `src/test/convergence/closeCodeObservations.ts`; 12 строк, тикеты в повторах разные.
+- [x] Сводный ticket-redaction по всем путям ошибок. — `src/shared/api/__tests__/ticketLeak.test.ts`:
+  10 путей, 0 утечек, контроль «сырой URL содержит тикет».
+- [x] Интеграция tail + компакция + карантин на одной базе (AC6). —
+  `src/shared/lib/content/__tests__/tailCompactionIntegration.test.ts`.
+- [x] Замеры `[S3.2]` + раздел S3.2 в `measurements.md`. — печать в convergence/closeCodeTable/
+  ticketLeak; раздел «S3.2 — conformance» с командами.
+- [x] Гейты 0 и grep-AC; отчёт по стори (включая отклонение `tests/` → `src/test/`); коммит `feat(E3-S7): …`. —
+  `tsc`/`oxlint`/`steiger`/`vitest`/`ci` — 0; `Test-Path tests` = False; отчёт ниже, коммит `feat(E3-S7)`.
+
+## Review Triage Log
+
+Ревью выполнено тремя линзами инлайном (агенты в этой сессии недоступны): Blind Hunter — по диффу
+рабочего дерева против `45e28f3` (файл дифа ~113 KB, порог N = min(⌊√113 + 1⌋, 10) = 10, найдено 12);
+Edge Case Hunter — трассировка ветвей + deletion/claims-проверки по `## Цель`/AC; Verification Gap —
+по инструкции линзы. `baseline_commit` фронтматтера (`7a03169`) — пин времени планирования, поэтому
+диф ревью снят от фактического предка стори `45e28f3`.
+
+| # | Линза | Находка | Вердикт | Куда | Доказательство / что сделано |
+| --- | --- | --- | --- | --- | --- |
+| 1 | blind | `measureDocumentWithUpdate` клонирует документ на каждый входящий апдейт: O(размер документа) на кадр, цена не описана | low | patch | Добавлен комментарий о цене и о следующем шаге (инкрементальный учёт размера); поведение не менялось — публичного API «сколько добавит апдейт» у Yjs нет |
+| 2 | blind | Проверка лимита документа — check-then-act: два конкурентных `receiveRemoteUpdate` могут вместе превысить 512 KiB | false | — | Единственный потребитель сериализует приёмы: `noteSession.enqueue` (`src/entities/note/model/noteSession.ts:348`) — одна очередь на сессию; контракт вызова теперь явно записан в комментарии функции |
+| 3 | blind | `DOCUMENT_TOO_LARGE` возвращается типизированно, но экран его не читает: `useOpenNote.receiveUpdate` — `Promise<unknown>` | medium | defer | Правка потребителя — `entities/note`/`pages`, что S7 прямо исключает из объёма. Запись в `deferred-work.md`; для S8 нужен видимый статус/unavailable |
+| 4 | blind | «0 кадров» для 1 MiB и 16 KiB доказано тестовым выражением `socket.send(encode(...))`, а не прод-путём | low | patch | Добавлен тест прод-пути S4 `commitLocalUpdate`: при превышении `send` не вызван, строка в tail не появилась. Для кадра/awareness в проде нет другого отправителя: все кадры собирает `encodeFrame`; остаток (runtime-guard в `RealtimeSocket.send`) — в `deferred-work.md` |
+| 5 | edge | Комментарий `LoopbackSchedule.delayDepth` обещал «задержку на d кадров», реализация — буфер ограниченной глубины | low | patch | Комментарий приведён к фактической семантике; тесты сценария не менялись |
+| 6 | edge | `harness.sockets[1]!` в `ticketLeak` скрывал бы отсутствие повтора за TypeError | low | patch | Явная проверка `undefined` с диагностическим сообщением |
+| 7 | verification | Таблица кодов не наблюдала задержку backoff для `1011`/`1013` (AC4 требует 250–30 000 мс) | low | patch | В наблюдение добавлен `retryDelayMs`; тест проверяет 250 ≤ delay ≤ 30 000 для каждого повтора |
+| 8 | verification | `1002`/`1009` в таблице не проверяли `defect` (`malformed-frame`/`frame-too-large`) | low | patch | В наблюдение добавлено поле `defect`; для 1002/1009 ожидаются значения, для остальных — `null` |
+| 9 | blind/claims | AC2 говорит «два экземпляра движка S3», реализация использует кодек S1 напрямую | low | false | Движок не владеет документом (AD-27), его кадровая часть (`encodeSyncUpdateFrame`/`readIncomingSync`) покрыта тестами S3; сходимость — свойство кодека и Yjs. Прямой кодек — требование диспетчера сборки; уточнение зафиксировано в отчёте |
+| 10 | blind | Транскрипция `realtimeFrames`/`yjsSchema` в `src/test/contract/fixtures.ts` дублирует записи S1/S2 | low | false | AC1 требует транскрипцию именно в этом файле; тест сверяет равенство с `CONTRACT_FRAME_VECTORS` и base64-транскрипцией S2, поэтому дрейф невозможен |
+| 11 | verification | `RealtimeSocket.send` принимает любые байты и не проверяет 1 MiB | low | defer | Сегодня все продюсеры кодируют кадр кодеком, а `encodeFrame` отвергает > 1 MiB до `send`; запрет на прямой `send` — запись в `deferred-work.md` |
+| 12 | claims | Числа из AC8 (повторы по кодам, POST тикетов) печатались не командой `src/test/convergence` | false | — | Таблица исполняется общим модулем `src/test/convergence/closeCodeObservations.ts`; команда из AC8 печатает и `[S3.2]` сходимости, и `[S3.2] codes` |
+| 13 | blind | `ticketLeak` ловит утечки только в `console.*` | false | — | Других стоков логов в репозитории нет (скан `boundaries.test.ts` запрещает `console.*` в realtime; AD-39 — про логи) |
 
 ## Отчёт по сборке
 
-_Заполняется сборщиком._ Обязательно: таблица «код закрытия → наблюдение», числа `[S3.2]`, как доказано
-«0 кадров при превышении лимита», результат сверки фикстур, чем подтверждена эквивалентность после
-компакции, отклонение по расположению тестов, отклонение по checklist-трассе, открытые вопросы.
+**Дата:** 2026-11-12. **Коммит:** `feat(E3-S7): conformance — convergence, limits, close codes, fixtures`.
+**Родитель:** `45e28f3` (в стори `baseline_commit: 7a03169` — пин планирования; не переписывался).
+**Гейты:** `npx tsc --noEmit` — 0, `npx oxlint` — 0, `npx steiger ./src` — 0,
+`npx vitest run` — **94 файла / 1062 теста, 0 падений**, `npm run ci` — 0.
+Grep-AC: `Test-Path tests` = **False**; `from 'react` в `src/test/**` — пусто; `setTimeout` в
+`src/test/**` — пусто; `fetch(` вне `__tests__` — единственное совпадение — имя хука
+`useNoteContentPrefetch(` (подстрока), сетевого вызова нет.
+
+### Что изменено
+
+- `src/test/contract/fixtures.ts` — транскрипция `realtimeFrames` (3 вектора) и `yjsSchema`
+  (TEXT/CHECKLIST `update`/`stateVector`, корни, трасса дубля); `noteContentBootstrap` переиспользован.
+- `src/test/contract/fixtures.test.ts` — построчная сверка с пиновым `contracts/fixtures.yaml` + исполнение байтов.
+- `src/test/convergence/loopback.ts` — детерминированный транспорт duplicate/reorder/delay.
+- `src/test/convergence/convergence.test.ts` — AC2 (4 сценария), AC7 (запрет сети), AC8 (числа, включая коды).
+- `src/test/convergence/closeCodeObservations.ts` — 12 строк таблицы кодов, общий источник для AC4 и AC8.
+- `src/protocol/__tests__/limits.test.ts` — расширение до «до отправки» (кады/апдейт/awareness/документ, обе стороны).
+- `src/shared/lib/realtime/__tests__/closeCodeTable.test.ts` — сводная таблица AC4 с наблюдениями.
+- `src/shared/api/__tests__/ticketLeak.test.ts` — сводный redaction по 10 путям ошибок.
+- `src/shared/lib/content/__tests__/tailCompactionIntegration.test.ts` — AC6 на одной базе.
+- `src/shared/lib/content/tail/incoming.ts` — guard `maxEncodedDocumentBytes` (клон → размер → типизированный отказ).
+- `measurements.md` — § S3.2 (команды + числа + вердикт).
+
+### Таблица «код закрытия → число сокетов / тикетов / статус»
+
+| Код | Смысл | `new WebSocket` | POST тикетов | Финальный статус | `lastError` |
+| --- | --- | --- | --- | --- | --- |
+| 1000 | normal | 2 | 2 | `reconnecting` | — |
+| 1002 | protocol error | 1 | 1 | `offline` | `BAD_FRAME` + defect `malformed-frame` |
+| 1009 | message too big | 1 | 1 | `offline` | `MESSAGE_TOO_LARGE` + defect `frame-too-large` |
+| 1008 | `ACCESS_REVOKED` | 1 | 1 | `read-only` | `ACCESS_REVOKED` (порт `onAccessRevoked` вызван) |
+| 1008 | `NOTE_DELETED` | 1 | 1 | `offline` | `NOTE_DELETED` (порт `onNoteDeleted` вызван) |
+| 1008 | `NOTE_GENERATION_STALE` | 1 | 1 | `read-only` | `NOTE_GENERATION_STALE` |
+| 1008 | истёкший тикет | 2 | 2 | `offline` | `UNAUTHORIZED` |
+| 1011 | internal error | 2 | 2 | `reconnecting` | — (delay 250 мс) |
+| 1013 | try again later | 2 | 2 | `reconnecting` | — (delay 250 мс) |
+| 4001 | ticket consumed | 2 | 2 | `offline` | `TICKET_ALREADY_CONSUMED` |
+| 4002 | schema unsupported | 1 | 1 | `read-only` | `SCHEMA_VERSION_UNSUPPORTED` |
+| 4999 | неизвестный | 1 | 1 | `offline` | `UNKNOWN_CLOSE_CODE` |
+
+Повторы ровно однократные: после второго `4001`/истёкшего тикета третьего сокета и третьего POST'а
+нет; URL тикетов в повторах различаются (`new Set(urls).size === urls.length`).
+
+### Числа `[S3.2]`
+
+Сходимость (команда `npx vitest run src/test/convergence --reporter=verbose`):
+
+| Сценарий | кадров | доставлено | дублей | перестановок | задержек | байт апдейтов до | байт документов после |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| duplicate | 6 | 12 | 6 | 0 | 0 | 266 | 580 |
+| reorder | 6 | 6 | 0 | 3 | 0 | 266 | 580 |
+| delay | 6 | 6 | 0 | 0 | 3 | 266 | 580 |
+| combined | 6 | 8 | 2 | 2 | 1 | 266 | 580 |
+
+Коды: 12 строк, повторов — `1000` 1, `1008` (истёкший тикет) 1, `1011` 1, `1013` 1, `4001` 1;
+POST тикетов = числу сокетов (1 или 2). Redaction: **10 путей, 100 записей `console.*`, 0 утечек**,
+длина тикета 43. Полные таблицы — в `measurements.md` § S3.2.
+
+### Как доказано «0 кадров при превышении лимита»
+
+- **Апдейт 900 KiB (прод-путь):** `RealtimeHandle.sendUpdate` с `921601` байтом вернул `false`,
+  `FakeWebSocket.sentFrames` не вырос, `lastError.code = MESSAGE_TOO_LARGE`; ровно `921600` —
+  `true` и кадр ушёл.
+- **Локальный апдейт (прод-путь S4):** `commitLocalUpdate` при `921601` байте бросил
+  `MESSAGE_TOO_LARGE`; callback `send` не вызван (0 кадров), строки в `yjs_updates` нет.
+- **Кадр 1 MiB и awareness 16 KiB:** кодек собирает кадр только после проверки, поэтому
+  `socket.send(encodeClientFrame(...))` при превышении бросает до вызова сокета — счётчик
+  `sentFrames` не меняется; ровно на границе кадр уходит (1 MiB и 16 KiB payload).
+- **Документ 512 KiB:** `receiveRemoteUpdate` применяет апдейт к клону и меряет
+  `Y.encodeStateAsUpdate(clone).length`: 524289 → `{applied:false, rejected:true,
+  reason:'DOCUMENT_TOO_LARGE', limitBytes:524288, documentBytes:524289}` без записей; 524288 —
+  `{applied:true, seq:1}`, строка в tail есть, снапшота нет; байты настоящего `Y.Doc` в отказе не изменились.
+
+### Сверка фикстур
+
+`fixtures.test.ts` читает `contracts/fixtures.yaml` как текст (YAML-парсера нет): каждая строка
+`realtimeFrames`/`yjsSchema` найдена ровно в записанном виде, количество строк сверено. Три вектора
+воспроизведены байт-в-байт (`encodePing`/`encodePong`/`encodeDurableStateVector`), направление
+различается чтением. Оба пустых документа применяются к пустому `Y.Doc`: после применения есть
+только `meta`, после материализации — ровно `meta`/`title`/`body` (TEXT) и `meta`/`title`/`items`
+(CHECKLIST), `schemaVersion = 1`, `noteType` из фикстуры, а `Y.encodeStateVector(doc)` совпадает с
+`stateVector` фикстуры (`01 01 02`). Base64-представление S2 (`EMPTY_DOCUMENTS`) даёт те же байты.
+`contractPin.test.ts` зелёный (файлы контракта не тронуты).
+
+### Эквивалентность после компакции
+
+Интеграционный тест: три входящих апдейта (S4) → DV → компакция (S5) → четвёртый апдейт после DV.
+После компакции `applied_seq = 3`, tail пуст, снапшот содержит весь документ; поздний апдейт
+получает `seq = 4`, `applied_seq` остаётся 3, строка остаётся `acked = 0`, снапшот байт-в-байт не
+изменён. `openNoteDocument` возвращает `tailCount = 1`, `appliedSeq = 4`, и документ эквивалентен
+эталону «основа + все инкременты + поздний»: `diffUpdate` пуст в обе стороны (проверяется через
+`isEmptyUpdate`, а не по длине байтов — канонический пустой update у Yjs 13.6.33 равен двум байтам).
+Чужой generation: `GENERATION_MISMATCH`, снапшот байт-в-байт прежний (включая ETag), строки сохранены
+(2 чистые строки текущей generation + 1 карантинная чужой), документ не изменён.
+
+### Отклонения
+
+1. **`tests/` → `src/test/convergence/`.** `vitest.config.ts` включает только `src/**/*.test.ts` и
+   расширять его запрещено; структурный seed `tests/convergence/` реализован как
+   `src/test/convergence/`. `Test-Path tests` = False — корневого `tests/` нет.
+2. **Трасса checklist не исполняется.** `yjsSchema` содержит `DOCUMENT_SCHEMA_INVALID` для
+   дублирующегося ULID checklist; транскрипция и построчная сверка есть
+   (`DUPLICATE_CHECKLIST_ITEM_TRACE.executedInThisStory = false`), исполнение отложено до эпика
+   checklist: валидатора схемы checklist в объёме нет. Это открытый вопрос, а не «проверено».
+3. **AC2 «два экземпляра движка S3» → два `Y.Doc` + кодек S1 напрямую.** Уточнение диспетчера
+   сборки; движок не владеет документом (AD-27), его кадровая часть покрыта тестами S3, а сходимость —
+   свойство кодека и Yjs. Loopback передаёт настоящие кадры, а не их пересказ.
+4. **Документ > 512 KiB — отказ без записи, а не карантин.** AC3 требует «не персистится», поэтому
+   введён третий исход `receiveRemoteUpdate` (`rejected`, `limitBytes`), а не строка карантина:
+   байты, которые нельзя применить, не должны занимать tail.
+5. **AC8: числа `[S3.2]` печатаются двумя тестами одной командой.** Таблица кодов исполняется общим
+   модулем `src/test/convergence/closeCodeObservations.ts`, поэтому `src/test/convergence` печатает и
+   сходимость, и коды; отдельный `closeCodeTable.test.ts` остаётся точечным прогоном AC4.
+6. **`baseline_commit` не переписан.** В фронтматтере остался `7a03169` (пин планирования); диф ревью
+   снят от фактического предка стори `45e28f3`, иначе в ревью попали бы S1–S6.
+
+### Открытые вопросы
+
+1. **Показ `DOCUMENT_TOO_LARGE` пользователю.** Типизированный отказ не доходит до экрана
+   (`useOpenNote.receiveUpdate: Promise<unknown>`); правка — в `entities/note`/`pages`, вне объёма S7.
+   Запись в `deferred-work.md`; для S8 нужен видимый статус/unavailable.
+2. **Runtime-проверка 1 MiB в `RealtimeSocket.send`.** Сегодня все продюсеры кадров кодируют кадр
+   кодеком, но прямой `send` сырых байтов не запрещён; запись в `deferred-work.md`.
+3. **Цена guard'а документа.** Клон кодирует документ целиком на каждый входящий апдейт; на
+   устройстве это надо померить (S8). Следующий шаг — инкрементальный учёт размера, а не ослабление
+   проверки.
+4. **Чек-лист: валидатор схемы (ULID-уникальность).** Нужен в эпике checklist; сейчас трасса только
+   транскрибирована.
+

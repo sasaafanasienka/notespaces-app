@@ -49,3 +49,11 @@
 - source_spec: `_bmad-output/implementation-artifacts/epic-3/stories/E3-S6-open-note-readonly-screen.md`
   summary: Сделать `note-row-content-missing` достоверным признаком отсутствия контента: сейчас он показывается и для заметок, у которых снапшот уже скачан, но `notes.title` ещё не записан.
   evidence: Строка решает состояние по `notes.title` и реестру недоступности (`resolveNoteRowContentState`), не читая наличие `yjs_snapshot`. На устройстве после быстрого `force-stop` часть строк показывала `note-row-content-missing`, а открытие этих же заметок шло из локального снапшота (`note-open documentBytes = 84`) без сети. Для AC9 это означало, что «строка с `note-row-content-missing`» не гарантирует отсутствие контента; сценарий пришлось строить по фактическому отсутствию снапшота. Правка поведения списка — вне разрешённых трёх правок Epic 2.
+
+- source_spec: `_bmad-output/implementation-artifacts/epic-3/stories/E3-S7-conformance-convergence-and-limits.md`
+  summary: Показывать пользователю типизированный отказ `DOCUMENT_TOO_LARGE` (документ > 512 KiB), а не отбрасывать входящий апдейт молча.
+  evidence: `receiveRemoteUpdate` (E3-S7) возвращает `{applied: false, rejected: true, reason: 'DOCUMENT_TOO_LARGE', limitBytes}` и не пишет ни строки, но единственный потребитель `useOpenNote.receiveUpdate` типизирован как `Promise<unknown>` и результат не читает: экран не узнаёт, что правка второго клиента не применена. Правка потребителя — в `entities/note`/`pages`, что S7 прямо исключает из объёма; нужен видимый статус/`unavailable`-состояние в приёмке S8.
+
+- source_spec: `_bmad-output/implementation-artifacts/epic-3/stories/E3-S7-conformance-convergence-and-limits.md`
+  summary: Проверять лимит 1 MiB в `RealtimeSocket.send`, а не только в кодеке, чтобы будущий продюсер кадров не обошёл лимит.
+  evidence: `openRealtimeSocket.send` принимает любые байты и не сверяет длину; сегодня все продюсеры (`encodeSyncStep1Frame`, `encodeSyncUpdateFrame`, `encodePing`, `commitLocalUpdate`) кодируют кадр кодеком, а `encodeFrame` отвергает > 1 MiB до `send`, поэтому тест S7 доказывает «0 кадров» для существующих путей. Запрета на прямой `send` сырых байтов нет; awareness-отправителя в эпике нет (awareness-UI вне объёма).

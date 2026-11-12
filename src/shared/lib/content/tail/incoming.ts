@@ -28,6 +28,19 @@
  *
  * Движок в `notes` не пишет (AC4): единственная запись проекции в контентном
  * слое — `notes.title` через `titleWriter`.
+ *
+ * Лимит документа (`maxEncodedDocumentBytes`, 512 KiB) проверяется **до записи**
+ * и до применения к настоящему документу (E3-S7, AC3; AD-5): апдейт применяется
+ * к клону, и `Y.encodeStateAsUpdate(clone).length` сравнивается с лимитом.
+ * Поэтому документ сверх лимита не оставляет ни строки в `yjs_updates`, ни
+ * изменения в `Y.Doc`: отказ типизирован (`DOCUMENT_TOO_LARGE` с `limitBytes`), а
+ * не «применили и не сохранили».
+ *
+ * Проверка не атомарна относительно самого документа: два параллельных вызова
+ * для одной заметки могут оба увидеть «влезает» и вместе превысить лимит.
+ * Вызывающий обязан сериализовать приёмы для одной заметки — в приложении это
+ * делает `noteSession.enqueue` (одна очередь на сессию). Это записано здесь, а
+ * не подразумевается: публичная функция не прячет контракт вызова.
  */
 
 import * as decoding from 'lib0/decoding';
@@ -37,6 +50,7 @@ import {
   SYNC_MESSAGE_TYPE,
   readSyncMessageType,
 } from '../../../../protocol/sync';
+import { PROTOCOL_LIMITS } from '../../../../protocol/limits';
 import { ProtocolFrameError } from '../../../../protocol/protocolError';
 import { openAppDatabase, type Db } from '../../storage';
 import { ContentError } from '../bootstrap';
@@ -70,10 +84,17 @@ export interface ReceiveRemoteUpdateOptions {
 }
 
 /**
- * Итог приёма: применённый апдейт или сохранённый карантин (AC4, AC5).
+ * Итог приёма: применённый апдейт, сохранённый карантин или отказ по лимиту
+ * (AC4, AC5; E3-S7 AC3).
  *
  * `reason` есть только у карантина и не хранится в строке: причина — диагностика
  * вызова, а не состояние таблицы (AC1 фиксирует колонки).
+ *
+ * `rejected` — третий исход, которого не было в S4: апдейт формально корректен и
+ * относится к текущей generation, но документ после него стал бы больше
+ * `maxEncodedDocumentBytes`. Такой апдейт **не персистится** (строки, которую
+ * нельзя применить, в tail'е не появляется) и не применяется; `limitBytes` и
+ * `documentBytes` — типизированная причина отказа для вызывающего (AC3).
  */
 export type ReceiveRemoteUpdateResult =
   | { readonly applied: true; readonly seq: number }
@@ -82,6 +103,15 @@ export type ReceiveRemoteUpdateResult =
       readonly quarantined: true;
       readonly seq: number;
       readonly reason: TailQuarantineReason;
+    }
+  | {
+      readonly applied: false;
+      readonly rejected: true;
+      readonly reason: 'DOCUMENT_TOO_LARGE';
+      /** Лимит контракта, который был бы превышен. */
+      readonly limitBytes: number;
+      /** Размер документа, каким он стал бы после применения апдейта. */
+      readonly documentBytes: number;
     };
 
 /**
@@ -166,6 +196,38 @@ export async function receiveRemoteUpdate(
     return { applied: false, quarantined: true, seq, reason };
   }
 
+  // AC3 (E3-S7): размер документа проверяется на клоне **до** записи в tail и до
+  // применения к настоящему документу. Иначе «отвергнуть» означало бы либо
+  // оставить в БД строку, которую нельзя применить, либо откатывать уже
+  // изменённый `Y.Doc` — а состояние обязано остаться прежним.
+  const documentBytes = measureDocumentWithUpdate(input.doc, update);
+
+  if (documentBytes === null) {
+    // Конверт корректен, а байты апдейта — нет: оставить строку чистой значило
+    // бы навсегда сломать открытие заметки (её применили бы снова и снова).
+    // Строка сохраняется карантинной: это ровно тот случай, когда «содержимое
+    // не понять», а решение остаётся за пользователем (AD-35). Настоящий
+    // документ не тронут: клон, на котором проверялись байты, уничтожен.
+    const seq = await appendQuarantined(db, input, update, 'SCHEMA_UNSUPPORTED');
+
+    return {
+      applied: false,
+      quarantined: true,
+      seq,
+      reason: 'SCHEMA_UNSUPPORTED',
+    };
+  }
+
+  if (documentBytes > PROTOCOL_LIMITS.maxEncodedDocumentBytes) {
+    return {
+      applied: false,
+      rejected: true,
+      reason: 'DOCUMENT_TOO_LARGE',
+      limitBytes: PROTOCOL_LIMITS.maxEncodedDocumentBytes,
+      documentBytes,
+    };
+  }
+
   let seq: number;
   try {
     seq = await appendUpdate(db.driver, {
@@ -181,17 +243,12 @@ export async function receiveRemoteUpdate(
   }
 
   // Порядок обязателен (AC4): апдейт уже durable, и только теперь его можно
-  // применить. Если приложение упадёт здесь, запись останется в tail и будет
-  // применена при следующем открытии заметки.
+  // применить. Клон доказал, что байты применяются и лимит не превышен, поэтому
+  // падение здесь означало бы расхождение между клоном и документом — на всякий
+  // случай оно всё равно не оставляет строку «чистой».
   try {
     Y.applyUpdate(input.doc, update);
   } catch {
-    // Конверт был корректным, а байты апдейта — нет: оставить строку чистой
-    // значило бы навсегда сломать открытие заметки (её применили бы снова и
-    // снова). Строка сохраняется, но уходит в карантин: это ровно тот случай,
-    // когда «содержимое не понять», а решение остаётся за пользователем
-    // (AD-35). Причина — единственная из закрытого набора, подходящая к
-    // нечитаемому апдейту.
     await quarantine(db.driver, {
       noteId: input.noteId,
       generation: input.generation,
@@ -210,6 +267,40 @@ export async function receiveRemoteUpdate(
   (options.titleWriter ?? getTitleWriter()).schedule(input.noteId, input.doc);
 
   return { applied: true, seq };
+}
+
+/**
+ * Размер документа, каким он станет после применения `update` (E3-S7, AC3).
+ *
+ * Апдейт применяется к **клону**: `Y.Doc` контентного слоя — состояние экрана, и
+ * проверка лимита не имеет права его изменить. `null` — байты не применяются
+ * (испорченный апдейт): это отдельный исход, карантин, а не «слишком большой
+ * документ».
+ *
+ * Клон собирается из `Y.encodeStateAsUpdate(doc)`, а не из снапшота: в
+ * документе могут быть уже применённые, но ещё не скомпактированные апдейты, и
+ * размер обязан считаться по фактическому состоянию.
+ *
+ * Цена проверки: каждый входящий апдейт кодирует текущий документ целиком
+ * (O(размер документа)), а не только дельту. Публичного API «сколько байт
+ * добавит апдейт» у Yjs нет, поэтому более дешёвой честной проверки не
+ * существует; для документа в сотни килобайт это заметная работа на JS-потоке.
+ * Если замеры на устройстве покажут проблему, следующий шаг — вести размер
+ * документа инкрементально в контентном слое, а не ослаблять guard.
+ */
+function measureDocumentWithUpdate(doc: Y.Doc, update: Uint8Array): number | null {
+  const candidate = new Y.Doc();
+
+  try {
+    Y.applyUpdate(candidate, Y.encodeStateAsUpdate(doc));
+    Y.applyUpdate(candidate, update);
+
+    return Y.encodeStateAsUpdate(candidate).length;
+  } catch {
+    return null;
+  } finally {
+    candidate.destroy();
+  }
 }
 
 async function appendQuarantined(
