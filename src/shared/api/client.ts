@@ -581,12 +581,15 @@ function readRealtimeHost(url: string, what: string): string {
  * ожидаемый хост, и несовпадение — отказ `UNEXPECTED_REALTIME_HOST`, а не повод
  * «на всякий случай подключиться к своему». Ни `access`, ни `userId`, ни
  * `epoch` в URL не добавляются: сокет авторизуется тикетом, а не сессией.
+ *
+ * Ожидаемый хост не параметризован намеренно: переопределяемый «ожидаемый хост»
+ * был бы ровно тем обходом AD-45, который запрещён («подключимся туда, куда
+ * сказали»), поэтому сравнение всегда идёт с закреплённой на сборке средой.
  */
 export function buildRealtimeSocketUrl(
   ticket: Pick<RealtimeTicketBody, 'ticket' | 'websocketUrl'>,
-  expectedOrigin: string = REALTIME_ORIGIN,
 ): string {
-  const expectedHost = readRealtimeHost(expectedOrigin, 'REALTIME_ORIGIN');
+  const expectedHost = readRealtimeHost(REALTIME_ORIGIN, 'REALTIME_ORIGIN');
   const actualHost = readRealtimeHost(ticket.websocketUrl, 'websocketUrl');
 
   if (actualHost !== expectedHost) {
@@ -858,11 +861,13 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         signal: input.signal,
       });
 
-      const ticket = parseRealtimeTicket(response, now());
-
+      // Поколение сверяется до разбора: ответ мёртвой сессии не разбираем и не
+      // отдаём движку ни тикетом, ни ошибкой — только `{ applied: false }` (AC8).
       if (getEpoch !== undefined && getEpoch() !== epoch) {
         return { applied: false };
       }
+
+      const ticket = parseRealtimeTicket(response, now());
 
       return {
         applied: true,

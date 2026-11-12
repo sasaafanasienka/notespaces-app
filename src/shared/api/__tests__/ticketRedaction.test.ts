@@ -143,6 +143,8 @@ describe('redactTicket and redactTicketUrl (AC5)', () => {
     expect(TICKET_PATTERN.test(TICKET.slice(1))).toBe(false);
     expect(TICKET_PATTERN.test(`${TICKET}A`)).toBe(false);
     expect(TICKET_PATTERN.test(`${TICKET.slice(1)}+`)).toBe(false);
+    // Завершающий перевод строки не должен проходить как «конец значения».
+    expect(TICKET_PATTERN.test(`${TICKET}\n`)).toBe(false);
   });
 });
 
@@ -298,7 +300,15 @@ describe('ticket never leaves shared/api (AC4)', () => {
         );
         for (const row of rows) {
           for (const [column, value] of Object.entries(row)) {
-            if (typeof value === 'string' && value.includes(TICKET)) {
+            // Текст и BLOB: тикет, положенный в `yjs_snapshot.state`, не должен
+            // проходить мимо доказательства только потому, что это байты (AC4).
+            const text =
+              typeof value === 'string'
+                ? value
+                : value instanceof Uint8Array
+                  ? Buffer.from(value).toString('latin1')
+                  : undefined;
+            if (text !== undefined && text.includes(TICKET)) {
               hits.push(`${table.name}.${column}`);
             }
           }

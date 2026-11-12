@@ -12,3 +12,11 @@
 - source_spec: `_bmad-output/implementation-artifacts/epic-2/stories/E2-S7-notes-list-ui-and-offline-states.md`
   summary: Показать состояние строки `unavailable` («контент не загружен, нужна сеть») на устройстве, а не только в тестах.
   evidence: На приёмочном стенде `unavailable` недостижим: при 25 заметках и бюджете 64 MiB вытеснения нет (`evicted=0`), staging отдаёт `200`/`304`, заметки с `404` в аккаунте нет. Подпись и `testID note-row-content-unavailable` проверены только `noteRowFormat.test.ts` и проводкой `contentStateFor` в `useNoteContentPrefetch`; E2-S8 может воспроизвести состояние синтетически (приёмочный сценарий вытеснения на малом бюджете или одноразовая заметка с `404`) и приложить `uiautomator dump`.
+
+- source_spec: `_bmad-output/implementation-artifacts/epic-3/stories/E3-S2-realtime-ticket-and-redaction.md`
+  summary: Передать `getEpoch` в HTTP-клиент на композиционном корне сессии, чтобы `createRealtimeTicket` действительно отбрасывал ответы старого поколения в production.
+  evidence: `createApiClient` принимает `getEpoch` и покрыт тестом, но `createWiredSessionController` (`src/shared/lib/session/controller.ts`, ~`createSessionApi`/`createApiClient`) передаёт только `getAccessToken` и `onUnauthorized`; ни один вызов в `src` не передаёт `getEpoch`, поэтому проверка epoch пока недостижима вне тестов. Проводка — в E3-S3 при композиции realtime-движка; правка композиционного корня Epic 2 в объём E3-S2 не входит. Найдено на ревью E3-S2.
+
+- source_spec: `_bmad-output/implementation-artifacts/epic-3/stories/E3-S2-realtime-ticket-and-redaction.md`
+  summary: Перекодировать комментарии `src/shared/api/transport.ts` из двойной кодировки (`РЎ...`) в читаемый UTF-8.
+  evidence: Файл содержит русские комментарии, записанные как UTF-8 поверх cp1251 (маркер `Ђ` в 225 местах); это предсуществующий дефект кодировки, к E3-S2 отношения не имеет (файл не менялся). Автоправка рискованна: нужен обратный проход cp1251→UTF-8 либо ручное восстановление текста. Найдено на ревью E3-S2.

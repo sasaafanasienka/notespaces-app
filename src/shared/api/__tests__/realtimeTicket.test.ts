@@ -128,6 +128,9 @@ const INVALID_TICKETS: readonly (readonly [string, TicketOverrides])[] = [
   ['40 characters', { ticket: 'A'.repeat(REALTIME_TICKET_LENGTH - 3) }],
   ['44 characters', { ticket: 'A'.repeat(REALTIME_TICKET_LENGTH + 1) }],
   ['a non-base64url character', { ticket: `${'A'.repeat(REALTIME_TICKET_LENGTH - 1)}+` }],
+  // `$` в JavaScript совпадает и перед завершающим переводом строки, поэтому
+  // паттерн обязан отвергать значение с «хвостом» (иначе оно уедет в URL).
+  ['a trailing newline', { ticket: `${'A'.repeat(REALTIME_TICKET_LENGTH - 1)}a\n` }],
   ['a non-string value', { ticket: 42 }],
 ];
 
@@ -523,6 +526,34 @@ describe('createRealtimeTicket: session epoch (AC8)', () => {
     expect(result).toEqual({ applied: false });
     expect(Object.keys(result)).toEqual(['applied']);
     expect(scripted.requests).toHaveLength(1);
+  });
+
+  it('discards a stale response even when its body violates the contract', async () => {
+    const session = { epoch: 7 };
+    const scripted = new FakeTransport([
+      { status: 201, body: ticketBody({ ticket: 'short' }) },
+    ]);
+    const transport: HttpTransport = {
+      async request(request: HttpRequest): Promise<HttpResponse> {
+        const response = await scripted.request(request);
+        session.epoch += 1;
+        return response;
+      },
+    };
+
+    const client = createApiClient({
+      transport,
+      apiOrigin: API_ORIGIN,
+      getAccessToken: () => 'access-1',
+      now: () => NOW,
+      getEpoch: () => session.epoch,
+    });
+
+    // Поколение сверяется до разбора: мёртвая сессия не получает ошибку о
+    // контракте ответа, который ей уже не принадлежит.
+    await expect(client.createRealtimeTicket({ noteId: NOTE_ID })).resolves.toEqual({
+      applied: false,
+    });
   });
 
   it('applies the ticket when the epoch is still current', async () => {

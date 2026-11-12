@@ -35,11 +35,16 @@ export const REALTIME_TICKET_ALPHABET = '[A-Za-z0-9_-]';
 /**
  * Паттерн тикета: ровно 43 символа base64url, значение целиком (AC2, AC7).
  *
+ * `(?![\s\S])` вместо `$` намеренно: в JavaScript `$` без флага `m` совпадает и
+ * перед завершающим переводом строки, поэтому `^…{43}$` пропустил бы
+ * `"<43 символа>\n"` — и такое значение уехало бы в URL сокета как `%0A`.
+ * `(?![\s\S])` — это конец входа, а не «конец строки с допуском».
+ *
  * Без флага `g`: `.test()` у глобального выражения помнит `lastIndex`, и вторая
  * проверка того же значения начала бы с середины строки.
  */
 export const REALTIME_TICKET_PATTERN: RegExp = new RegExp(
-  `^${REALTIME_TICKET_ALPHABET}{${REALTIME_TICKET_LENGTH}}$`,
+  `^${REALTIME_TICKET_ALPHABET}{${REALTIME_TICKET_LENGTH}}(?![\\s\\S])`,
 );
 
 /**

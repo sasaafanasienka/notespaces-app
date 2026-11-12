@@ -221,7 +221,7 @@ npx vitest run src/shared/config
 | `src/shared/config/env.ts` | `REALTIME_ORIGIN = 'wss://notespaces-backend-staging.afanasienka.workers.dev/v1/realtime'` (build-time литерал) |
 | `src/shared/config/realtime.ts` | `REALTIME_TICKET_LENGTH = 43`, `REALTIME_TICKET_ALPHABET`, `REALTIME_TICKET_PATTERN` (из длины), `REALTIME_TICKET_MAX_AGE_MS = 60000`, `REALTIME_CLOCK_SKEW_MS = 5000`, реэкспорты `REALTIME_SUBPROTOCOL`/`SUB_PROTOCOL`/`PROTOCOL_LIMITS` |
 | `src/shared/config/index.ts` | реэкспорт новых констант |
-| `src/shared/api/endpoints.ts` | `realtimeTicketPath(noteId)` c `encodeURIComponent` |
+| `src/shared/api/endpoints.ts` | `realtimeTicketPath(noteId)` с `encodeURIComponent` |
 | `src/shared/api/types.ts` | `RealtimeTicketBody = components['schemas']['RealtimeTicket']`, `ValidatedRealtimeTicket = RealtimeTicketBody & { expiresAtMs }`, `CreateRealtimeTicketInput`, `CreateRealtimeTicketResult` (`applied: false` \| `applied: true` + `ticket` + `socketUrl`) |
 | `src/shared/api/client.ts` | `buildRealtimeSocketUrl`, `createRealtimeTicket`, разбор RFC 3339 своим парсером, опции `now`/`getEpoch` |
 | `src/shared/api/errors.ts` | `ClientProblemCode` (`UNSUPPORTED`, `UNEXPECTED_REALTIME_HOST`), `ApiError.unexpectedRealtimeHost`, `RealtimeTicketAction` (закрытый набор) и `realtimeTicketAction` |
@@ -305,7 +305,7 @@ npx vitest run src/shared/config
 | `npx tsc --noEmit` | 0 | ошибок нет |
 | `npx oxlint` | 0 | 0 warnings, 0 errors (209 файлов) |
 | `npx steiger ./src` | 0 | No problems found |
-| `npx vitest run` | 0 | 62 файла, **749** тестов (из них новых: 46 + 14 + 7 = 67) |
+| `npx vitest run` | 0 | 62 файла, **753** теста (E3-S2 добавила 69: 48 + 14 + 7) |
 | `npm run ci` | 0 | все четыре гейта зелёные |
 
 ### grep-AC
@@ -356,8 +356,45 @@ npx vitest run src/shared/config
    принимается; S3 должна трактовать `4002`/истёкший тикет как «один повтор с новым
    тикетом» (AD-33), а не как валидный upgrade.
 3. **Проводка `getEpoch`.** Клиент принимает `getEpoch`, но `createWiredSessionController`
-   его пока не передаёт: это часть композиции realtime-движка (S3), в объём S2 не входит.
+   его пока не передаёт: это часть композиции realtime-движка (S3), в объём S2 не входит
+   (см. `## Review Triage Log`, строка 5, и запись в `deferred-work.md`).
 4. **Сравнение хоста** — точное сравнение authority (регистр не важен, порт учитывается).
    Для закреплённого литерала staging этого достаточно; если среда начнёт отдавать
    `:443`, это будет видимый `UNEXPECTED_REALTIME_HOST`, а не тихое подключение.
+
+## Review Triage Log
+
+Ревью проведено инлайном тремя линзами (субагенты на этой глубине делегирования недоступны):
+Blind Hunter (диффа 96.4 kB → N = min(floor(√96.4 + 1), 10) = 10 находок), Edge Case Hunter
+(обход ветвей и границ по диффу + проверка утверждений спеки по `## Цель`, `## User story`,
+AC1–AC10) и Verification Gap (поведение → потребитель → тест). Каждая находка проверена по
+коду; вердикты ниже. Патчи применены к коду/тестам, после патчей гейты перезапущены
+(`tsc` 0, `oxlint` 0, `steiger` 0, `vitest` 0 — 62 файла / 753 теста, `npm run ci` 0).
+
+| № | Находка | Вердикт | Что установлено и куда направлено |
+| --- | --- | --- | --- |
+| 1 | Epoch сверялся после разбора: ответ мёртвой сессии с нарушенным телом отдавался движку как `ApiError`, а не `{ applied: false }` | `medium` | Реально: сравнение стояло после `parseRealtimeTicket`. **patch** — проверка перенесена до разбора; добавлен тест «discards a stale response even when its body violates the contract». |
+| 2 | `buildRealtimeSocketUrl` принимал второй параметр `expectedOrigin`, то есть позволял вызывающему принять чужой хост (обход AD-45) | `medium` | Реально: экспортированная функция с переопределяемым «ожидаемым хостом» — готовый обход проверки; ни один тест параметр не использовал. **patch** — параметр убран, сравнение всегда с `REALTIME_ORIGIN`. |
+| 3 | `^[A-Za-z0-9_-]{43}$` пропускал значение с завершающим переводом строки: в JS `$` совпадает и перед `\n`, тикет уехал бы в URL как `%0A` | `medium` | Реально и проверено `node`: `'A'.repeat(43) + '\n'` проходит `$`-паттерн. **patch** — паттерн заканчивается `(?![\s\S])` (конец входа), добавлены кейсы в `realtimeTicket.test.ts`, `ticketRedaction.test.ts`, `realtimeConfig.test.ts`. |
+| 4 | Доказательство «тикета нет в БД» смотрело только строковые значения: тикет в BLOB (`yjs_snapshot.state`) прошёл бы мимо | `medium` | Реально: `yjs_snapshot.state` — BLOB, драйвер отдаёт `Uint8Array`. **patch** — тест декодирует `Uint8Array` (`Buffer.toString('latin1')`) и ищет тикет и в байтах. |
+| 5 | `getEpoch` не передаётся на композиционном корне: в production проверка поколения недостижима, и ни один тест этого не заметит | `medium` | Реально: `createWiredSessionController` передаёт только `getAccessToken`/`onUnauthorized`, вызовов `createRealtimeTicket` в `src` пока нет. **defer** — проводка в S3 (движок realtime); правка композиционного корня Epic 2 запрещена рамками стори. Запись в `deferred-work.md`. |
+| 6 | Комментарии `src/shared/api/transport.ts` в двойной кодировке (`РЎ...`, 225 маркеров `Ђ`) | `low` | Реально, но предсуществующее и не связано с диффом (файл не менялся). **defer** — запись в `deferred-work.md`. |
+| 7 | `ApiError.unexpectedRealtimeHost` не выставляет `status`, в отличие от остальных фабрик, — диагностика теряет статус | `false` | Статуса у отказа сборки URL не существует: он возникает из уже полученного `201`, а класс отказа различается по `code`. Ни один потребитель не читает `status` для этого класса; `invalidResponse` статус выставляет там, где он известен. |
+| 8 | Расхождение часов устройства больше 5 с отвергнет валидный тикет как `INVALID_REQUEST` | `false` | Это ровно предписанное AC2 поведение («не позже `now + 60000 + 5000`»); допуск задан спекой, а не выбран кодом. |
+| 9 | Два новых тест-файла дублируют фикстуры (`NOTE_ID`, тело тикета) и обход файлов — риск расхождения | `low` | Дублирование есть, но цена — только в тестах; вынос в общий helper добавляет файл и параметризацию (больше, чем прямая правка), а рядовой пользователь/разработчик с этим не встречается. Отклонено. |
+| 10 | Публичный API среза расширен `REDACTED_TICKET`, `TICKET_PATTERN`, `REALTIME_TICKET_ALPHABET` — лишняя поверхность | `low` | Эти имена нужны redaction-границе и тестам S3; убрать их из `index.ts` — значит оставить потребителя без публичной двери (AD-50). Отклонено как вкусовое. |
+| 11 | `REALTIME_ORIGIN` несёт путь `/v1/realtime`, который `buildRealtimeSocketUrl` игнорирует — константа выглядит как источник URL | `false` | Путь используется как часть закреплённого значения среды; проверка хоста документирована («только ожидаемый хост», AC7). Мнимого поведения нет. |
+| 12 | `createRealtimeTicket` не отвергает пустой `noteId` на клиенте (`/notes//realtime-ticket`) | `low` | Путь с пустым id даёт `404` от сервера, то есть типизированный `NOT_FOUND`; локальная проверка добавила бы ветку без нового поведения. Отклонено. |
+| 13 | `noteGeneration` больше `Number.MAX_SAFE_INTEGER` проходит как «целое ≥ 1» | `false` | Контракт задаёт `type: integer, minimum: 1` без верхней границы; точность числа не меняет решение клиента (генерация только передаётся движку). |
+| 14 | RFC 3339 допускает секунду `60` (leap second), а парсер её отвергает | `low` | Отказ возможен только для тикета, истекающего ровно в leap second; правка добавляет ветку в разбор ради недостижимого случая. Отклонено. |
+| 15 | `redactTicket` на не-строке бросит `TypeError` внутри логирования и потеряет запись | `false` | Обе функции типизированы `string`, в репозитории нет динамических вызовов (поиск по импортам `redaction` — только тесты и `index.ts`). |
+| 16 | Параметр `?TICKET=` в верхнем регистре не матчится regex-ом query-параметра | `false` | Значение всё равно вычищается вторым проходом по 43-символьному паттерну — тикет в URL не остаётся. |
+| 17 | `wss://host:443/...` отвергается как чужой хост, хотя это тот же хост | `low` | Закреплённый литерал среды порт не содержит; нормализация порта — больше, чем прямая правка, а исход видимый (`UNEXPECTED_REALTIME_HOST`), не тихий. Отклонено. |
+| 18 | Схема в верхнем регистре (`WSS://`) отвергается, хотя схемы регистронезависимы | `false` | Контракт требует `pattern: ^wss://` (нижний регистр) — отказ соответствует контракту, а не ломает его. |
+| 19 | Исключение из `getEpoch` пробрасывается наружу и маскируется под отказ тикета | `false` | Бросающий источник поколения — дефект вызывающего; проброс сохраняет стек и не превращается в «тикет не выдан», что было бы ложью. |
+| 20 | Для `createRealtimeTicket` нет теста «второй `401` терминален» | `low` | Поведение single-flight `401` уже закреплено на уровне клиента (`client.test.ts`), а метод идёт тем же путём; отдельный тест дублировал бы инвариант клиента. Отклонено. |
+
+Итог: `intent_gap` и `bad_spec` отсутствуют — цикл возврата не требуется; четыре находки
+исправлены (`patch`), две отложены (`defer`), остальные отклонены с обоснованием выше.
+
 

@@ -82,6 +82,11 @@ describe('realtime ticket config (AC7)', () => {
     expect(REALTIME_TICKET_PATTERN.source).toContain(`{${REALTIME_TICKET_LENGTH}}`);
     expect(REALTIME_TICKET_PATTERN.source).toContain(REALTIME_TICKET_ALPHABET);
     expect(REALTIME_TICKET_PATTERN.flags).toBe('');
+
+    // `$` в JavaScript совпадает и перед завершающим переводом строки, поэтому
+    // паттерн проверяет конец входа, а не «конец строки с допуском».
+    expect(REALTIME_TICKET_PATTERN.test(`${ticket}\n`)).toBe(false);
+    expect(REALTIME_TICKET_PATTERN.test(`${ticket.slice(0, -1)}\n`)).toBe(false);
   });
 
   it('declares the protocol once and re-exports it from the slice', () => {
