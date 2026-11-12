@@ -6,7 +6,9 @@
  *   живут в одной эксклюзивной транзакции, поэтому `Promise.all` из двадцати
  *   вызовов даёт 1..20 без дублей и дыр: драйвер сериализует эксклюзивные
  *   транзакции своим `writerQueue` (AD-25), и второй `BEGIN IMMEDIATE` ждёт, а не
- *   влезает внутрь первого;
+ *   влезает внутрь первого. `seq` монотонен через компакцию: нижняя граница —
+ *   `yjs_snapshot.applied_seq` (E3-S5), поэтому удаление всех подтверждённых
+ *   строк не возвращает нумерацию к 1;
  * - `readTail` — строки по возрастанию `seq` начиная с `afterSeq`. Порядок задаёт
  *   БД, а не порядок вставки: `seq = 3`, вставленный раньше `seq = 1`, всё равно
  *   читается последним;
@@ -15,19 +17,24 @@
  * - `markAcked`/`deleteAcked` — подтверждение и удаление подтверждённого.
  *   `deleteAcked` не удалит строку, которую забыли подтвердить, и не удалит
  *   карантинную, даже если её `seq` попал в список: карантин — материал для
- *   решения пользователя (AD-35), а не мусор;
+ *   решения пользователя (AD-35), а не мусор. `...InTransaction` — те же
+ *   операции в уже открытой транзакции вызывающего: компакция (E3-S5) обязана
+ *   выполнить подтверждение, снапшот, `applied_seq` и удаление атомарно, а не
+ *   четырьмя независимыми коммитами (AD-25);
  * - `quarantine` — помечает строки `quarantined = 1` и возвращает причину.
  *   Причина не колонка: она нужна вызывающему и диагностике, но не меняет
  *   жизненный цикл строки (AC5);
  * - `readQuarantined` — строки карантина по `seq` для диагностики и решения.
  *
  * Чего здесь нет: вложенных транзакций и неэксклюзивной транзакции (AC2, AC8).
- * Каждая пишущая функция — ровно одна `withExclusiveTransaction`; читающие
- * функции транзакций не открывают вовсе.
+ * Каждая пишущая функция, открывающая транзакцию сама, — ровно одна
+ * `withExclusiveTransaction`; читающие функции транзакций не открывают вовсе, а
+ * `...InTransaction`-варианты живут внутри транзакции вызывающего и своей не
+ * открывают (иначе получился бы вложенный `BEGIN`, запрещённый AD-25).
  */
 
 import type { SqlDriver } from '../../storage';
-import { MAX_SEQ_SQL, nextSequence } from './sequence';
+import { NEXT_SEQ_SQL, nextSequence } from './sequence';
 import type {
   AppendUpdateInput,
   QuarantineTailInput,
@@ -134,21 +141,27 @@ function placeholders(count: number): string {
 /**
  * Вставляет апдейт и возвращает его `seq` (AC2).
  *
- * Порядок внутри транзакции обязателен: `max(seq)` читается и INSERT выполняется
- * между одним `BEGIN IMMEDIATE` и одним `COMMIT`. Вынести чтение максимума
- * наружу значило бы разрешить двум параллельным вызовам увидеть один и тот же
- * максимум и получить дубль `seq` — то есть потерять правку при `ON CONFLICT`.
+ * Порядок внутри транзакции обязателен: `max(seq)` tail'а **и** `applied_seq`
+ * снапшота читаются и INSERT выполняется между одним `BEGIN IMMEDIATE` и одним
+ * `COMMIT`. Вынести чтение наружу значило бы разрешить двум параллельным вызовам
+ * увидеть один и тот же максимум и получить дубль `seq` — то есть потерять правку
+ * при `ON CONFLICT`. Оба числа нужны потому, что компакция S5 удаляет
+ * подтверждённые строки: после удаления всех строк `max(seq)` пуст, а
+ * `applied_seq` снапшота остаётся нижней границей нумерации (см. `sequence.ts`).
  */
 export async function appendUpdate(
   driver: SqlDriver,
   input: AppendUpdateInput,
 ): Promise<number> {
   return driver.withExclusiveTransaction(async (tx) => {
-    const rows = await tx.getAll<{ max_seq: number | null }>(MAX_SEQ_SQL, [
-      input.noteId,
-      input.generation,
-    ]);
-    const seq = nextSequence(Number(rows[0]?.max_seq ?? 0));
+    const rows = await tx.getAll<{ max_seq: number | null; applied_seq: number | null }>(
+      NEXT_SEQ_SQL,
+      [input.noteId, input.generation, input.noteId, input.generation],
+    );
+    const seq = nextSequence(
+      Number(rows[0]?.max_seq ?? 0),
+      Number(rows[0]?.applied_seq ?? 0),
+    );
 
     await tx.run(INSERT_UPDATE_SQL, [
       input.noteId,
@@ -210,19 +223,32 @@ export async function readQuarantinedUpdates(
  * «подтвердить карантин» не значит «применить его».
  */
 export async function markAcked(driver: SqlDriver, input: TailSeqScope): Promise<void> {
+  await driver.withExclusiveTransaction(async (tx) => markAckedInTransaction(tx, input));
+}
+
+/**
+ * Подтверждение в уже открытой транзакции вызывающего (E3-S5, AC4).
+ *
+ * Нужно компакции: `acked = 1` — первый шаг её единственной транзакции, и
+ * открывать здесь свою значило бы либо вложенную транзакцию (запрещено, AD-25),
+ * либо второй коммит, после которого падение оставило бы строки подтверждёнными
+ * без снапшота — то есть потерянными.
+ */
+export async function markAckedInTransaction(
+  tx: SqlDriver,
+  input: TailSeqScope,
+): Promise<void> {
   const seqs = normalizeSeqs(input.seqs);
 
   if (seqs.length === 0) {
     return;
   }
 
-  await driver.withExclusiveTransaction(async (tx) => {
-    await tx.run(
-      `UPDATE yjs_updates SET acked = 1
-       WHERE note_id = ? AND generation = ? AND seq IN (${placeholders(seqs.length)})`,
-      [input.noteId, input.generation, ...seqs],
-    );
-  });
+  await tx.run(
+    `UPDATE yjs_updates SET acked = 1
+     WHERE note_id = ? AND generation = ? AND seq IN (${placeholders(seqs.length)})`,
+    [input.noteId, input.generation, ...seqs],
+  );
 }
 
 /**
@@ -263,18 +289,31 @@ export async function quarantine(
  * не знает про снапшот.
  */
 export async function deleteAcked(driver: SqlDriver, input: TailSeqScope): Promise<void> {
+  await driver.withExclusiveTransaction(async (tx) => deleteAckedInTransaction(tx, input));
+}
+
+/**
+ * Удаление подтверждённого в уже открытой транзакции вызывающего (E3-S5, AC4).
+ *
+ * Четвёртый шаг компакции: удаление идёт после снапшота и `applied_seq` и в той
+ * же транзакции, поэтому «строки удалены» и «байты в снапшоте» коммитятся
+ * вместе. Условия те же, что у `deleteAcked`: не удалить неотправленное и
+ * карантинное даже при `seq` в списке.
+ */
+export async function deleteAckedInTransaction(
+  tx: SqlDriver,
+  input: TailSeqScope,
+): Promise<void> {
   const seqs = normalizeSeqs(input.seqs);
 
   if (seqs.length === 0) {
     return;
   }
 
-  await driver.withExclusiveTransaction(async (tx) => {
-    await tx.run(
-      `DELETE FROM yjs_updates
-       WHERE note_id = ? AND generation = ? AND acked = 1 AND quarantined = 0
-         AND seq IN (${placeholders(seqs.length)})`,
-      [input.noteId, input.generation, ...seqs],
-    );
-  });
+  await tx.run(
+    `DELETE FROM yjs_updates
+     WHERE note_id = ? AND generation = ? AND acked = 1 AND quarantined = 0
+       AND seq IN (${placeholders(seqs.length)})`,
+    [input.noteId, input.generation, ...seqs],
+  );
 }

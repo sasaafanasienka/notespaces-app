@@ -17,10 +17,12 @@ import { openTestDatabase } from '@/test/database';
 import { applyNoteContent } from '../../document';
 import { decodeBase64 } from '../../codec/base64';
 import {
+  markSnapshotAppliedInTransaction,
   readSnapshot,
   readSnapshotMeta,
   touchSnapshot,
   writeSnapshot,
+  writeSnapshotStateInTransaction,
 } from '../snapshotRepository';
 
 const TEXT_UPDATE = decodeBase64(EMPTY_DOCUMENTS[0]?.updateBase64 ?? '');
@@ -180,6 +182,95 @@ describe('snapshotRepository: upsert semantics (AC5, AD-35)', () => {
     expect(snapshot?.lastUsedAt).toBe(99);
     expect(snapshot?.etag).toBe('"ncb1.stable"');
     expect(Array.from(snapshot?.state ?? new Uint8Array(0))).toEqual(Array.from(state));
+  });
+});
+
+describe('snapshotRepository: шаги компакции в чужой транзакции (E3-S5, AC4)', () => {
+  it('writes only state and preserves etag, applied_seq and last_used_at', async () => {
+    const database = await openDatabase();
+    const before = stateWithTitle('До');
+    const after = stateWithTitle('После слияния');
+
+    await writeSnapshot(database.driver, {
+      noteId: 'note-1',
+      generation: 3,
+      state: before,
+      appliedSeq: 4,
+      etag: '"ncb1.keep"',
+      lastUsedAt: 10,
+    });
+
+    await database.driver.withExclusiveTransaction(async (tx) => {
+      await writeSnapshotStateInTransaction(tx, {
+        noteId: 'note-1',
+        generation: 3,
+        state: after,
+        lastUsedAt: 99,
+      });
+    });
+
+    const snapshot = await readSnapshot(database.driver, 'note-1', 3);
+
+    expect(Array.from(snapshot?.state ?? new Uint8Array(0))).toEqual(Array.from(after));
+    // `etag` — валидатор bootstrap-ответа, а не производная контента (AD-54).
+    expect(snapshot?.etag).toBe('"ncb1.keep"');
+    expect(snapshot?.appliedSeq).toBe(4);
+    expect(snapshot?.lastUsedAt).toBe(10);
+  });
+
+  it('creates a row with applied_seq 0, no etag and the given last_used_at', async () => {
+    const database = await openDatabase();
+    const state = stateWithTitle('Собран локально');
+
+    await database.driver.withExclusiveTransaction(async (tx) => {
+      await writeSnapshotStateInTransaction(tx, {
+        noteId: 'note-1',
+        generation: 3,
+        state,
+        lastUsedAt: 42,
+      });
+    });
+
+    const snapshot = await readSnapshot(database.driver, 'note-1', 3);
+
+    expect(snapshot?.appliedSeq).toBe(0);
+    expect(snapshot?.etag).toBeNull();
+    expect(snapshot?.lastUsedAt).toBe(42);
+    expect(Array.from(snapshot?.state ?? new Uint8Array(0))).toEqual(Array.from(state));
+  });
+
+  it('raises applied_seq and never lowers it', async () => {
+    const database = await openDatabase();
+
+    await writeSnapshot(database.driver, {
+      noteId: 'note-1',
+      generation: 3,
+      state: stateWithTitle('Граница'),
+      appliedSeq: 7,
+      etag: null,
+      lastUsedAt: 1,
+    });
+
+    await database.driver.withExclusiveTransaction(async (tx) => {
+      await markSnapshotAppliedInTransaction(tx, {
+        noteId: 'note-1',
+        generation: 3,
+        appliedSeq: 9,
+        lastUsedAt: 5,
+      });
+      // Устаревший DV: граница покрытия не откатывается.
+      await markSnapshotAppliedInTransaction(tx, {
+        noteId: 'note-1',
+        generation: 3,
+        appliedSeq: 3,
+        lastUsedAt: 6,
+      });
+    });
+
+    const snapshot = await readSnapshot(database.driver, 'note-1', 3);
+
+    expect(snapshot?.appliedSeq).toBe(9);
+    expect(snapshot?.lastUsedAt).toBe(6);
   });
 });
 

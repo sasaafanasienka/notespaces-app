@@ -22,6 +22,10 @@ import {
   readQuarantinedUpdates,
   readTail,
 } from '../tailRepository';
+import {
+  markSnapshotAppliedInTransaction,
+  writeSnapshot,
+} from '../../snapshot/snapshotRepository';
 
 let db: Db | undefined;
 
@@ -182,6 +186,83 @@ describe('readTail: порядок по seq (AC2)', () => {
     expect(
       await readTail(database.driver, { noteId: 'note-1', generation: 4 }),
     ).toEqual([]);
+  });
+});
+
+describe('appendUpdate: seq монотонен через компакцию (E3-S5, AC2)', () => {
+  it('continues from applied_seq after compaction deleted every acked row', async () => {
+    const database = await openDatabase();
+
+    // Снапшот появляется вместе с tail'ом: без него «пол» нумерации — 0.
+    await writeSnapshot(database.driver, {
+      noteId: 'note-1',
+      generation: 3,
+      state: updateBytes('snapshot base'),
+      etag: null,
+      lastUsedAt: 1,
+    });
+
+    for (const label of ['one', 'two', 'three']) {
+      await appendUpdate(database.driver, {
+        noteId: 'note-1',
+        generation: 3,
+        update: updateBytes(label),
+      });
+    }
+
+    // Компакция S5: acked → снапшот → applied_seq → удаление.
+    await markAcked(database.driver, { noteId: 'note-1', generation: 3, seqs: [1, 2, 3] });
+    await deleteAcked(database.driver, { noteId: 'note-1', generation: 3, seqs: [1, 2, 3] });
+    await database.driver.withExclusiveTransaction(async (tx) => {
+      await markSnapshotAppliedInTransaction(tx, {
+        noteId: 'note-1',
+        generation: 3,
+        appliedSeq: 3,
+        lastUsedAt: 2,
+      });
+    });
+
+    // Tail пуст, `max(seq)` — NULL. Без «пола» из снапшота следующий апдейт
+    // получил бы seq = 1 и выглядел бы уже впитанным снапшотом.
+    expect(await readTail(database.driver, { noteId: 'note-1', generation: 3 })).toEqual([]);
+    expect(
+      await appendUpdate(database.driver, {
+        noteId: 'note-1',
+        generation: 3,
+        update: updateBytes('four'),
+      }),
+    ).toBe(4);
+  });
+
+  it('takes the higher of max(seq) and applied_seq', async () => {
+    const database = await openDatabase();
+
+    await writeSnapshot(database.driver, {
+      noteId: 'note-1',
+      generation: 3,
+      state: updateBytes('snapshot base'),
+      appliedSeq: 10,
+      etag: null,
+      lastUsedAt: 1,
+    });
+
+    // Живых строк нет: номер считается от applied_seq.
+    expect(
+      await appendUpdate(database.driver, {
+        noteId: 'note-1',
+        generation: 3,
+        update: updateBytes('eleven'),
+      }),
+    ).toBe(11);
+
+    // Теперь max(seq) = 11 выше applied_seq = 10 — и номер идёт от максимума.
+    expect(
+      await appendUpdate(database.driver, {
+        noteId: 'note-1',
+        generation: 3,
+        update: updateBytes('twelve'),
+      }),
+    ).toBe(12);
   });
 });
 

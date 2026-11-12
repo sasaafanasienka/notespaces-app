@@ -10,7 +10,10 @@
  * - `writeSnapshot` — upsert по `(note_id, generation)` с `applied_seq = 0`,
  *   ETag и `last_used_at`;
  * - `touchSnapshot` — единственная запись, которую делает `304`: контент не
- *   применяется, но «использованность» строки обновляется (LRU AD-55).
+ *   применяется, но «использованность» строки обновляется (LRU AD-55);
+ * - `writeSnapshotStateInTransaction` / `markSnapshotAppliedInTransaction` —
+ *   шаги 2 и 3 компакции (E3-S5): запись только `state` с сохранением `etag` и
+ *   подъём `applied_seq` без опускания, в транзакции вызывающего.
  *
  * Все записи идут одной эксклюзивной транзакцией (AD-25). Два писателя одной
  * строки (условный `GET` и вытеснение из E2-S6) сериализуются на уровне
@@ -51,6 +54,36 @@ ON CONFLICT(note_id, generation) DO UPDATE SET
 
 const TOUCH_SNAPSHOT_SQL = `
 UPDATE yjs_snapshot SET last_used_at = ? WHERE note_id = ? AND generation = ?
+`;
+
+/**
+ * Пишет только `state`, не трогая `etag`, `applied_seq` и `last_used_at` (E3-S5,
+ * AC4).
+ *
+ * Нужно компакции: второй шаг её транзакции — влить покрытые апдейты в снапшот,
+ * и `etag` при этом обязан сохраниться (это валидатор последнего bootstrap-ответа,
+ * AD-54, а не производная контента). Если строки ещё нет, она создаётся с
+ * `applied_seq = 0` и `etag = NULL`: третий шаг транзакции поднимет `applied_seq`
+ * до `maxSeq`, а валидатора у локально собранного снапшота нет.
+ */
+const WRITE_SNAPSHOT_STATE_SQL = `
+INSERT INTO yjs_snapshot (${SNAPSHOT_COLUMNS})
+VALUES (?, ?, ?, 0, NULL, ?)
+ON CONFLICT(note_id, generation) DO UPDATE SET state = excluded.state
+`;
+
+/**
+ * Поднимает `applied_seq` и обновляет `last_used_at` (E3-S5, AC4).
+ *
+ * `MAX(applied_seq, ?)` — не защита от гонки, а записанное правило: «покрыто до»
+ * не уменьшается никогда. Устаревший DV, пришедший после более нового, не должен
+ * откатывать границу компакции — иначе следующая строка, которую снапшот уже
+ * впитал, снова выглядела бы непокрытой, а «покрытая» — наоборот, покрытой.
+ */
+const MARK_SNAPSHOT_APPLIED_SQL = `
+UPDATE yjs_snapshot
+SET applied_seq = MAX(applied_seq, ?), last_used_at = ?
+WHERE note_id = ? AND generation = ?
 `;
 
 interface SnapshotRow {
@@ -204,4 +237,55 @@ export async function touchSnapshot(
   await driver.withExclusiveTransaction(async (tx) => {
     await tx.run(TOUCH_SNAPSHOT_SQL, [lastUsedAt, noteId, generation]);
   });
+}
+
+/** Вход второго шага компакции: байты снапшота и «сейчас» (E3-S5, AC4). */
+export interface SnapshotStateWrite {
+  readonly noteId: string;
+  readonly generation: number;
+  /** Новый полный state: старый снапшот + покрытые апдейты (или только они). */
+  readonly state: Uint8Array;
+  readonly lastUsedAt: number;
+}
+
+/**
+ * Пишет `state` в уже открытой транзакции вызывающего (E3-S5, AC4).
+ *
+ * Своей транзакции не открывает: компакция обязана записать `state`, поднять
+ * `applied_seq` и удалить покрытые строки атомарно (AD-25). Вложенный `BEGIN`
+ * запрещён, а второй коммит оставил бы при падении снапшот без удаления или
+ * удаление без снапшота.
+ */
+export async function writeSnapshotStateInTransaction(
+  tx: SqlDriver,
+  input: SnapshotStateWrite,
+): Promise<void> {
+  await tx.run(WRITE_SNAPSHOT_STATE_SQL, [
+    input.noteId,
+    input.generation,
+    input.state,
+    input.lastUsedAt,
+  ]);
+}
+
+/** Вход третьего шага компакции: граница покрытия и «сейчас» (E3-S5, AC4). */
+export interface SnapshotAppliedWrite {
+  readonly noteId: string;
+  readonly generation: number;
+  /** High-water `seq` покрытых апдейтов; меньше текущего значения не опускает. */
+  readonly appliedSeq: number;
+  readonly lastUsedAt: number;
+}
+
+/** Поднимает `applied_seq` в уже открытой транзакции вызывающего (E3-S5, AC4). */
+export async function markSnapshotAppliedInTransaction(
+  tx: SqlDriver,
+  input: SnapshotAppliedWrite,
+): Promise<void> {
+  await tx.run(MARK_SNAPSHOT_APPLIED_SQL, [
+    input.appliedSeq,
+    input.lastUsedAt,
+    input.noteId,
+    input.generation,
+  ]);
 }

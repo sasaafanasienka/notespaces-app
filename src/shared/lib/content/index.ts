@@ -19,14 +19,18 @@
  * - `receiveRemoteUpdate` — generation-проверка, карантин, персист, применение
  *   входящего апдейта (E3-S4, AC4, AC5);
  * - `readQuarantined` — карантинные строки для диагностики и решения
- *   пользователя (E3-S4, AC5; AD-35).
+ *   пользователя (E3-S4, AC5; AD-35);
+ * - `compactWithDurableStateVector` — компакция tail'а в снапшот по
+ *   `DURABLE_STATE_VECTOR`: покрытие на момент DV, `acked = 1` до переноса,
+ *   одна транзакция, без таймера (E3-S5, AC1–AC8; AD-34).
  *
  * Чего здесь нет и почему: кодек, схема документа, репозиторий снапшота и
  * писатель заголовка — внутренние детали движка. Если бы `entities` могла звать
  * `writeSnapshot` или `decodeBase64` напрямую, у контента появился бы второй
  * владелец, а вместе с ним — второй способ обойти guard'ы generation/schema
  * (AD-35, AD-43). Окно prefetch (E2-S5) и бюджет (E2-S6) добавляются сюда же,
- * а не отдельными срезами (AD-54, AD-55).
+ * а не отдельными срезами (AD-54, AD-55). Компакция — тоже: экран (S6) не
+ * зовёт её напрямую, а получает результат вызова контентного слоя.
  */
 
 export {
@@ -127,6 +131,13 @@ export {
   TAIL_QUARANTINE_REASONS,
   type ReadQuarantinedOptions,
 } from './tail/quarantine';
+export {
+  compactWithDurableStateVector,
+  type CompactWithDurableStateVectorInput,
+  type CompactWithDurableStateVectorOptions,
+  type CompactionReason,
+  type CompactionResult,
+} from './compaction';
 export type {
   AppendUpdateInput,
   QuarantineTailInput,
