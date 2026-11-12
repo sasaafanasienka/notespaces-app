@@ -845,7 +845,7 @@ npx vitest run src/shared/api/__tests__/ticketLeak.test.ts --reporter=verbose
 npx vitest run src/protocol/__tests__/limits.test.ts --reporter=verbose
 ```
 
-Полный прогон на момент записи: **94 файла / 1062 теста**, `npm run ci` — код 0.
+Полный прогон на момент записи: **94 файла / 1063 теста** (после пост-фикса `1006`), `npm run ci` — код 0.
 
 Команда `src/test/convergence` печатает и числа сходимости, и сводку кодов закрытия
 (таблица исполняется общим модулем `src/test/convergence/closeCodeObservations.ts`, поэтому
