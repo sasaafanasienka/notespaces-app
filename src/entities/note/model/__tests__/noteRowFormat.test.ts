@@ -23,7 +23,7 @@ const UTC = { timeZone: 'UTC' } as const;
 function makeNote(overrides: Partial<NoteProjection> = {}): NoteProjection {
   return {
     id: 'note-1',
-    workspaceId: 'seed-workspace-a',
+    workspaceId: 'ws-test',
     type: 'TEXT',
     lifecycle: 'READY',
     noteGeneration: 1,

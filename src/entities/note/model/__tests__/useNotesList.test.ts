@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { NoteProjection, NotesPage } from '@/shared/lib/storage';
 import { createNotesListController } from '../notesListState';
-import { DEFAULT_WORKSPACE_ID, NOTES_PAGE_SIZE, type NotesPageRequest } from '../types';
+import { NOTES_PAGE_SIZE, type NotesPageRequest } from '../types';
 
 /**
  * Логика хука `useNotesList` без React-рендера (AC8).
@@ -12,12 +12,17 @@ import { DEFAULT_WORKSPACE_ID, NOTES_PAGE_SIZE, type NotesPageRequest } from '..
  * логика живёт в чистом контроллере `createNotesListController`. Здесь она и
  * проверяется: страницы, дубли, конец данных, отказы, повтор и параллельные
  * загрузки — с фейковым репозиторием вместо SQLite.
+ *
+ * С E2-S3 workspace у контроллера не имеет значения по умолчанию: он приходит
+ * сверху (`entities/workspace`), поэтому здесь это просто тестовое значение.
  */
+
+const WORKSPACE_ID = 'ws-test';
 
 function makeNote(id: string, overrides: Partial<NoteProjection> = {}): NoteProjection {
   return {
     id,
-    workspaceId: DEFAULT_WORKSPACE_ID,
+    workspaceId: WORKSPACE_ID,
     type: 'TEXT',
     lifecycle: 'READY',
     noteGeneration: 1,
@@ -84,7 +89,7 @@ function createFakeRepository(options: FakeRepositoryOptions) {
 
 function createController(repository: ReturnType<typeof createFakeRepository>) {
   return createNotesListController({
-    workspaceId: DEFAULT_WORKSPACE_ID,
+    workspaceId: WORKSPACE_ID,
     loadPage: repository.loadPage,
     loadTotal: repository.loadTotal,
     pageSize: NOTES_PAGE_SIZE,
@@ -113,7 +118,7 @@ describe('useNotesList core (controller)', () => {
     expect(state.total).toBe(1000);
     expect(repository.calls).toHaveLength(1);
     expect(repository.calls[0]).toEqual({
-      workspaceId: DEFAULT_WORKSPACE_ID,
+      workspaceId: WORKSPACE_ID,
       cursor: null,
       limit: 50,
     });

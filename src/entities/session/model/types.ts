@@ -19,3 +19,19 @@ export interface SessionView extends SessionSnapshot {
   /** `LOGGED_OUT` или `REJECTED`: нужен экран входа. */
   readonly needsSignIn: boolean;
 }
+
+/**
+ * Доступ к сессии для движков, которым нужен токен (E2-S3, AC6).
+ *
+ * Отдельный объект, а не хук: сетевой проход проекции — не рендер, ему нужны
+ * функции, а не снимок. Форма структурная, поэтому `entities/workspace`
+ * объявляет свою совместимую копию и не импортирует этот срез (AD-50).
+ */
+export interface SessionAuth {
+  /** Access-токен для заголовка `Authorization`; наружу не сохраняется. */
+  getAccessToken(): string | null;
+  /** Single-flight обновление пары по `401` (AD-36). */
+  refreshAccess(): Promise<void>;
+  /** Поколение сессии: при смене ответы прошлой сессии не применяются. */
+  getEpoch(): number;
+}

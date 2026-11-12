@@ -1,25 +1,35 @@
 import { describe, expect, it } from 'vitest';
 
-import { DEFAULT_WORKSPACE_ID, NOTES_PAGE_SIZE } from '../types';
+import * as noteTypes from '../types';
+import { EMPTY_NOTES_LIST_STATE, NOTES_PAGE_SIZE } from '../types';
 
 /**
- * Проверка констант среза `entities/note`.
+ * Проверка констант и публичной поверхности `entities/note` (E2-S3, AC5).
  *
  * Размер страницы закреплён здесь: AC5 требует 50 строк и на первую страницу, и
  * на каждую догрузку, а «50» в трёх местах разъехалось бы молча.
  *
- * `DEFAULT_WORKSPACE_ID` намеренно не сравнивается с `SEED_WORKSPACE_ID` из
- * `shared/lib/storage/seed`: dev-модуль сида не входит в публичный API среза
- * хранилища, и такой импорт — sidestep (Steiger его и ловит). Связь констант
- * держится комментарием в `types.ts` и проверкой на устройстве: список
- * показывает «Всего: 1000» на засеянной базе, и разъезд был бы виден сразу.
+ * У среза больше нет workspace по умолчанию: экран получает `workspaceId` от
+ * `entities/workspace`, иначе список снова зависел бы от синтетического сида.
+ * Проверяется это точным списком runtime-экспортов: константы с workspace в
+ * модуле не осталось (сам grep по имени — отдельная проверка AC, поэтому
+ * литерала здесь нет: он дал бы ложное совпадение).
  */
 describe('entities/note constants', () => {
   it('reads pages of 50 rows', () => {
     expect(NOTES_PAGE_SIZE).toBe(50);
   });
 
-  it('targets a non-empty workspace', () => {
-    expect(DEFAULT_WORKSPACE_ID.trim()).not.toBe('');
+  it('exports no workspace constant, only the page size and the empty state (AC5)', () => {
+    expect(Object.keys(noteTypes).sort()).toEqual(['EMPTY_NOTES_LIST_STATE', 'NOTES_PAGE_SIZE']);
+  });
+
+  it('describes the "no workspace yet" state as empty and non-loading (AC5)', () => {
+    expect(EMPTY_NOTES_LIST_STATE.status).toBe('empty');
+    expect(EMPTY_NOTES_LIST_STATE.rows).toEqual([]);
+    expect(EMPTY_NOTES_LIST_STATE.hasMore).toBe(false);
+    expect(EMPTY_NOTES_LIST_STATE.loadingMore).toBe(false);
+    expect(EMPTY_NOTES_LIST_STATE.error).toBeNull();
+    expect(EMPTY_NOTES_LIST_STATE.total).toBeNull();
   });
 });

@@ -20,7 +20,7 @@ import {
   HTTP_BASE_DELAY_MS,
   HTTP_MAX_ATTEMPTS,
 } from '../config';
-import { authPaths, noteContentPath } from './endpoints';
+import { authPaths, noteContentPath, pageQuery, projectionPaths } from './endpoints';
 import {
   ApiError,
   parseProblemResponse,
@@ -39,11 +39,27 @@ import {
 import type {
   AuthTokenPair,
   AuthUser,
+  ListNotesMetadataInput,
+  ListWorkspacesInput,
   NoteContentBody,
   NoteContentResponse,
+  NoteMetadata,
+  NoteMetadataPage,
   PasswordAuthInput,
   RefreshTokenInput,
+  Workspace,
+  WorkspacePage,
 } from './types';
+
+/**
+ * Размер страницы проекции по умолчанию (E2-S3, AC1, AC2).
+ *
+ * Сто, а не пятьдесят: выгрузка идёт полным проходом, и каждая лишняя страница
+ * — это лишняя транзакция и лишний round-trip. Значение совпадает с тем, что
+ * проверяет AC («страницы по `limit = 100`»), и живёт здесь, потому что это
+ * параметр запроса к API, а не лимит хранилища.
+ */
+export const PROJECTION_PAGE_SIZE = 100;
 
 /** Пауза между попытками; заменяется в тестах на записывающую (AC5). */
 export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -108,6 +124,19 @@ export interface ApiClient {
   logout(): Promise<void>;
   /** `GET /me` — принципал сессии для `userId` и подписи (AD-36). */
   getCurrentUser(): Promise<AuthUser>;
+  /**
+   * `GET /workspaces` — страница доступных workspace'ов (E2-S3, AC1).
+   *
+   * Клиент не выбирает «личный» workspace: он отдаёт страницу как есть, а
+   * правило выбора (`PERSONAL` + `READY`, ровно один) живёт в слое проекции.
+   */
+  listWorkspaces(input?: ListWorkspacesInput): Promise<WorkspacePage>;
+  /**
+   * `GET /workspaces/{id}/notes` — страница метаданных заметок (E2-S3, AC2).
+   *
+   * Только метаданные: ни контента, ни заголовка в ответе нет (AD-47).
+   */
+  listNotes(input: ListNotesMetadataInput): Promise<NoteMetadataPage>;
 }
 
 interface SendOptions {
@@ -229,6 +258,75 @@ function parseAuthUser(transport: HttpResponse): AuthUser {
   }
 
   return parsed;
+}
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Разбирает постраничный ответ `{ items, nextCursor }` (AC1, AC2).
+ *
+ * Проверяется только форма, а не значения enum: `Workspace.kind/lifecycle` и
+ * `Note.type/lifecycle` намеренно не сверяются с известными значениями. Иначе
+ * незнакомое значение enum отвергло бы всю страницу, хотя AD-38 требует
+ * сохранить его как есть и показать как `UNSUPPORTED` при чтении.
+ */
+function parsePage<T>(
+  transport: HttpResponse,
+  what: string,
+  isItem: (value: unknown) => value is T,
+): { readonly items: readonly T[]; readonly nextCursor: string | null } {
+  const parsed = parseJsonBody(transport, what);
+
+  if (!isRecord(parsed)) {
+    throw ApiError.invalidResponse(transport.status, `${what} body is not an object`);
+  }
+
+  const rawItems = parsed['items'];
+  if (!Array.isArray(rawItems) || !rawItems.every(isItem)) {
+    throw ApiError.invalidResponse(transport.status, `${what} items do not match the contract`);
+  }
+
+  const rawCursor = parsed['nextCursor'];
+  if (rawCursor !== null && typeof rawCursor !== 'string') {
+    throw ApiError.invalidResponse(transport.status, `${what} nextCursor is not a string`);
+  }
+
+  return { items: rawItems, nextCursor: rawCursor };
+}
+
+function isWorkspace(value: unknown): value is Workspace {
+  if (!isRecord(value)) return false;
+
+  return (
+    typeof value['id'] === 'string' &&
+    typeof value['kind'] === 'string' &&
+    typeof value['lifecycle'] === 'string' &&
+    typeof value['name'] === 'string' &&
+    typeof value['role'] === 'string' &&
+    typeof value['ownerId'] === 'string' &&
+    typeof value['version'] === 'number' &&
+    typeof value['createdAt'] === 'string' &&
+    typeof value['updatedAt'] === 'string'
+  );
+}
+
+function isNoteMetadata(value: unknown): value is NoteMetadata {
+  if (!isRecord(value)) return false;
+
+  return (
+    typeof value['id'] === 'string' &&
+    typeof value['workspaceId'] === 'string' &&
+    typeof value['type'] === 'string' &&
+    typeof value['lifecycle'] === 'string' &&
+    typeof value['noteGeneration'] === 'number' &&
+    typeof value['contentSchemaVersion'] === 'number' &&
+    typeof value['version'] === 'number' &&
+    typeof value['createdBy'] === 'string' &&
+    typeof value['createdAt'] === 'string' &&
+    typeof value['updatedAt'] === 'string'
+  );
 }
 
 /**
@@ -431,6 +529,34 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       const response = await send('GET', authPaths.me);
 
       return parseAuthUser(response);
+    },
+
+    async listWorkspaces(input: ListWorkspacesInput = {}): Promise<WorkspacePage> {
+      // `limit` по умолчанию — размер страницы проекции: выгрузка полного
+      // списка workspace'ов идёт тем же проходом, что и заметки (AC1).
+      const query = pageQuery({
+        cursor: input.cursor ?? null,
+        limit: input.limit ?? PROJECTION_PAGE_SIZE,
+      });
+      const response = await send('GET', `${projectionPaths.workspaces}${query}`, {
+        signal: input.signal,
+      });
+
+      return parsePage(response, 'workspace page', isWorkspace);
+    },
+
+    async listNotes(input: ListNotesMetadataInput): Promise<NoteMetadataPage> {
+      const query = pageQuery({
+        cursor: input.cursor ?? null,
+        limit: input.limit ?? PROJECTION_PAGE_SIZE,
+      });
+      const response = await send(
+        'GET',
+        `${projectionPaths.notes(input.workspaceId)}${query}`,
+        { signal: input.signal },
+      );
+
+      return parsePage(response, 'note metadata page', isNoteMetadata);
     },
   };
 }

@@ -14,9 +14,10 @@
  * - фильтр жизненного цикла есть у `listByWorkspace` и у `count`, и по
  *   умолчанию это `READY` (AD-46): `PURGING` в обычных списках не показывается,
  *   а сумма страниц обязана совпадать с `count`;
- * - публичная поверхность — ровно три функции (AD-50). Ни поиска, ни
- *   `getById`, ни транзакционных обёрток «на будущее»: у них нет потребителя
- *   в этом эпике.
+ * - публичная поверхность — ровно четыре функции (AD-50): чтение страницы,
+ *   подсчёт, идемпотентная вставка сида (`insertMany`) и сходящаяся к серверу
+ *   запись проекции (`upsertMany`, E2-S3). Ни поиска, ни `getById`, ни
+ *   транзакционных обёрток «на будущее»: у них нет потребителя в этом эпике.
  */
 
 import type { SqlDriver, SqlValue } from '../db/driver';
@@ -53,6 +54,47 @@ INSERT INTO notes (${SELECT_COLUMNS})
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO NOTHING
 `;
+
+/**
+ * Запись проекции из сервера с обновлением существующей строки (AC3).
+ *
+ * В `DO UPDATE SET` нет `id` (он ключ конфликта) и нет `title`: `title` —
+ * производная колонка с единственным писателем — контентным слоем (AD-26).
+ * Сервер заголовка не знает (AD-47), поэтому `upsert` из ответа `Note`
+ * обязательно стёр бы уже вычисленный заголовок на каждом обновлении.
+ * `raw_json` обновляется целиком: строка проекции — снимок последнего ответа,
+ * включая поля, которых эта сборка не понимает (AD-38).
+ */
+const UPSERT_NOTE_SQL = `
+INSERT INTO notes (${SELECT_COLUMNS})
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+  workspace_id = excluded.workspace_id,
+  type = excluded.type,
+  lifecycle = excluded.lifecycle,
+  note_generation = excluded.note_generation,
+  version = excluded.version,
+  raw_json = excluded.raw_json,
+  updated_at = excluded.updated_at
+`;
+
+/**
+ * Значения колонок строки в порядке `NOTE_COLUMNS` (общий путь `INSERT` и
+ * `UPSERT`: список колонок и список значений не могут разъехаться).
+ */
+function toSqlValues(row: NoteRow): SqlValue[] {
+  return [
+    row.id,
+    row.workspace_id,
+    row.title,
+    row.type,
+    row.lifecycle,
+    row.note_generation,
+    row.version,
+    row.raw_json,
+    row.updated_at,
+  ];
+}
 
 const KEY_PREFIX_SQL = 'ORDER BY updated_at DESC, id DESC LIMIT ?';
 
@@ -312,6 +354,41 @@ export async function insertMany(
   driver: SqlDriver,
   notes: readonly NoteInput[],
 ): Promise<void> {
+  await writeNotesInChunks(driver, notes, INSERT_NOTE_SQL);
+}
+
+/**
+ * Пишет страницу проекции, обновляя уже существующие строки (AC3, AC2).
+ *
+ * Второй писатель рядом с `insertMany`, а не его замена: у двух функций разные
+ * намерения. Сид обязан быть идемпотентным и не перетирать уже записанное,
+ * поэтому он остаётся на `DO NOTHING`; выгрузка с сервера обязана сходиться к
+ * последнему ответу, поэтому она делает `DO UPDATE` по всем колонкам, кроме
+ * `id` и `title` (AD-26).
+ *
+ * Транзакция здесь ровно одна на вызов: оркестратор проекции вызывает функцию
+ * постранично, поэтому обрыв на второй странице оставляет первую применённой и
+ * не оставляет частично применённой вторую (AD-25, AC2).
+ */
+export async function upsertMany(
+  driver: SqlDriver,
+  notes: readonly NoteInput[],
+): Promise<void> {
+  await writeNotesInChunks(driver, notes, UPSERT_NOTE_SQL);
+}
+
+/**
+ * Общий писатель пачек для `insertMany` и `upsertMany`.
+ *
+ * Отличается только SQL: разбиение на пачки, порядок значений и одна
+ * эксклюзивная транзакция на вызов обязаны совпадать у обеих функций, иначе
+ * одна из них начнёт нарушать лимит параметров или коммитить по строке.
+ */
+async function writeNotesInChunks(
+  driver: SqlDriver,
+  notes: readonly NoteInput[],
+  sql: string,
+): Promise<void> {
   if (notes.length === 0) {
     return;
   }
@@ -321,19 +398,7 @@ export async function insertMany(
       const chunk = notes.slice(offset, offset + INSERT_CHUNK_SIZE);
 
       for (const note of chunk) {
-        const row = toNoteRow(note);
-
-        await tx.run(INSERT_NOTE_SQL, [
-          row.id,
-          row.workspace_id,
-          row.title,
-          row.type,
-          row.lifecycle,
-          row.note_generation,
-          row.version,
-          row.raw_json,
-          row.updated_at,
-        ]);
+        await tx.run(sql, toSqlValues(toNoteRow(note)));
       }
     }
   });

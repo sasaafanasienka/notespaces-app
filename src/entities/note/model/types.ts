@@ -20,15 +20,21 @@ export type { NoteProjection, NoteTypeValue } from '@/shared/lib/storage';
 export const NOTES_PAGE_SIZE = 50;
 
 /**
- * Workspace, который показывает список в эпике 1.
+ * Пустое состояние списка, когда workspace ещё не известен (E2-S3, AC5).
  *
- * Ни авторизации, ни селектора workspace, ни сессии в эпике нет (AD-46, AD-50:
- * срезы создаются под первого потребителя), а dev-сид Story 1.5 пишет 1000
- * заметок именно в этот workspace. Значение сверяется с `SEED_WORKSPACE_ID`
- * тестом, чтобы константы не разъехались; с появлением сессии (Story 7) его
- * заменит реальный `workspaceId` — см. «Открытые вопросы» отчёта по E1-S6.
+ * `workspaceId: null` означает «список не может читаться»: запроса к базе нет
+ * вовсе, а на экране — пустое состояние. Так экран не показывает чужие или
+ * синтетические строки, пока `entities/workspace` не нашёл личный workspace.
  */
-export const DEFAULT_WORKSPACE_ID = 'seed-workspace-a';
+export const EMPTY_NOTES_LIST_STATE: NotesListState = {
+  status: 'empty',
+  rows: [],
+  cursor: null,
+  hasMore: false,
+  loadingMore: false,
+  error: null,
+  total: null,
+};
 
 /**
  * Состояние чтения списка: ровно четыре состояния из AC6/AC8.
@@ -85,12 +91,23 @@ export interface NotesListResult extends NotesListState {
 }
 
 /**
- * Параметры хука `useNotesList`.
+ * Параметры хука `useNotesList` (E2-S3, AC5).
  *
- * `workspaceId` по умолчанию — workspace dev-сида: выбора workspace в эпике 1
- * нет, а подставлять его в каждом вызове экрана значило бы протащить решение о
- * сессии в страницу.
+ * `workspaceId` обязателен и приходит только от `entities/workspace`: подставки
+ * «workspace по умолчанию» больше нет — именно она делала список зависимым от
+ * dev-сида. `null` — «workspace ещё не найден»: список отдаёт пустое состояние
+ * и не обращается к базе.
  */
 export interface UseNotesListOptions {
-  readonly workspaceId?: string;
+  /** Workspace, чьи строки читаются; `null` — читать нечего (AC5). */
+  readonly workspaceId: string | null;
+  /**
+   * Версия локальной проекции (E2-S3, AC6, AC7).
+   *
+   * Растёт, когда движок применил страницы с сервера; смена значения
+   * перезапускает чтение с первой страницы. Без этого список остался бы
+   * пустым после входа: первую страницу он прочитал до того, как проекция
+   * получила строки.
+   */
+  readonly revision?: number;
 }

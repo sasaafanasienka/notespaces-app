@@ -1,10 +1,11 @@
 /**
  * Пути эндпоинтов (AD-15: путь берётся из контракта, а не собирается по памяти).
  *
- * В v1 у клиента ровно один защищённый эндпоинт чтения без проекции —
- * bootstrap-контент заметки (AD-54). Остальные операции `operations[*]` пока не
- * вызываются: сессия (E2-S2) и проекция (E2-S3) придут со своими путями, и
- * добавлять их «на будущее» здесь значило бы держать непроверенный код.
+ * У клиента ровно те операции, у которых есть потребитель: bootstrap-контент
+ * заметки (AD-54), авторизация (E2-S2) и чтение проекции — список workspace'ов и
+ * страница метаданных заметок (E2-S3). Остальные `operations[*]` не вызываются:
+ * создание, удаление, расписания и синхронизация появятся со своими путями,
+ * когда появятся их потребители, а «на будущее» здесь ничего не лежит.
  *
  * База (`API_ORIGIN`) приклеивается клиентом: функция возвращает только путь,
  * чтобы тест мог сравнить URL целиком и убедиться, что токен не уехал в query.
@@ -29,3 +30,47 @@ export const authPaths = {
   logout: '/auth/logout',
   me: '/me',
 } as const;
+
+/**
+ * Пути проекции (E2-S3, AC1, AC2).
+ *
+ * `workspaces` — список доступных workspace'ов, `notes(workspaceId)` — страница
+ * метаданных заметок. `workspaceId` кодируется: идентификатор приходит с
+ * сервера, но склейка пути без кодирования сделала бы `../` в чужом значении
+ * сменой эндпоинта.
+ */
+export const projectionPaths = {
+  workspaces: '/workspaces',
+  notes(workspaceId: string): string {
+    return `/workspaces/${encodeURIComponent(workspaceId)}/notes`;
+  },
+} as const;
+
+/** Параметры постраничного чтения в query-строке (AC1, AC2). */
+export interface PageQuery {
+  /** Курсор предыдущей страницы; `null`/`undefined` — первая страница. */
+  readonly cursor?: string | null;
+  /** Размер страницы; отсутствие — размер по умолчанию сервера. */
+  readonly limit?: number;
+}
+
+/**
+ * Собирает query-строку страницы.
+ *
+ * Своими руками, а не `URLSearchParams`: в Hermes его поведение зависит от
+ * полифила, а `encodeURIComponent` есть всегда. Значения кодируются, поэтому
+ * курсор с `&` или `+` доезжает до сервера как одно значение.
+ */
+export function pageQuery(params: PageQuery = {}): string {
+  const parts: string[] = [];
+
+  if (params.limit !== undefined) {
+    parts.push(`limit=${encodeURIComponent(String(params.limit))}`);
+  }
+
+  if (params.cursor !== undefined && params.cursor !== null) {
+    parts.push(`cursor=${encodeURIComponent(params.cursor)}`);
+  }
+
+  return parts.length === 0 ? '' : `?${parts.join('&')}`;
+}

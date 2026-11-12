@@ -4,34 +4,34 @@
  * Хук — тонкая привязка к чистому ядру `notesListState.ts`: вся логика
  * (страницы, дедупликация, защита от параллельных загрузок, повтор) живёт там и
  * покрыта тестами без рендера (AC8). Здесь остаётся только React: один
- * контроллер на workspace, подписка через `useSyncExternalStore` и запуск первой
- * страницы при монтировании.
+ * контроллер на пару `workspaceId`/`revision`, подписка через
+ * `useSyncExternalStore` и запуск первой страницы при монтировании.
  *
  * Чтение идёт только из локальной базы (`shared/lib/storage`): ни одного
- * сетевого вызова в этом срезе нет (NFR5, AC7). Это единственный модуль среза,
- * которому разрешено обращаться к движку хранилища напрямую (AD-41, AD-50).
+ * сетевого вызова в этом срезе нет (NFR5, AC7, AC10). Это единственный модуль
+ * среза, которому разрешено обращаться к движку хранилища напрямую (AD-41,
+ * AD-50).
+ *
+ * `workspaceId: null` (E2-S3, AC5) — workspace ещё не найден: хука контроллера
+ * нет, к базе не уходит ни одного запроса, состояние — пустое.
  */
 
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 
 import { count, listByWorkspace, openAppDatabase } from '@/shared/lib/storage';
+
 import { createNotesListController } from './notesListState';
 import {
-  DEFAULT_WORKSPACE_ID,
+  EMPTY_NOTES_LIST_STATE,
   NOTES_PAGE_SIZE,
   type NotesListResult,
+  type NotesListState,
   type NotesPageRequest,
   type NoteProjection,
   type UseNotesListOptions,
 } from './types';
 
-/** Параметры хука: workspace по умолчанию — тот, в который пишет dev-сид эпика. */
-/**
- * Страница списка из локальной базы (Story 1.5: `listByWorkspace`).
- *
- * `null`-курсор означает первую страницу; курсор — непрозрачная строка, список
- * её только передаёт обратно, не разбирая (AD-25).
- */
+/** Страница списка из локальной базы (Story 1.5: `listByWorkspace`). */
 async function loadNotesPage(request: NotesPageRequest): Promise<{
   rows: readonly NoteProjection[];
   nextCursor: string | null;
@@ -51,6 +51,19 @@ async function loadNotesTotal(workspaceId: string): Promise<number> {
   return count(db.driver, workspaceId);
 }
 
+/** Подписка-заглушка для состояния «workspace неизвестен» (AC5). */
+const noSubscription = (): void => undefined;
+const subscribeNothing = (): (() => void) => noSubscription;
+const getEmptyState = (): NotesListState => EMPTY_NOTES_LIST_STATE;
+const noop = (): void => undefined;
+
+/** Стабильный результат для `workspaceId: null`: ссылка не меняется между рендерами. */
+const EMPTY_NOTES_LIST_RESULT: NotesListResult = {
+  ...EMPTY_NOTES_LIST_STATE,
+  loadMore: noop,
+  retry: noop,
+};
+
 /**
  * Читает список заметок страницами по 50 (AC5).
  *
@@ -59,29 +72,35 @@ async function loadNotesTotal(workspaceId: string): Promise<number> {
  * на кнопку повтора. Состояния: `loading` (скелетоны), `ready`, `empty`,
  * `error` (AC6, AC8).
  */
-export function useNotesList(options: UseNotesListOptions = {}): NotesListResult {
-  const workspaceId = options.workspaceId ?? DEFAULT_WORKSPACE_ID;
+export function useNotesList(options: UseNotesListOptions): NotesListResult {
+  const { workspaceId, revision } = options;
 
   const controller = useMemo(
     () =>
-      createNotesListController({
-        workspaceId,
-        loadPage: loadNotesPage,
-        loadTotal: loadNotesTotal,
-        pageSize: NOTES_PAGE_SIZE,
-      }),
-    [workspaceId],
+      workspaceId === null
+        ? null
+        : createNotesListController({
+            workspaceId,
+            loadPage: loadNotesPage,
+            loadTotal: loadNotesTotal,
+            pageSize: NOTES_PAGE_SIZE,
+          }),
+    [workspaceId, revision],
   );
 
   const state = useSyncExternalStore(
-    controller.subscribe,
-    controller.getState,
-    controller.getState,
+    controller?.subscribe ?? subscribeNothing,
+    controller?.getState ?? getEmptyState,
+    controller?.getState ?? getEmptyState,
   );
 
   useEffect(() => {
-    // Первая страница читается при монтировании; повторный заход на экран
-    // идёт с новым контроллером, поэтому данные из прошлого показа не липнут.
+    if (controller === null) {
+      return;
+    }
+
+    // Первая страница читается при монтировании; смена workspace или версии
+    // проекции даёт новый контроллер, поэтому данные прошлого показа не липнут.
     void controller.loadFirst();
 
     return () => {
@@ -90,12 +109,16 @@ export function useNotesList(options: UseNotesListOptions = {}): NotesListResult
   }, [controller]);
 
   const loadMore = useCallback(() => {
-    void controller.loadMore();
+    void controller?.loadMore();
   }, [controller]);
 
   const retry = useCallback(() => {
-    void controller.retry();
+    void controller?.retry();
   }, [controller]);
+
+  if (controller === null) {
+    return EMPTY_NOTES_LIST_RESULT;
+  }
 
   return { ...state, loadMore, retry };
 }

@@ -9,7 +9,7 @@ import { openNodeDatabase } from '../../db/nodeDriver';
 import { openDatabase } from '../../db/openDatabase';
 import * as storageApi from '../../index';
 import { toNoteProjection, type NoteRow } from '../noteMapping';
-import { count, insertMany, listByWorkspace } from '../notesRepository';
+import { count, insertMany, listByWorkspace, upsertMany } from '../notesRepository';
 import type { ListNotesOptions, NoteInput } from '../types';
 
 /**
@@ -289,8 +289,7 @@ describe('count', () => {
   });
 });
 
-describe('insertMany', () => {
-  it('maps camelCase fields to snake_case columns and keeps raw_json intact (AC5)', async () => {
+describe('insertMany', () => {  it('maps camelCase fields to snake_case columns and keeps raw_json intact (AC5)', async () => {
     const db = await openTestDatabase();
     const note = makeNote({
       id: 'mapped-1',
@@ -396,6 +395,148 @@ describe('insertMany', () => {
   });
 });
 
+describe('upsertMany', () => {
+  it('inserts rows that the projection does not have yet (AC2)', async () => {
+    const db = await openTestDatabase();
+
+    await upsertMany(db.driver, [
+      makeNote({ id: 'new-1', title: 'Заголовок', updatedAt: updatedAtBefore(0) }),
+      makeNote({ id: 'new-2', updatedAt: updatedAtBefore(1) }),
+    ]);
+
+    const page = await listByWorkspace(db.driver, WORKSPACE_A);
+    expect(page.rows.map((row) => row.id)).toEqual(['new-1', 'new-2']);
+    expect(page.rows[0]?.title).toBe('Заголовок');
+    expect(await count(db.driver, WORKSPACE_A)).toBe(2);
+  });
+
+  it('updates every column except id and title (AC3, AD-26)', async () => {
+    const db = await openTestDatabase();
+    await insertMany(db.driver, [
+      makeNote({ id: 'note-1', title: 'Было', version: 1, updatedAt: updatedAtBefore(9) }),
+    ]);
+
+    await upsertMany(db.driver, [
+      makeNote({
+        id: 'note-1',
+        title: 'Стало',
+        type: 'CHECKLIST',
+        lifecycle: 'TOMBSTONED',
+        noteGeneration: 4,
+        version: 7,
+        updatedAt: updatedAtBefore(0),
+        futureField: 'из ответа',
+      }),
+    ]);
+
+    const page = await listByWorkspace(db.driver, WORKSPACE_A, { lifecycle: 'TOMBSTONED' });
+    const [row] = page.rows;
+
+    expect(page.rows).toHaveLength(1);
+    expect(row).toMatchObject({
+      id: 'note-1',
+      type: 'CHECKLIST',
+      lifecycle: 'TOMBSTONED',
+      noteGeneration: 4,
+      version: 7,
+      updatedAt: updatedAtBefore(0),
+    });
+    // `title` — производная колонка с единственным писателем (AD-26):
+    // серверный upsert её не трогает, иначе обновление заметки стирало бы
+    // заголовок, посчитанный из Yjs.
+    expect(row?.title).toBe('Было');
+    expect(row?.rawJson).toContain('"futureField":"из ответа"');
+    expect(await count(db.driver, WORKSPACE_A, { lifecycle: 'TOMBSTONED' })).toBe(1);
+  });
+
+  it('keeps the whole server answer in raw_json, including unknown fields (AC4, AD-38)', async () => {
+    const db = await openTestDatabase();
+    const note = makeNote({
+      id: 'note-schedule',
+      updatedAt: updatedAtBefore(0),
+      contentSchemaVersion: 1,
+      createdBy: 'user-1',
+      createdAt: updatedAtBefore(5),
+      schedule: { id: 'schedule-1', timezone: 'Europe/Minsk' },
+      serverOnlyField: { nested: [1, 2, 3] },
+    });
+
+    await upsertMany(db.driver, [note]);
+
+    const page = await listByWorkspace(db.driver, WORKSPACE_A);
+    const [row] = page.rows;
+
+    expect(row?.rawJson).toBe(JSON.stringify(note));
+    expect(JSON.parse(row?.rawJson ?? '')).toMatchObject({
+      contentSchemaVersion: 1,
+      createdBy: 'user-1',
+      schedule: { id: 'schedule-1', timezone: 'Europe/Minsk' },
+      serverOnlyField: { nested: [1, 2, 3] },
+    });
+    // `title` сервер не присылает (AD-47): колонка остаётся пустой и читается
+    // как «контент не скачан», а не как пустой заголовок.
+    expect(row?.title).toBeNull();
+  });
+
+  it('stores unknown enum values as they are and reads them as UNSUPPORTED (AC4, AD-38)', async () => {
+    const db = await openTestDatabase();
+
+    await upsertMany(db.driver, [
+      makeNote({ id: 'unknown-enums', type: 'AUDIO', lifecycle: 'ZOMBIE' }),
+    ]);
+
+    const stored = await db.driver.getAll<{ type: string; lifecycle: string }>(
+      'SELECT type, lifecycle FROM notes WHERE id = ?',
+      ['unknown-enums'],
+    );
+    const rows = await db.driver.getAll<NoteRow>('SELECT * FROM notes WHERE id = ?', [
+      'unknown-enums',
+    ]);
+    const projection = toNoteProjection(rows[0] as NoteRow);
+
+    // В SQLite — исходные строки: подменять их известным значением запрещено.
+    expect(stored[0]).toEqual({ type: 'AUDIO', lifecycle: 'ZOMBIE' });
+    // В проекции — `UNSUPPORTED`: приложение не решает, что это `TEXT`.
+    expect(projection.type).toBe('UNSUPPORTED');
+    expect(projection.lifecycle).toBe('UNSUPPORTED');
+    expect(projection.rawJson).toContain('"type":"AUDIO"');
+  });
+
+  it('writes nothing at all when a row of the batch is invalid (AC2, AD-25)', async () => {
+    const db = await openTestDatabase();
+    const broken = { ...makeNote({ id: 'broken' }), id: null as unknown as string };
+
+    await expect(
+      upsertMany(db.driver, [makeNote({ id: 'valid-1' }), broken]),
+    ).rejects.toThrow('Note id must be a non-empty string');
+
+    expect(await count(db.driver, WORKSPACE_A)).toBe(0);
+  });
+
+  it('does nothing for an empty batch', async () => {
+    const db = await openTestDatabase();
+
+    await upsertMany(db.driver, []);
+
+    expect(await count(db.driver, WORKSPACE_A)).toBe(0);
+  });
+
+  it('keeps one row per id when a batch repeats it (AC2)', async () => {
+    const db = await openTestDatabase();
+
+    await upsertMany(db.driver, [
+      makeNote({ id: 'repeated', version: 1 }),
+      makeNote({ id: 'repeated', version: 2 }),
+    ]);
+
+    const page = await listByWorkspace(db.driver, WORKSPACE_A);
+
+    expect(page.rows).toHaveLength(1);
+    expect(page.rows[0]?.version).toBe(2);
+    expect(await count(db.driver, WORKSPACE_A)).toBe(1);
+  });
+});
+
 describe('note mapping', () => {
   it('marks unknown enum values as UNSUPPORTED instead of coercing them (AC5, AD-38)', () => {
     const projection = toNoteProjection(FAKE_UNSUPPORTED_ROW);
@@ -427,6 +568,7 @@ describe('storage public API', () => {
       'insertMany',
       'listByWorkspace',
       'openAppDatabase',
+      'upsertMany',
     ]);
   });
 });

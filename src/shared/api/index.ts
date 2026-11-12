@@ -11,12 +11,14 @@
 export type { components, operations, paths } from './contract';
 export {
   createApiClient,
+  PROJECTION_PAGE_SIZE,
   type ApiClient,
   type ApiClientOptions,
   type GetNoteContentInput,
   type Sleep,
 } from './client';
-export { authPaths, noteContentPath } from './endpoints';
+export { authPaths, noteContentPath, pageQuery, projectionPaths } from './endpoints';
+export type { PageQuery } from './endpoints';
 export {
   ApiError,
   isProblemCode,
@@ -55,9 +57,15 @@ export {
 export type {
   AuthTokenPair,
   AuthUser,
+  ListNotesMetadataInput,
+  ListWorkspacesInput,
   NoteContentBody,
   NoteContentResponse,
+  NoteMetadata,
+  NoteMetadataPage,
   PasswordAuthInput,
   ProblemDocument,
   RefreshTokenInput,
+  Workspace,
+  WorkspacePage,
 } from './types';

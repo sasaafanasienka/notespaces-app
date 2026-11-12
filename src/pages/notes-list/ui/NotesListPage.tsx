@@ -7,7 +7,8 @@ import {
   useNotesList,
   type NoteProjection,
 } from '@/entities/note';
-import { SessionNotice } from '@/entities/session';
+import { SessionNotice, sessionAuth, useSession } from '@/entities/session';
+import { useActiveWorkspace } from '@/entities/workspace';
 import { SignOutButton } from '@/features/auth';
 import { Box, Button, Screen, Text } from '@/shared/ui';
 
@@ -16,19 +17,27 @@ import { NotesListEmpty } from './NotesListEmpty';
 /**
  * Экран списка заметок (AC1–AC7).
  *
- * Данные и строка приходят только из `@/entities/note` (AD-50): страница не
- * обращается к движку хранилища и не знает про SQLite. Список — `FlashList` 2.3.3
- * (`@shopify/flash-list`), ключ строки — `id` (AC5), догрузка — по
- * `onEndReached`, первая страница — 50 строк.
+ * Композиция трёх срезов живёт здесь, потому что только странице разрешено
+ * импортировать несколько срезов одного слоя (AD-50):
+ * - `entities/session` даёт состояние сессии и доступ к токену;
+ * - `entities/workspace` по нему находит личный workspace и обновляет проекцию;
+ * - `entities/note` читает строки этого workspace из SQLite.
  *
- * Состояния (AC6, AC8):
- * - `loading` — не менее восьми скелетонов строк, а не пустой экран;
- * - `ready` — заметки; в хвосте — скелетоны, пока идёт догрузка;
- * - `empty` — текст пустого состояния;
- * - `error` — сообщение и кнопка повтора.
+ * Данные и строка приходят только из `@/entities/note`: страница не обращается к
+ * движку хранилища и не знает про SQLite (AD-41). Список — `FlashList` 2.3.3,
+ * ключ строки — `id` (AC5), догрузка — по `onEndReached`, первая страница — 50
+ * строк.
  *
- * Никакой сети: список читается из локальной базы, `onEndReached` только
- * догружает следующую страницу (NFR5, AC7).
+ * Состояния (AC5–AC8):
+ * - workspace ещё не найден (`resolving`) — не менее восьми скелетонов строк;
+ * - workspace не определён (`missing`/`error`) — текст причины и, где имеет
+ *   смысл, повтор обновления;
+ * - `loading`/`ready`/`empty`/`error` — как в эпике 1;
+ * - отказ обновления проекции при известном workspace — баннер над списком,
+ *   данные при этом остаются на экране (AC7).
+ *
+ * Сеть отсюда не инициируется (AC10): её запускает движок проекции внутри
+ * `useActiveWorkspace`, а список читается из базы.
  */
 
 /** Сколько скелетонов показывается на первой загрузке (AC6, UX-DR5: не меньше 8). */
@@ -65,11 +74,42 @@ const keyExtractor = (item: NotesListItem): string => item.id;
 
 const getItemType = (item: NotesListItem): string => item.kind;
 
+/** Причина, по которой рабочая область не определена (AC1, AD-24). */
+function describeWorkspaceError(code: string | null): string {
+  if (code === 'WORKSPACE_AMBIGUOUS') {
+    return 'У аккаунта больше одной личной рабочей области — список не может выбрать одну.';
+  }
+
+  if (code === null) {
+    // Сети нет и локальной проекции нет: определить область нечем, пока
+    // соединение не вернётся (AD-24).
+    return 'Нет сети и локальных данных: подключитесь к сети, чтобы определить рабочую область.';
+  }
+
+  return 'У аккаунта нет личной рабочей области, доступной этой сборке.';
+}
+
 export function NotesListPage() {
-  const { rows, status, hasMore, loadingMore, error, total, loadMore, retry } = useNotesList();
+  const session = useSession();
+  const workspace = useActiveWorkspace({
+    sessionState: session.state,
+    auth: sessionAuth,
+  });
+
+  const { rows, status, hasMore, loadingMore, error, total, loadMore, retry } = useNotesList({
+    workspaceId: workspace.workspaceId,
+    // Рост версии проекции перезапускает чтение: после входа строки появляются
+    // уже после того, как список прочитал пустую базу (AC6, AC7).
+    revision: workspace.revision,
+  });
+
+  // Пока workspace не найден, список не читается (`workspaceId: null`) —
+  // показываем скелетоны, а не «заметок нет» (AC5).
+  const resolving = workspace.status === 'resolving';
+  const listStatus = resolving ? 'loading' : status;
 
   const items = useMemo<readonly NotesListItem[]>(() => {
-    if (status === 'loading') {
+    if (listStatus === 'loading' || resolving) {
       return FIRST_LOAD_SKELETONS;
     }
 
@@ -81,14 +121,14 @@ export function NotesListPage() {
 
     // Скелетоны — только в хвосте и только во время догрузки (AC5).
     return loadingMore ? [...notes, ...LOAD_MORE_SKELETONS] : notes;
-  }, [rows, status, loadingMore]);
+  }, [rows, listStatus, loadingMore, resolving]);
 
   const handleEndReached = useCallback(() => {
     loadMore();
   }, [loadMore]);
 
   const footer = useMemo(() => {
-    if (error === null || status !== 'ready') {
+    if (error === null || listStatus !== 'ready') {
       return null;
     }
 
@@ -103,7 +143,30 @@ export function NotesListPage() {
         </Button>
       </Box>
     );
-  }, [error, status, retry]);
+  }, [error, listStatus, retry]);
+
+  /**
+   * Баннер отказа обновления проекции (AC7).
+   *
+   * Показывается, когда workspace уже известен, а последний проход упал: список
+   * продолжает читаться из SQLite, данные не очищаются, `count` локальный.
+   */
+  const refreshBanner = useMemo(() => {
+    if (workspace.error === null) {
+      return null;
+    }
+
+    return (
+      <Box padding="sm" gap="sm" testID="notes-list-refresh-error">
+        <Text variant="caption" tone="danger">
+          {`Не удалось обновить заметки: ${workspace.error}`}
+        </Text>
+        <Button size="sm" onPress={workspace.refresh} testID="notes-list-refresh-retry">
+          Обновить ещё раз
+        </Button>
+      </Box>
+    );
+  }, [workspace.error, workspace.refresh]);
 
   return (
     <Screen testID="notes-list-screen">
@@ -122,11 +185,33 @@ export function NotesListPage() {
         {/* `DEGRADED` не выкидывает из приложения (AC8), но объясняет, почему
             изменения недоступны: баннер приходит из `entities/session`. */}
         <SessionNotice />
+        {refreshBanner}
       </Box>
 
-      {status === 'empty' ? (
+      {workspace.status === 'missing' ? (
+        <Box padding="lg" gap="md" align="center" testID="notes-list-workspace-missing">
+          <Text variant="subtitle" tone="danger">
+            Рабочая область не найдена
+          </Text>
+          <Text tone="muted" align="center">
+            {describeWorkspaceError(workspace.workspaceError)}
+          </Text>
+        </Box>
+      ) : workspace.status === 'error' ? (
+        <Box padding="lg" gap="md" align="center" testID="notes-list-workspace-error">
+          <Text variant="subtitle" tone="danger">
+            Не удалось определить рабочую область
+          </Text>
+          <Text tone="muted" align="center">
+            {workspace.error ?? 'Нужно соединение с сервером — заметки останутся в базе.'}
+          </Text>
+          <Button onPress={workspace.refresh} testID="notes-list-workspace-retry">
+            Повторить
+          </Button>
+        </Box>
+      ) : listStatus === 'empty' ? (
         <NotesListEmpty />
-      ) : status === 'error' ? (
+      ) : listStatus === 'error' ? (
         <Box padding="lg" gap="md" align="center" testID="notes-list-error">
           <Text variant="subtitle" tone="danger">
             Не удалось прочитать заметки

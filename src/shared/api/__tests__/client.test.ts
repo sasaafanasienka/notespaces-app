@@ -401,3 +401,125 @@ describe('api client', () => {
     );
   });
 });
+
+/**
+ * Чтение проекции (E2-S3, AC1, AC2): пути, размер страницы, разбор
+ * `{ items, nextCursor }` и отказ на ответе не той формы.
+ */
+const PROJECTION_ORIGIN = 'https://api.test/v1';
+const WORKSPACE = {
+  id: '01M75ZGGNQ9419TA45QD8SFEFF',
+  kind: 'PERSONAL',
+  lifecycle: 'READY',
+  name: 'Личное',
+  role: 'OWNER',
+  ownerId: '01M75ZGGNQ9419TA45QD8SFEFF-user',
+  version: 1,
+  createdAt: '2026-11-11T12:00:00.000Z',
+  updatedAt: '2026-11-11T12:00:00.000Z',
+};
+const NOTE_METADATA = {
+  id: '01M75ZGGNQ9419TA45QD8SFEEG',
+  workspaceId: WORKSPACE.id,
+  type: 'TEXT',
+  lifecycle: 'READY',
+  noteGeneration: 1,
+  contentSchemaVersion: 1,
+  version: 3,
+  createdBy: WORKSPACE.ownerId,
+  createdAt: '2026-11-11T12:00:00.000Z',
+  updatedAt: '2026-11-11T12:05:00.000Z',
+};
+
+function projectionHarness(steps: ConstructorParameters<typeof FakeTransport>[0]) {
+  const transport = new FakeTransport(steps);
+  const client = createApiClient({
+    transport,
+    apiOrigin: PROJECTION_ORIGIN,
+    getAccessToken: () => 'access-1',
+  });
+
+  return { transport, client };
+}
+
+describe('api client projection endpoints (E2-S3)', () => {
+  it('lists workspaces with limit=100, a cursor and the Bearer token (AC1)', async () => {
+    const { transport, client } = projectionHarness([
+      { status: 200, body: JSON.stringify({ items: [WORKSPACE], nextCursor: 'c-2' }) },
+    ]);
+
+    const page = await client.listWorkspaces();
+
+    expect(transport.requests[0]?.method).toBe('GET');
+    expect(transport.requests[0]?.url).toBe(`${PROJECTION_ORIGIN}/workspaces?limit=100`);
+    expect(transport.requests[0]?.headers['Authorization']).toBe('Bearer access-1');
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]?.kind).toBe('PERSONAL');
+    expect(page.nextCursor).toBe('c-2');
+  });
+
+  it('keeps the cursor opaque and encodes query values (AC1)', async () => {
+    const { transport, client } = projectionHarness([
+      { status: 200, body: JSON.stringify({ items: [], nextCursor: null }) },
+    ]);
+
+    const page = await client.listWorkspaces({ cursor: 'a&b c', limit: 100 });
+
+    expect(transport.requests[0]?.url).toBe(
+      `${PROJECTION_ORIGIN}/workspaces?limit=100&cursor=a%26b%20c`,
+    );
+    expect(page.nextCursor).toBeNull();
+  });
+
+  it('lists note metadata for a workspace (AC2)', async () => {
+    const { transport, client } = projectionHarness([
+      { status: 200, body: JSON.stringify({ items: [NOTE_METADATA], nextCursor: null }) },
+    ]);
+
+    const page = await client.listNotes({ workspaceId: WORKSPACE.id });
+
+    expect(transport.requests[0]?.url).toBe(
+      `${PROJECTION_ORIGIN}/workspaces/${WORKSPACE.id}/notes?limit=100`,
+    );
+    expect(page.items[0]?.contentSchemaVersion).toBe(1);
+    expect(page.items[0]?.createdBy).toBe(WORKSPACE.ownerId);
+  });
+
+  it('rejects a page whose items do not match the contract (AD-38)', async () => {
+    const { client } = projectionHarness([
+      { status: 200, body: JSON.stringify({ items: [{ id: 42 }], nextCursor: null }) },
+    ]);
+
+    await expect(client.listWorkspaces()).rejects.toMatchObject({
+      kind: 'invalid-response',
+      code: 'INVALID_REQUEST',
+      retryable: false,
+    });
+  });
+
+  it('rejects a page with a non-string cursor', async () => {
+    const { client } = projectionHarness([
+      { status: 200, body: JSON.stringify({ items: [WORKSPACE], nextCursor: 7 }) },
+    ]);
+
+    await expect(client.listNotes({ workspaceId: WORKSPACE.id })).rejects.toMatchObject({
+      kind: 'invalid-response',
+      code: 'INVALID_REQUEST',
+    });
+  });
+
+  it('reports a typed problem for a missing workspace (AC1)', async () => {
+    const { client } = projectionHarness([
+      {
+        status: 404,
+        body: JSON.stringify({ code: 'NOT_FOUND', traceId: 't-404', status: 404, title: 'Not found' }),
+      },
+    ]);
+
+    await expect(client.listNotes({ workspaceId: 'unknown' })).rejects.toMatchObject({
+      kind: 'problem',
+      code: 'NOT_FOUND',
+      retryable: false,
+    });
+  });
+});

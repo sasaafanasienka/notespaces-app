@@ -24,6 +24,51 @@ export type AuthTokenPair = components['schemas']['TokenPair'];
 export type AuthUser = components['schemas']['User'];
 
 /**
+ * Workspace из `GET /workspaces` (E2-S3, AC1).
+ *
+ * Ровно схема контракта: `kind` и `lifecycle` не переписаны локальными
+ * объединениями, иначе выбор «личного» workspace перестал бы сверяться с
+ * контрактом, а незнакомое значение enum пришлось бы подменять (AD-38).
+ */
+export type Workspace = components['schemas']['Workspace'];
+
+/**
+ * Метаданные заметки из `GET /workspaces/{id}/notes` (E2-S3, AC2, AC4).
+ *
+ * Контента и заголовка здесь нет по контракту (AD-47): `title` появляется
+ * только после скачивания Y.Doc контентным слоем (E2-S4).
+ */
+export type NoteMetadata = components['schemas']['Note'];
+
+/** Страница `GET /workspaces`: элементы плюс курсор следующей (AC1). */
+export interface WorkspacePage {
+  readonly items: readonly Workspace[];
+  /** `null` — страниц больше нет. */
+  readonly nextCursor: string | null;
+}
+
+/** Страница `GET /workspaces/{id}/notes` (AC2). */
+export interface NoteMetadataPage {
+  readonly items: readonly NoteMetadata[];
+  /** `null` — страниц больше нет. */
+  readonly nextCursor: string | null;
+}
+
+/** Вход `listWorkspaces`: только пагинация и отмена (AC1). */
+export interface ListWorkspacesInput {
+  /** Курсор предыдущей страницы; `null`/`undefined` — первая. */
+  readonly cursor?: string | null;
+  /** Размер страницы; по умолчанию — `PROJECTION_PAGE_SIZE`. */
+  readonly limit?: number;
+  readonly signal?: AbortSignal;
+}
+
+/** Вход `listNotes`: workspace, пагинация и отмена (AC2). */
+export interface ListNotesMetadataInput extends ListWorkspacesInput {
+  readonly workspaceId: string;
+}
+
+/**
  * Тело `POST /auth/register` и `POST /auth/login` (E2-S2, AD-13).
  *
  * Локальный алиас поверх схемы контракта: пароль — транспортный вход, а не

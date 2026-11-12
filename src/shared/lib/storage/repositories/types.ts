@@ -40,7 +40,15 @@ export const MIN_PAGE_SIZE = 1;
 export const MAX_PAGE_SIZE = 200;
 
 /**
- * Заметка в форме контракта (camelCase) — вход `insertMany`.
+ * Заметка в форме контракта (camelCase) — вход `insertMany`/`upsertMany`.
+ *
+ * `type` и `lifecycle` — строки, а не объединения известных значений. Это
+ * следствие AD-38 и AC4: неизвестное значение enum обязано сохраниться в
+ * SQLite **как есть**, а `UNSUPPORTED` — только то, как оно читается (маппинг
+ * в `noteMapping.ts`). Если бы тип входа сужал поле до известных значений,
+ * выгрузка с сервера не смогла бы записать незнакомый `type`, и единственным
+ * выходом осталась бы подмена значения известным — ровно то, что AD-38
+ * запрещает.
  *
  * Индексная сигнатура — не «запас на будущее», а требование AD-38: поля,
  * которых нет в контракте этой сборки, обязаны доехать до `raw_json` и не
@@ -49,8 +57,8 @@ export const MAX_PAGE_SIZE = 200;
 export interface NoteInput {
   readonly id: string;
   readonly workspaceId: string;
-  readonly type: NoteTypeValue;
-  readonly lifecycle: NoteLifecycleValue;
+  readonly type: string;
+  readonly lifecycle: string;
   readonly noteGeneration: number;
   readonly version: number;
   readonly updatedAt: string;

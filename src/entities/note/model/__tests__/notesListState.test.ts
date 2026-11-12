@@ -11,7 +11,7 @@ import {
 function makeNote(id: string, overrides: Partial<NoteProjection> = {}): NoteProjection {
   return {
     id,
-    workspaceId: 'seed-workspace-a',
+    workspaceId: 'ws-test',
     type: 'TEXT',
     lifecycle: 'READY',
     noteGeneration: 1,
