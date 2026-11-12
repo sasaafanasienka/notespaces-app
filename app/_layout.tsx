@@ -3,8 +3,13 @@
 import '../global.css';
 
 import { Stack } from 'expo-router';
+import { useEffect, useRef } from 'react';
 
 import { useSession, useSessionBootstrap } from '@/entities/session';
+import {
+  resetProjectionRefresher,
+  shouldResetProjection,
+} from '@/entities/workspace';
 import { Box, Screen, Skeleton, Text } from '@/shared/ui';
 
 import { AppProviders } from './providers';
@@ -48,6 +53,41 @@ function SessionRestoringScreen() {
   );
 }
 
+/**
+ * Сброс состояния проекции на выходе и смене поколения сессии (AD-37).
+ *
+ * Почему здесь, а не в `useActiveWorkspace`. Проекция принадлежит **процессу**
+ * (`getProjectionRefresher` — синглтон), а экран списка на `LOGGED_OUT`/
+ * `REJECTED` уже размонтирован gate'ом: его эффекты не выполняются, и
+ * `workspaceId` прошлого пользователя переживал бы выход. Наблюдатель на уровне
+ * приложения смонтирован всегда, поэтому сброс происходит ровно тогда, когда
+ * меняется сессия, а не когда живёт экран.
+ *
+ * Сброс идемпотентен и не касается строк: данные чистит `signOut` отдельным
+ * wipe (E2-S2). Здесь забываются только `workspaceId`, снимок и поколение.
+ *
+ * Движок страхует себя сам: смена `epoch` в `refresh()` забывает состояние даже
+ * если этот наблюдатель почему-то не сработал (см.
+ * `shared/lib/sync/projection.ts`).
+ */
+function ProjectionSessionScope() {
+  const { state, epoch } = useSession();
+  const previousEpoch = useRef(epoch);
+
+  useEffect(() => {
+    const epochChanged = previousEpoch.current !== epoch;
+    previousEpoch.current = epoch;
+
+    // `REJECTED` поколение не меняет, а пользователь за ним может войти другим
+    // аккаунтом: поэтому сбрасываем и по состоянию, в котором сессии нет.
+    if (epochChanged || shouldResetProjection(state)) {
+      resetProjectionRefresher();
+    }
+  }, [state, epoch]);
+
+  return null;
+}
+
 function SessionGate() {
   const { needsSignIn, restoring } = useSession();
   useSessionBootstrap();
@@ -73,6 +113,7 @@ function SessionGate() {
 export default function RootLayout() {
   return (
     <AppProviders>
+      <ProjectionSessionScope />
       <SessionGate />
     </AppProviders>
   );

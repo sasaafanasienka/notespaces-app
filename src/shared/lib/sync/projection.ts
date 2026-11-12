@@ -7,7 +7,11 @@
  * - выгружает его заметки страницами по 100 и материализует каждую страницу в
  *   таблицу `notes` одной эксклюзивной транзакцией (AC2, AD-25);
  * - держит single-flight и триггеры (вход, возврат из background) — два
- *   одновременных триггера не запускают два параллельных обновления (AC6).
+ *   одновременных триггера не запускают два параллельных обновления (AC6);
+ * - скоупит своё состояние поколением сессии: смена `getEpoch()` — это смена
+ *   пользователя, и найденный workspace забывается до первого запроса (AD-37).
+ *   Сброс не может жить только в эффекте экрана: на `LOGGED_OUT`/`REJECTED`
+ *   экран уже размонтирован gate'ом, а движок — синглтон процесса.
  *
  * Чего здесь нет и не должно быть:
  * - сессии. Движок проекции не импортирует `shared/lib/session`: он получает
@@ -127,8 +131,10 @@ export interface ProjectionRefreshInput {
   /**
    * Текущее поколение сессии.
    *
-   * Страница не применяется, если поколение сменилось: ответ, пришедший после
-   * явного logout, не должен воскрешать строки в очищенной базе (AD-36, AD-37).
+   * Смена поколения — смена пользователя (AD-37): найденный workspace и снимок
+   * забываются до первого запроса, а проход, начатый раньше, теряет право
+   * писать строки и публиковать снимок. Поэтому ответ, пришедший после logout,
+   * не воскрешает строки в очищенной базе (AD-36, AD-37).
    */
   readonly getEpoch?: () => number;
   /** Отмена всего прохода (уход с экрана, logout). */
@@ -181,12 +187,18 @@ export interface ProjectionRefresher {
    */
   restoreFromLocalProjection(): Promise<boolean>;
   /**
+   * Забывает найденный workspace **и** поколение, к которому он относился.
+   *
+   * Вызывается слоем выше на явный выход и отзыв сессии. Движок не остаётся
+   * без защиты, если сброс пропущен: смена `getEpoch()` забывает состояние сама
+   * (см. `refresh`).
+   */
+  reset(): void;
+  /**
    * Подписка на `AppState`: переход в `active` запускает обновление с теми же
    * входными данными, что отдаёт `getInput` (AC6). Возвращает отписку.
    */
   start(getInput: () => ProjectionRefreshInput): () => void;
-  /** Забывает найденный workspace (смена пользователя) и снимает подписку. */
-  reset(): void;
 }
 
 /** Начальный снимок: обновление ещё не начиналось. */
@@ -362,9 +374,19 @@ async function waitForVisibleRows(
 /**
  * Создаёт движок обновления проекции (AC2, AC6, AC7).
  *
- * Один экземпляр на экран списка. Движок хранит снимок состояния, уведомляет
- * подписчиков и сериализует запуски: пока обновление идёт, `refresh()`
- * возвращает его же промис.
+ * Один экземпляр на процесс (`entities/workspace/model/projection.ts` не даёт
+ * создать второй). Движок хранит снимок состояния, уведомляет подписчиков и
+ * сериализует запуски: пока обновление идёт, `refresh()` возвращает его же
+ * промис.
+ *
+ * **Состояние проекции скоупится поколением сессии.** Найденный `workspaceId`
+ * и снимок относятся к конкретному `epoch`: поколение сменилось — значит
+ * сменился пользователь, и всё, что относится к прежнему, забывается **до**
+ * первого запроса (AD-37). Проверка живёт здесь, а не в эффекте экрана, потому
+ * что экран на `LOGGED_OUT`/`REJECTED` уже размонтирован gate'ом: его эффект
+ * сброса не выполняется, и движок-синглтон унёс бы `workspaceId` прошлого
+ * пользователя в следующую сессию (дефект приёмки эпика 2: 404 `NOT_FOUND` по
+ * чужому workspace и «Всего: 0» до перезапуска приложения).
  */
 export function createProjectionRefresher(
   options: ProjectionRefresherOptions,
@@ -374,6 +396,16 @@ export function createProjectionRefresher(
 
   let snapshot: ProjectionSnapshot = INITIAL_PROJECTION_SNAPSHOT;
   let workspaceId: string | null = null;
+  /** Поколение, к которому относится текущее состояние; `null` — ни к какому. */
+  let projectionEpoch: number | null = null;
+  /**
+   * Идентификатор прохода, имеющего право публиковать снимок.
+   *
+   * Растёт при каждом новом проходе и при забывании состояния. Проход, чей
+   * идентификатор перестал быть текущим, не пишет строки и не меняет снимок:
+   * его данные относятся к прежнему пользователю (AD-36, AD-37).
+   */
+  let pass = 0;
   let inFlight: Promise<void> | null = null;
   let stopListening: (() => void) | null = null;
 
@@ -393,19 +425,77 @@ export function createProjectionRefresher(
     return appliedRows > 0 ? snapshot.revision + 1 : snapshot.revision;
   }
 
-  async function runRefresh(input: ProjectionRefreshInput): Promise<void> {
-    const epoch = input.getEpoch?.() ?? null;
+  function publish(passId: number, next: ProjectionSnapshot): void {
+    // Проход, переставший быть текущим (logout, сброс, смена поколения), не
+    // имеет права перезаписать снимок: экран уже читает состояние новой сессии.
+    if (passId !== pass) {
+      return;
+    }
+
+    setSnapshot(next);
+  }
+
+  /**
+   * Проход всё ещё текущий? Проверяется перед записью в базу и в конце.
+   *
+   * Без этого проход, начатый до сброса, дописал бы строки прежнего
+   * пользователя в очищенную базу: проверка поколения ловит только смену
+   * `epoch`, а сброс при `REJECTED` поколение не меняет.
+   */
+  function assertCurrentPass(passId: number): void {
+    if (passId !== pass) {
+      throw new StaleProjectionError();
+    }
+  }
+
+  /**
+   * Забывает всё, что относится к текущему пользователю (AD-37).
+   *
+   * `revision` сохраняется: она монотонна в пределах процесса, иначе список,
+   * уже прочитавший версию N, не заметил бы смену пользователя. Подписчики
+   * уведомляются только при реальном изменении снимка — иначе первый же проход
+   * на чистом состоянии рассылал бы лишние уведомления.
+   */
+  function forgetProjection(): void {
+    pass += 1;
+    workspaceId = null;
+    inFlight = null;
+
+    const next: ProjectionSnapshot = {
+      ...INITIAL_PROJECTION_SNAPSHOT,
+      revision: snapshot.revision,
+    };
+
+    if (
+      snapshot.phase === next.phase &&
+      snapshot.workspaceId === next.workspaceId &&
+      snapshot.workspaceSource === next.workspaceSource &&
+      snapshot.workspaceError === next.workspaceError &&
+      snapshot.error === next.error &&
+      snapshot.appliedRows === next.appliedRows
+    ) {
+      return;
+    }
+
+    setSnapshot(next);
+  }
+
+  async function runRefresh(
+    input: ProjectionRefreshInput,
+    passId: number,
+    epoch: number | null,
+  ): Promise<void> {
     let appliedRows = 0;
 
     try {
       if (workspaceId === null) {
-        setSnapshot({ ...snapshot, phase: 'resolving', error: null, workspaceError: null });
+        publish(passId, { ...snapshot, phase: 'resolving', error: null, workspaceError: null });
         const workspace = await resolvePersonalWorkspace(options.client, {
           pageSize,
           signal: input.signal,
         });
         workspaceId = workspace.id;
-        setSnapshot({
+        publish(passId, {
           ...snapshot,
           phase: 'refreshing',
           workspaceId,
@@ -413,12 +503,20 @@ export function createProjectionRefresher(
           error: null,
         });
       } else {
-        setSnapshot({ ...snapshot, phase: 'refreshing', error: null });
+        publish(passId, { ...snapshot, phase: 'refreshing', error: null });
       }
 
       // Поколение проверяется и до открытия базы: logout мог случиться, пока
       // резолвился workspace, и писать в очищенную базу уже нельзя.
       assertSameEpoch(epoch, input.getEpoch);
+      assertCurrentPass(passId);
+
+      // Идентификатор фиксируется на проход: сброс посреди выгрузки обнуляет
+      // `workspaceId`, и проход не должен уехать в запрос с `null`.
+      const passWorkspaceId = workspaceId;
+      if (passWorkspaceId === null) {
+        throw new StaleProjectionError();
+      }
 
       const db = await options.openDatabase();
       let cursor: string | null = null;
@@ -426,7 +524,7 @@ export function createProjectionRefresher(
 
       for (;;) {
         const page = await options.client.listNotes({
-          workspaceId,
+          workspaceId: passWorkspaceId,
           cursor,
           limit: pageSize,
           signal: input.signal,
@@ -436,6 +534,7 @@ export function createProjectionRefresher(
         // Проверка перед каждой записью: страница применяется целиком или не
         // применяется вовсе (AD-25, AD-36).
         assertSameEpoch(epoch, input.getEpoch);
+        assertCurrentPass(passId);
 
         if (page.items.length > 0) {
           await upsertMany(db.driver, page.items.map(toNoteInput));
@@ -455,12 +554,12 @@ export function createProjectionRefresher(
 
       // Версия проекции растёт только после того, как строки видны читателю
       // (см. `waitForVisibleRows`): иначе список перечитает пустую базу.
-      await waitForVisibleRows(db.driver, workspaceId, appliedRows);
+      await waitForVisibleRows(db.driver, passWorkspaceId, appliedRows);
 
-      setSnapshot({
+      publish(passId, {
         ...snapshot,
         phase: 'ready',
-        workspaceId,
+        workspaceId: passWorkspaceId,
         workspaceError: null,
         error: null,
         appliedRows,
@@ -472,7 +571,7 @@ export function createProjectionRefresher(
       if (error instanceof WorkspaceResolutionError) {
         // Ноль или больше одного личного workspace: терминально, без ретрая и
         // без «взять первый». Сессия при этом остаётся `AUTHENTICATED` (AC1).
-        setSnapshot({
+        publish(passId, {
           ...snapshot,
           phase: 'missing',
           workspaceId: null,
@@ -485,15 +584,15 @@ export function createProjectionRefresher(
       }
 
       if (error instanceof StaleProjectionError) {
-        // Пользователь вышел посреди обновления: ответ устарел и не применён,
-        // а ошибки показывать некому (AD-36).
-        setSnapshot({
-          ...snapshot,
-          phase: workspaceId === null ? 'idle' : 'ready',
-          error: null,
-          appliedRows,
-          revision,
-        });
+        // Ответ устарел: либо пользователь вышел посреди прохода (поколение
+        // сменилось), либо состояние уже забыто сбросом. Применять нечего, а
+        // ошибки показывать некому (AD-36) — но и чужой workspace в снимке
+        // оставлять нельзя: следующий вход обязан перерезолвить workspace.
+        if (passId !== pass) {
+          return;
+        }
+
+        forgetProjection();
         return;
       }
 
@@ -504,9 +603,9 @@ export function createProjectionRefresher(
       // из уже материализованной проекции — иначе холодный старт без сети
       // показал бы пустой экран там, где строки лежат в базе.
       const restoredFromLocal =
-        workspaceId === null ? await restoreFromLocalProjection() : false;
+        passId === pass && workspaceId === null ? await restoreFromLocalProjection() : false;
 
-      setSnapshot({
+      publish(passId, {
         ...snapshot,
         phase: workspaceId === null ? 'error' : 'ready',
         workspaceSource: restoredFromLocal ? 'local' : snapshot.workspaceSource,
@@ -559,8 +658,22 @@ export function createProjectionRefresher(
   }
 
   function refresh(input: ProjectionRefreshInput): Promise<void> {
+    const epoch = input.getEpoch?.() ?? null;
+
+    // Смена поколения — смена пользователя: состояние прошлой сессии
+    // забывается **до** любого запроса (AD-37). Проверка обязана быть здесь, а
+    // не только в эффекте экрана: на `LOGGED_OUT`/`REJECTED` экран списка уже
+    // размонтирован gate'ом, поэтому его эффект сброса не выполняется, и
+    // движок-синглтон уносил бы `workspaceId` прошлого пользователя в
+    // следующую сессию (404 `NOT_FOUND` по чужому workspace).
+    if (projectionEpoch !== epoch) {
+      forgetProjection();
+      projectionEpoch = epoch;
+    }
+
     // Single-flight (AC6): второй триггер ждёт тот же проход, а не начинает
     // второй — иначе две выгрузки шли бы параллельно и удваивали страницы.
+    // Проход прошлого поколения сюда не попадает: его снял `forgetProjection`.
     if (inFlight !== null) {
       return inFlight;
     }
@@ -572,11 +685,18 @@ export function createProjectionRefresher(
       return restoreFromLocalProjection().then(() => undefined);
     }
 
-    inFlight = runRefresh(input).finally(() => {
-      inFlight = null;
-    });
+    const passId = (pass += 1);
 
-    return inFlight;
+    let current: Promise<void>;
+    current = runRefresh(input, passId, epoch).finally(() => {
+      // Снимает только свой проход: более новый уже мог занять `inFlight`.
+      if (inFlight === current) {
+        inFlight = null;
+      }
+    });
+    inFlight = current;
+
+    return current;
   }
 
   function start(getInput: () => ProjectionRefreshInput): () => void {
@@ -612,13 +732,10 @@ export function createProjectionRefresher(
     start,
     reset: () => {
       stopListening?.();
-      workspaceId = null;
-      // `revision` не сбрасывается: она монотонна в пределах процесса, иначе
-      // список, уже прочитавший версию N, не заметил бы смену пользователя.
-      setSnapshot({
-        ...INITIAL_PROJECTION_SNAPSHOT,
-        revision: snapshot.revision,
-      });
+      // Поколение тоже забывается: следующий проход обязан считать, что
+      // состояние ему не принадлежит, и перерезолвить workspace (AD-37).
+      projectionEpoch = null;
+      forgetProjection();
     },
   };
 }

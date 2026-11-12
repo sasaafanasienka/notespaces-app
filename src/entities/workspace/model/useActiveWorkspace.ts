@@ -13,7 +13,13 @@
  * - не импортирует `entities/session`: состояние сессии, поколение и доступ к
  *   токену приходят аргументами от страницы (AD-50);
  * - не читает таблицу `notes`: список читает `entities/note`, а хук владеет
- *   только «какой workspace» и «когда перечитать» (AD-41).
+ *   только «какой workspace» и «когда перечитать» (AD-41);
+ * - **не сбрасывает движок при выходе.** Сброс — свойство процесса, а не
+ *   экрана: на `LOGGED_OUT`/`REJECTED` gate уже размонтировал список, и эффект
+ *   хука просто не выполняется (именно так дефект приёмки эпика 2 — 404 по
+ *   чужому workspace после смены аккаунта — и проходил). Сброс живёт в
+ *   `app/_layout.tsx` (`ProjectionSessionScope`) и дублируется в самом движке
+ *   проверкой поколения.
  *
  * **Почему триггеры зависят от примитивов, а не от объекта `input`.**
  * В сборке включён React Compiler (`app.json` → `experiments.reactCompiler`):
@@ -31,11 +37,10 @@ import { openAppDatabase } from '@/shared/lib/storage';
 
 import {
   isProjectionEnabled,
-  shouldResetProjection,
   toActiveWorkspaceView,
 } from './activeWorkspaceState';
 import { deviceAppState } from './deviceAppState';
-import { getProjectionRefresher, resetProjectionRefresher } from './projection';
+import { getProjectionRefresher } from './projection';
 import type {
   ActiveWorkspaceResult,
   UseActiveWorkspaceOptions,
@@ -102,19 +107,12 @@ export function useActiveWorkspace(
     [enabled, auth],
   );
 
-  // Выход и отзыв сессии: найденный workspace не переживает смену пользователя
-  // (AD-37). Сброс не делает сетевых запросов и не трогает строки — это делает
-  // wipe сессии (§E2-S2).
-  useEffect(() => {
-    if (shouldResetProjection(sessionState)) {
-      resetProjectionRefresher();
-    }
-  }, [sessionState]);
-
   // Вход и смена поколения сессии: полное обновление сразу после того, как
   // сессия стала `AUTHENTICATED` (AC6). Зависимости — примитивы (`enabled`,
   // `sessionEpoch`): их эффект не теряет даже под React Compiler, а повторный
-  // вызов безопасен — движок single-flight.
+  // вызов безопасен — движок single-flight. Сброс состояния проекции здесь не
+  // делается: экран на выходе размонтирован, а смена поколения забывает
+  // состояние внутри `refresh` (см. `shared/lib/sync/projection.ts`).
   useEffect(() => {
     void refresher.refresh({ enabled, getEpoch: () => auth.getEpoch() });
   }, [refresher, enabled, auth, sessionEpoch]);

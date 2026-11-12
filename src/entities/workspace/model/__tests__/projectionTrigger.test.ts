@@ -10,13 +10,15 @@ import {
 } from '@/shared/api';
 import type { Db } from '@/shared/lib/storage';
 import { count, listByWorkspace, upsertMany } from '@/shared/lib/storage';
+import { wipeSessionData } from '@/shared/lib/session';
 import { createProjectionRefresher, type ProjectionRefresher } from '@/shared/lib/sync';
 import { openTestDatabase } from '@/test/database';
 
 import { isProjectionEnabled, shouldResetProjection } from '../activeWorkspaceState';
 
 /**
- * Триггеры обновления проекции на переходах сессии (E2-S3, AC6; дефект E2-S5).
+ * Триггеры обновления проекции на переходах сессии (E2-S3, AC6; дефекты E2-S5 и
+ * приёмки эпика 2).
  *
  * Зачем отдельный файл. На устройстве после `pm clear` вход оставлял список
  * пустым: движок выгружал 25 строк, а список их не читал. Причина оказалась не в
@@ -24,22 +26,29 @@ import { isProjectionEnabled, shouldResetProjection } from '../activeWorkspaceSt
  * `LOGGED_OUT → AUTHENTICATED` и смена `epoch` проверяются здесь как отдельный
  * контракт — без React, без сети и без рендера.
  *
- * Модель триггера — те же два эффекта, что в `useActiveWorkspace`:
- * 1. `shouldResetProjection(state)` → `reset()` (выход и отзыв сессии);
- * 2. `refresh({ enabled: isProjectionEnabled(state), getEpoch })` на каждую
- *    смену состояния и поколения.
+ * Второй дефект — смена аккаунта в одном процессе (404 `NOT_FOUND` по чужому
+ * workspace и «Всего: 0» до перезапуска). Его причина: сброс состояния жил в
+ * эффекте экрана, а на `LOGGED_OUT`/`REJECTED` экран размонтирован gate'ом.
+ * Поэтому ниже проверяются два слоя защиты:
+ * 1. `shouldResetProjection(state)` → `reset()` — наблюдатель уровня приложения
+ *    (`app/_layout.tsx`, `ProjectionSessionScope`); он смонтирован всегда;
+ * 2. смена `getEpoch()` забывает состояние внутри `refresh()` — страховка на
+ *    случай, когда сброс снаружи не случился (экран размонтирован).
  *
  * База — настоящий SQLite во временном каталоге, транспорт — объявленный
  * сценарием: сеть в тестах запрещена, рендера нет (AC10).
  */
 
 const WORKSPACE_ID = '01M75ZGGNQ9419TA45QD8SFEFF';
+/** Личный workspace второго аккаунта: другой пользователь — другой id. */
+const WORKSPACE_B_ID = '01M77B2Z4Q6Y8K3N5P7R9S1T2V';
 const USER_ID = '01M75ZGGNQ9419TA45QD8SFEFF-user';
 const UPDATED_AT = '2026-11-11T12:00:00.000Z';
 const API_ORIGIN = 'https://api.test/v1';
 
 const workspacesUrl = `${API_ORIGIN}/workspaces?limit=100`;
 const notesUrl = `${API_ORIGIN}/workspaces/${WORKSPACE_ID}/notes?limit=100`;
+const notesBUrl = `${API_ORIGIN}/workspaces/${WORKSPACE_B_ID}/notes?limit=100`;
 
 function personalWorkspace(): Workspace {
   return {
@@ -53,6 +62,40 @@ function personalWorkspace(): Workspace {
     createdAt: UPDATED_AT,
     updatedAt: UPDATED_AT,
   };
+}
+
+/** Личный workspace второго аккаунта: тот же контракт, другой пользователь. */
+function personalWorkspaceB(): Workspace {
+  return {
+    ...personalWorkspace(),
+    id: WORKSPACE_B_ID,
+    name: 'Личное (B)',
+    ownerId: `${WORKSPACE_B_ID}-user`,
+  };
+}
+
+/**
+ * Заметка указанного workspace (AC4: `workspaceId` — часть строки проекции).
+ *
+ * `id` включает workspace: строки двух аккаунтов не должны совпадать, иначе
+ * тест «строки B на месте» прошёл бы и на данных A.
+ */
+function noteOf(workspaceId: string, index: number): NoteMetadata {
+  const suffix = workspaceId === WORKSPACE_ID ? 'a' : 'b';
+
+  return {
+    ...note(index),
+    id: `note-${suffix}-${String(index).padStart(3, '0')}`,
+    workspaceId,
+  };
+}
+
+function workspacesPageFor(workspace: Workspace): HttpResponse {
+  return page([workspace]);
+}
+
+function notesPageFor(workspaceId: string, rows: number): HttpResponse {
+  return page(Array.from({ length: rows }, (_, index) => noteOf(workspaceId, index + 1)));
 }
 
 function note(index: number): NoteMetadata {
@@ -89,8 +132,16 @@ interface Session {
 }
 
 /**
- * Модель эффектов `useActiveWorkspace`: смена состояния или поколения запускает
- * проход так же, как это делает хук (сброс на выходе — до запуска).
+ * Модель двух владельцев триггера.
+ *
+ * `notify` повторяет то, что делает приложение при смене сессии:
+ * 1. наблюдатель уровня приложения (`ProjectionSessionScope`) сбрасывает
+ *    состояние, когда сессия переходит в `LOGGED_OUT`/`REJECTED`;
+ * 2. эффект `useActiveWorkspace` запускает проход по состоянию и поколению.
+ *
+ * Сами тесты на смену аккаунта ниже вызывают `refresh` без сброса: это более
+ * строгий случай («сброс снаружи не случился»), и он обязан работать благодаря
+ * проверке поколения внутри движка.
  */
 function createSessionTrigger(refresher: ProjectionRefresher) {
   return {
@@ -335,5 +386,120 @@ describe('вход на пустой базе (AC6, дефект E2-S5)', () => 
     expect(snapshot.appliedRows).toBe(25);
     // Новая версия — новый повод перечитать список.
     expect(snapshot.revision).toBeGreaterThan(revisionBeforeRefresh);
+  });
+});
+
+describe('смена аккаунта в одном процессе (AD-37, дефект приёмки E2)', () => {
+  it('A(25) → logout → B(25): проекция B и ни одного запроса по workspace A', async () => {
+    const db = await openDatabaseForTest();
+    const transport = createTransport([
+      () => workspacesPageFor(personalWorkspace()),
+      () => notesPageFor(WORKSPACE_ID, 25),
+      () => workspacesPageFor(personalWorkspaceB()),
+      () => notesPageFor(WORKSPACE_B_ID, 25),
+    ]);
+    const refresher = await makeRefresher(transport, db);
+    const session: Session = { state: 'AUTHENTICATED', epoch: 0 };
+
+    // Вход аккаунтом A: 25 строк в проекции.
+    await refresher.refresh({ enabled: true, getEpoch: () => session.epoch });
+    expect(await count(db.driver, WORKSPACE_ID)).toBe(25);
+
+    // Явный выход: поколение растёт, база чистится (`signOut` в E2-S2).
+    // Сброс снаружи намеренно НЕ вызывается: экран списка на `LOGGED_OUT` уже
+    // размонтирован gate'ом, и это ровно те условия, в которых жил дефект.
+    session.state = 'LOGGED_OUT';
+    session.epoch += 1;
+    await wipeSessionData(db);
+    expect(await count(db.driver, WORKSPACE_ID)).toBe(0);
+
+    // Вход аккаунтом B в том же процессе, без перезапуска приложения.
+    session.state = 'AUTHENTICATED';
+    await refresher.refresh({ enabled: true, getEpoch: () => session.epoch });
+
+    const urls = transport.requests.map((request) => request.url);
+    expect(urls).toHaveLength(4);
+    // Второй вход начинается с резолва своего workspace, а не с заметок чужого.
+    expect(urls[2]).toBe(workspacesUrl);
+    expect(urls[3]).toBe(notesBUrl);
+    expect(urls.slice(2).some((url) => url.includes(WORKSPACE_ID))).toBe(false);
+
+    const snapshot = refresher.getSnapshot();
+    expect(snapshot.workspaceId).toBe(WORKSPACE_B_ID);
+    expect(snapshot.phase).toBe('ready');
+    expect(snapshot.error).toBeNull();
+    expect(snapshot.appliedRows).toBe(25);
+
+    // Список B читается тем же путём, что у экрана.
+    expect(await count(db.driver, WORKSPACE_ID)).toBe(0);
+    const firstPage = await listByWorkspace(db.driver, WORKSPACE_B_ID, { limit: 50 });
+    expect(firstPage.rows).toHaveLength(25);
+    expect(firstPage.rows.every((row) => row.workspaceId === WORKSPACE_B_ID)).toBe(true);
+  });
+
+  it('страница, пришедшая после logout, отбрасывается и workspace не воскресает', async () => {
+    const db = await openDatabaseForTest();
+    const lateNotes = deferred<HttpResponse>();
+    const transport = createTransport([
+      () => workspacesPageFor(personalWorkspace()),
+      () => lateNotes.promise,
+    ]);
+    const refresher = await makeRefresher(transport, db);
+    const session: Session = { state: 'AUTHENTICATED', epoch: 0 };
+
+    const pending = refresher.refresh({ enabled: true, getEpoch: () => session.epoch });
+    await waitFor(() => transport.requests.length === 2);
+
+    // Logout до ответа транспорта: поколение сменилось, база очищена.
+    session.state = 'LOGGED_OUT';
+    session.epoch += 1;
+    await wipeSessionData(db);
+
+    lateNotes.resolve(notesPageFor(WORKSPACE_ID, 25));
+    await pending;
+
+    // Строки прошлой сессии не воскресли в очищенной базе (AD-36, AD-37).
+    expect(await count(db.driver, WORKSPACE_ID)).toBe(0);
+
+    // И сам workspace забыт: иначе следующий вход ушёл бы в чужой (дефект 404).
+    const snapshot = refresher.getSnapshot();
+    expect(snapshot.workspaceId).toBeNull();
+    expect(snapshot.appliedRows).toBe(0);
+    expect(snapshot.error).toBeNull();
+  });
+
+  it('после REJECTED (epoch не меняется) сброс снаружи перерезолвит workspace при входе', async () => {
+    const db = await openDatabaseForTest();
+    const transport = createTransport([
+      () => workspacesPageFor(personalWorkspace()),
+      () => notesPageFor(WORKSPACE_ID, 25),
+      () => workspacesPageFor(personalWorkspaceB()),
+      () => notesPageFor(WORKSPACE_B_ID, 25),
+    ]);
+    const refresher = await makeRefresher(transport, db);
+    const session: Session = { state: 'AUTHENTICATED', epoch: 0 };
+
+    await refresher.refresh({ enabled: true, getEpoch: () => session.epoch });
+    expect(await count(db.driver, WORKSPACE_ID)).toBe(25);
+
+    // Отзыв сессии сервером: `REJECTED` поколение не меняет (машина сессии),
+    // поэтому единственный сброс здесь — наблюдатель уровня приложения.
+    // `REJECTED` данные не чистит (AD-37): строки A остаются, но workspace
+    // обязан быть перерезолвлен при следующем входе.
+    session.state = 'REJECTED';
+    expect(shouldResetProjection(session.state)).toBe(true);
+    refresher.reset();
+
+    session.state = 'AUTHENTICATED';
+    await refresher.refresh({ enabled: true, getEpoch: () => session.epoch });
+
+    expect(transport.requests.map((request) => request.url)).toEqual([
+      workspacesUrl,
+      notesUrl,
+      workspacesUrl,
+      notesBUrl,
+    ]);
+    expect(refresher.getSnapshot().workspaceId).toBe(WORKSPACE_B_ID);
+    expect(await count(db.driver, WORKSPACE_B_ID)).toBe(25);
   });
 });
