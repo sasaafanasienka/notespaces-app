@@ -20,3 +20,11 @@
 - source_spec: `_bmad-output/implementation-artifacts/epic-3/stories/E3-S2-realtime-ticket-and-redaction.md`
   summary: Перекодировать комментарии `src/shared/api/transport.ts` из двойной кодировки (`РЎ...`) в читаемый UTF-8.
   evidence: Файл содержит русские комментарии, записанные как UTF-8 поверх cp1251 (маркер `Ђ` в 225 местах); это предсуществующий дефект кодировки, к E3-S2 отношения не имеет (файл не менялся). Автоправка рискованна: нужен обратный проход cp1251→UTF-8 либо ручное восстановление текста. Найдено на ревью E3-S2.
+
+- source_spec: `_bmad-output/implementation-artifacts/epic-3/stories/E3-S4-durable-tail-and-generation-quarantine.md`
+  summary: Закрывать realtime-сокеты при logout на композиционном корне, чтобы состояние движка сбрасывалось вместе с wipe.
+  evidence: `wipeSessionData` чистит `yjs_updates` вместе с остальными таблицами (AC7), но `session/controller.ts#signOut` вызывает только wipe: `closeAllRealtime()` в production-коде не вызывается ниоткуда, поэтому сокет закрывается лишь при первом кадре/PONG с чужим `epoch`, а не в момент logout. S4-тест-страж сам вызывает `closeAllRealtime` (wipe.ts realtime не импортирует по ограничению стори, правка контроллера Epic 2 вне узкой разрешённой правки). Проводка — в E3-S6 при композиции экрана/сессии.
+
+- source_spec: `_bmad-output/implementation-artifacts/epic-3/stories/E3-S4-durable-tail-and-generation-quarantine.md`
+  summary: Определить в компакции S5, как продолжается нумерация `seq` после удаления всех подтверждённых строк, чтобы `snapshot.applied_seq` не «покрывал» новые строки.
+  evidence: `appendUpdate` по AC2 берёт `max(seq) + 1` по живым строкам. Если S5 удалит все acked-строки пары, следующий апдейт снова получит `seq = 1`, а `yjs_snapshot.applied_seq` останется прежним (например, 5); `openNoteDocument` вернёт `appliedSeq = max(5, 1) = 5`, и критерий «покрыто до applied_seq» сможет удалить новую строку до того, как она впитана снапшотом. Что решит вопрос: реализация S5 — сохраняет ли она последний `seq`/пол номера (или компакция вообще удаляет строки только вместе с записью снапшота, поднимающей `applied_seq` до текущего максимума).

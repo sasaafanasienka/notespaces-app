@@ -1,16 +1,13 @@
-﻿/**
+/**
  * Учёт объёма контента (E2-S6, AC1, AC3; AD-55).
  *
  * Проверяется настоящий SQLite (`openTestDatabase`: тот же драйвер, миграции и
  * WAL, что в приложении), а не заглушка: интересует именно `length(state)` по
- * BLOB'ам и условный запрос по `sqlite_master`, а не форма вызова.
+ * BLOB'ам и запрос по `yjs_updates`, а не форма вызова.
  *
- * Два состояния схемы проверяются оба и намеренно:
- * 1. **схема эпика** — `yjs_updates` нет, проверка неотправленных правок обязана
- *    быть no-op, а не ошибкой;
- * 2. **таблица, созданная тестом** — условие `acked = 0`/`quarantined = 1`
- *    работает. В схему приложения таблица не добавляется: миграция v2
- *    закреплена, а tail-апдейты появятся своим эпиком (инвариант 6).
+ * С E3-S4 таблица `yjs_updates` есть в схеме (миграция v3). Учёт объёма и
+ * правило «не вытеснять заметку с неотправленными правками» включаются сами:
+ * условный `tableExists` в `accounting.ts` был написан заранее ровно для этого.
  */
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -58,25 +55,11 @@ async function writeState(
 }
 
 /**
- * Таблица tail-апдейтов «как её создаст realtime-эпик» (AD-34).
+ * Вставляет tail-строку так, как это сделает репозиторий E3-S4.
  *
- * Создаётся только тестом и только в его временной базе: приложение её не
- * создаёт, миграции не меняются.
+ * Таблица приходит из миграции v3, поэтому тест её не создаёт: иначе он
+ * проверял бы не схему приложения, а собственную копию.
  */
-async function createUpdatesTable(database: Db): Promise<void> {
-  await database.driver.exec(`
-    CREATE TABLE yjs_updates (
-      note_id TEXT NOT NULL,
-      generation INTEGER NOT NULL,
-      seq INTEGER NOT NULL,
-      "update" BLOB NOT NULL,
-      acked INTEGER NOT NULL DEFAULT 0,
-      quarantined INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (note_id, generation, seq)
-    );
-  `);
-}
-
 async function insertUpdate(
   database: Db,
   row: {
@@ -133,32 +116,36 @@ describe('contentBytes: один запрос в байтах (AC1)', () => {
   });
 });
 
-describe('yjs_updates: no-op в схеме эпика (AC3)', () => {
-  it('does not have the table and counts snapshots only', async () => {
+describe('yjs_updates: таблица миграции v3 (AC3)', () => {
+  it('ships in the migrated schema and counts no tail bytes while empty', async () => {
     const database = await openDatabase();
 
     await writeState(database, 'note-1', 3, 512);
 
-    expect(await tableExists(database.driver, YJS_UPDATES_TABLE)).toBe(false);
+    expect(await tableExists(database.driver, YJS_UPDATES_TABLE)).toBe(true);
     expect(await contentBytes(database.driver)).toBe(512);
-    // Проверка неотправленных правок существует, но ей нечего читать.
+    // Строк нет — защищать нечего; сам запрос при этом выполняется.
     expect(await hasUnackedOrQuarantined(database.driver, 'note-1')).toBe(false);
   });
 
-  it('leaves the migration untouched: yjs_updates appears only in the test schema', async () => {
+  it('creates yjs_updates by migration, not by the test schema', async () => {
     const database = await openDatabase();
     const tables = await database.driver.getAll<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('notes', 'sync_state', 'yjs_snapshot', 'yjs_updates') ORDER BY name",
     );
 
-    expect(tables.map((table) => table.name)).toEqual(['notes', 'sync_state', 'yjs_snapshot']);
+    expect(tables.map((table) => table.name)).toEqual([
+      'notes',
+      'sync_state',
+      'yjs_snapshot',
+      'yjs_updates',
+    ]);
   });
 });
 
-describe('yjs_updates: условие acked/quarantined работает на таблице теста (AC3)', () => {
+describe('yjs_updates: условие acked/quarantined (AC3)', () => {
   it('protects a note with an unacknowledged update and releases it when acked', async () => {
     const database = await openDatabase();
-    await createUpdatesTable(database);
     await insertUpdate(database, { noteId: 'note-1', seq: 1, bytes: 16, acked: 0 });
 
     expect(await hasUnackedOrQuarantined(database.driver, 'note-1')).toBe(true);
@@ -170,7 +157,6 @@ describe('yjs_updates: условие acked/quarantined работает на т
 
   it('protects a quarantined update of an old generation', async () => {
     const database = await openDatabase();
-    await createUpdatesTable(database);
     await insertUpdate(database, {
       noteId: 'note-1',
       seq: 1,
@@ -186,7 +172,6 @@ describe('yjs_updates: условие acked/quarantined работает на т
   it('adds length(update) to the accounted bytes once the table exists (AC1)', async () => {
     const database = await openDatabase();
     await writeState(database, 'note-1', 3, 1024);
-    await createUpdatesTable(database);
     await insertUpdate(database, { noteId: 'note-1', seq: 1, bytes: 64, acked: 1 });
 
     expect(await contentBytes(database.driver)).toBe(1088);

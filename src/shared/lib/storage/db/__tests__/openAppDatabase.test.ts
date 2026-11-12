@@ -72,7 +72,7 @@ describe('openAppDatabase', () => {
     const second = await openAppDatabase();
 
     expect(second).toBe(first);
-    expect(first.schemaVersion).toBe(2);
+    expect(first.schemaVersion).toBe(3);
     expect(vi.mocked(expoSqlite.openDatabaseAsync)).toHaveBeenCalledTimes(1);
   });
 
@@ -81,7 +81,7 @@ describe('openAppDatabase', () => {
     const driver: SqlDriver = db.driver;
 
     const rows = await driver.getAll<{ user_version: number }>('PRAGMA user_version');
-    expect(rows[0]?.user_version).toBe(2);
+    expect(rows[0]?.user_version).toBe(3);
   });
 
   it('keeps the node test driver out of the public API (AC1, AC2)', async () => {

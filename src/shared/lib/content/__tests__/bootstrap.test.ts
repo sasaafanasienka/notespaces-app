@@ -27,7 +27,7 @@ import { ContentError, loadNoteContent } from '../bootstrap';
 import { Base64Error, decodeBase64, encodeBase64 } from '../codec/base64';
 import { readSnapshot, readSnapshotMeta, writeSnapshot } from '../snapshot/snapshotRepository';
 import { readNoteContentState, resetContentAvailability } from '../state';
-import { createTitleWriter, type TitleWriter } from '../title/titleWriter';
+import { createTitleWriter, writeNoteTitle, type TitleWriter } from '../title/titleWriter';
 
 const NOTE_ID = ETAG_VECTORS[0]?.noteId ?? '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
 const GENERATION = 3;
@@ -221,10 +221,7 @@ describe('loadNoteContent: conditional GET (AC3)', () => {
       etag: STRONG_ETAG,
       lastUsedAt: 10,
     });
-    await database.driver.run('UPDATE notes SET title = ? WHERE id = ?', [
-      'Заголовок из базы',
-      NOTE_ID,
-    ]);
+    await writeNoteTitle(database.driver, NOTE_ID, 'Заголовок из базы');
 
     const { client } = makeClient([{ status: 304, headers: { etag: STRONG_ETAG } }]);
 

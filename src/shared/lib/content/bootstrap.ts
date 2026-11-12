@@ -53,12 +53,22 @@ import { getTitleWriter, type TitleWriter } from './title/titleWriter';
  * Отказ контентного слоя, который не является «сетевой ошибкой» (AD-38).
  *
  * `CONTENT_TOO_LARGE` — ответ превысил лимит контракта; `INVALID_CONTENT_BODY` —
- * тело `NoteContent` не той формы. Обе ошибки терминальны для этого ответа и не
+ * тело `NoteContent` не той формы (а в tail-пути — сообщение `sync-v1` не несёт
+ * апдейта). Обе ошибки терминальны для этого ответа и не
  * переводят заметку в «недоступно»: сервер жив, ответ просто неприменим.
  * Ошибки самого кодека (`Base64Error`) летят наружу как есть — у них свои коды
  * на каждое правило AC1.
+ *
+ * `MESSAGE_TOO_LARGE` и `TAIL_PERSIST_FAILED` приходят из tail-пути (E3-S4):
+ * первый — апдейт/кадр не проходит лимиты 900 KiB/1 MiB и поэтому не
+ * персистится и не отправляется (AC3), второй — `yjs_updates` не записала
+ * строку, и вызывающий обязан знать, что правка не durable.
  */
-export type ContentErrorCode = 'CONTENT_TOO_LARGE' | 'INVALID_CONTENT_BODY';
+export type ContentErrorCode =
+  | 'CONTENT_TOO_LARGE'
+  | 'INVALID_CONTENT_BODY'
+  | 'MESSAGE_TOO_LARGE'
+  | 'TAIL_PERSIST_FAILED';
 
 /** Типизированный отказ контентного слоя. */
 export class ContentError extends Error {

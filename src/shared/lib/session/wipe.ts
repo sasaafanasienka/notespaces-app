@@ -12,12 +12,21 @@
  *
  * Порядок таблиц не важен (внешних ключей нет), но фиксирован списком, чтобы
  * появление новой пользовательской таблицы было видно в диффе этого файла.
+ *
+ * `yjs_updates` — durable tail контента (E3-S4): при logout он уходит вместе с
+ * `yjs_snapshot`, в той же транзакции. Импульс к правке — узкая разрешённая
+ * правка Epic 2; формулировки и поведение wipe не меняются.
  */
 
 import type { Db } from '../storage';
 
 /** Таблицы, привязанные к пользователю (AD-37). */
-export const SESSION_SCOPED_TABLES = ['notes', 'yjs_snapshot', 'sync_state'] as const;
+export const SESSION_SCOPED_TABLES = [
+  'notes',
+  'yjs_snapshot',
+  'yjs_updates',
+  'sync_state',
+] as const;
 
 /**
  * Удаляет все пользовательские строки одной транзакцией.

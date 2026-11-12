@@ -25,7 +25,7 @@ import { encodeBase64, decodeBase64 } from '../../codec/base64';
 import { getContentDiagnostics, resetContentDiagnostics } from '../../prefetch/diagnostics';
 import { writeSnapshot } from '../../snapshot/snapshotRepository';
 import { readNoteContentState, resetContentAvailability } from '../../state';
-import { createTitleWriter, type TitleWriter } from '../../title/titleWriter';
+import { createTitleWriter, writeNoteTitle, type TitleWriter } from '../../title/titleWriter';
 import { contentBytes } from '../accounting';
 import {
   enforceContentBudget,
@@ -403,7 +403,7 @@ describe('enforceContentBudget: восстановление после выте
       etag: '"ncb1.saved"',
       lastUsedAt: NOW - 30 * DAY_MS,
     });
-    await database.driver.run('UPDATE notes SET title = ? WHERE id = ?', ['Заголовок', 'note-1']);
+    await writeNoteTitle(database.driver, 'note-1', 'Заголовок');
 
     await enforceContentBudget(database.driver, { budgetBytes: 1, now: NOW });
 

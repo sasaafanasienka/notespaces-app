@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Замеры бюджета и вытеснения на синтетике (E2-S6, AC8).
  *
  * Сценарий: 1000 заметок по 100 KiB ≈ 100 MiB при бюджете устройства 64 MiB.
@@ -48,21 +48,6 @@ async function openDatabase(): Promise<Db> {
 
 function noteId(index: number): string {
   return `note-${String(index).padStart(4, '0')}`;
-}
-
-/** Таблица tail-апдейтов «как её создаст realtime-эпик» (AD-34); только в тесте. */
-async function createUpdatesTable(database: Db): Promise<void> {
-  await database.driver.exec(`
-    CREATE TABLE yjs_updates (
-      note_id TEXT NOT NULL,
-      generation INTEGER NOT NULL,
-      seq INTEGER NOT NULL,
-      "update" BLOB NOT NULL,
-      acked INTEGER NOT NULL DEFAULT 0,
-      quarantined INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (note_id, generation, seq)
-    );
-  `);
 }
 
 /**
@@ -119,7 +104,6 @@ describe('S2.6 — бюджет и вытеснение: 1000 заметок ≈
   it('evicts down to the budget and keeps every protected row', async () => {
     const database = await openDatabase();
     await seed(database, { notes: NOTES, noteBytes: NOTE_BYTES });
-    await createUpdatesTable(database);
 
     const windowIds = Array.from({ length: 10 }, (_, index) => noteId(index));
     const openNoteId = noteId(10);

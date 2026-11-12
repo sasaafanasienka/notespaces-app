@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Кандидаты на вытеснение и порядок LRU (E2-S6, AC3, AC4; AD-35, AD-55).
  *
  * Проверяется выборка на настоящей базе: какие заметки в неё попадают, какие
@@ -73,21 +73,6 @@ async function writeState(
   });
 }
 
-/** Таблица tail-апдейтов «как её создаст realtime-эпик» (AD-34); только в тесте. */
-async function createUpdatesTable(database: Db): Promise<void> {
-  await database.driver.exec(`
-    CREATE TABLE yjs_updates (
-      note_id TEXT NOT NULL,
-      generation INTEGER NOT NULL,
-      seq INTEGER NOT NULL,
-      "update" BLOB NOT NULL,
-      acked INTEGER NOT NULL DEFAULT 0,
-      quarantined INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (note_id, generation, seq)
-    );
-  `);
-}
-
 /** Таблица outbox «как её создаст sync-эпик» (AD-29); только в тесте. */
 async function createOutboxTable(database: Db): Promise<void> {
   await database.driver.exec(`
@@ -158,7 +143,6 @@ describe('listEvictionCandidates: кто попадает в кандидаты 
 
   it('protects notes with unacknowledged or quarantined updates (AC3)', async () => {
     const database = await openDatabase();
-    await createUpdatesTable(database);
     for (const id of ['note-unacked', 'note-quarantined', 'note-acked']) {
       await insertNote(database, id);
       await writeState(database, id);

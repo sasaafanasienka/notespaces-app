@@ -11,7 +11,15 @@
  * - `enforceContentBudget` — учёт объёма и LRU-вытеснение по бюджету устройства
  *   в одной транзакции (E2-S6: AC2, AC5, AC6; AD-55), плюс guard'ы, которые
  *   ставят `entities/note` (открытая заметка, пачка prefetch, окно);
- * - `ContentError` — типизированный отказ контентного слоя (AD-38).
+ * - `ContentError` — типизированный отказ контентного слоя (AD-38);
+ * - `openNoteDocument` — сборка документа из `yjs_snapshot` + tail по `seq`
+ *   (E3-S4, AC6);
+ * - `commitLocalUpdate` — «сначала база, потом сокет» для локальной правки
+ *   (E3-S4, AC3);
+ * - `receiveRemoteUpdate` — generation-проверка, карантин, персист, применение
+ *   входящего апдейта (E3-S4, AC4, AC5);
+ * - `readQuarantined` — карантинные строки для диагностики и решения
+ *   пользователя (E3-S4, AC5; AD-35).
  *
  * Чего здесь нет и почему: кодек, схема документа, репозиторий снапшота и
  * писатель заголовка — внутренние детали движка. Если бы `entities` могла звать
@@ -95,3 +103,36 @@ export {
   type TitleWriteListener,
   type TitleWriter,
 } from './title/titleWriter';
+export {
+  openNoteDocument,
+  type OpenNoteDocumentInput,
+  type OpenNoteDocumentOptions,
+  type OpenNoteDocumentResult,
+} from './document/open';
+export {
+  commitLocalUpdate,
+  type CommitLocalUpdateInput,
+  type CommitLocalUpdateOptions,
+  type CommitLocalUpdateResult,
+} from './tail/outgoing';
+export {
+  receiveRemoteUpdate,
+  type ReceiveRemoteUpdateInput,
+  type ReceiveRemoteUpdateOptions,
+  type ReceiveRemoteUpdateResult,
+} from './tail/incoming';
+export {
+  isTailQuarantineReason,
+  readQuarantined,
+  TAIL_QUARANTINE_REASONS,
+  type ReadQuarantinedOptions,
+} from './tail/quarantine';
+export type {
+  AppendUpdateInput,
+  QuarantineTailInput,
+  ReadTailInput,
+  TailQuarantineReason,
+  TailScope,
+  TailSeqScope,
+  TailUpdate,
+} from './tail/types';
