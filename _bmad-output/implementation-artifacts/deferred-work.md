@@ -45,6 +45,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/epic-3/stories/E3-S6-open-note-readonly-screen.md`
   summary: Решить, должен ли аномальный обрыв сокета (`1006`) уходить в backoff, а не в терминальный `offline`: на устройстве возврат сети при открытой заметке не восстанавливает `connected`.
   evidence: В авиарежиме Android закрывает WebSocket кодом `1006`; таблица AD-33 его не содержит, движок E3-S3 классифицирует как `UNKNOWN_CLOSE_CODE` и делает `stop`, поэтому после возврата сети индикатор остаётся `offline`, а повторное подключение происходит только при повторном открытии заметки или через foreground (`appState`) — проверено на `emulator-5554` (`connection=offline code=UNKNOWN_CLOSE_CODE`). Это поведение движка S3, а не экрана S6; решение (backoff для `1006` либо явное «переоткрыть при foreground») — в E3-S7/S8.
+  resolution: Закрыто пост-фиксом E3-S3: `1005/1006/1001/1015` → `NETWORK_CLOSED` → `reconnect-backoff`; на устройстве авиарежим даёт `reconnecting`, возврат сети — `connected` в той же сессии (≈50 с, backoff до 30 с). Повторный прогон — § S3.4-пост-фикс и `evidence/E3-S8-reconnect-1006-fixed.png`.
 
 - source_spec: `_bmad-output/implementation-artifacts/epic-3/stories/E3-S6-open-note-readonly-screen.md`
   summary: Сделать `note-row-content-missing` достоверным признаком отсутствия контента: сейчас он показывается и для заметок, у которых снапшот уже скачан, но `notes.title` ещё не записан.
