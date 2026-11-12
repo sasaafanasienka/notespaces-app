@@ -154,6 +154,8 @@ export function createSessionController(
   let bootstrapPromise: Promise<void> | null = null;
   let refreshPromise: Promise<void> | null = null;
   let lastAttempt: RefreshAttempt | null = null;
+  /** Восстановление принципала после DEGRADED → AUTHENTICATED (AD-2, AD-36). */
+  let principalRestore: Promise<void> | null = null;
 
   const listeners = new Set<() => void>();
 
@@ -234,6 +236,8 @@ export function createSessionController(
     }
 
     const requestId = reserveRequestId(refreshToken);
+    /** До dispatch: на холодном старте `establishSession` сам вызовет `/me`. */
+    const wasDegraded = snapshot.state === 'DEGRADED';
 
     try {
       const pair = await api.refresh({ refreshToken, requestId });
@@ -241,8 +245,17 @@ export function createSessionController(
       // Успешная ротация закрывает окно: следующий refresh получит новый id.
       lastAttempt = null;
       // `DEGRADED` → `AUTHENTICATED` на первом успешном refresh (AC1):
-      // принципал пока прежний, `GET /me` обновит его отдельно.
+      // принципал пока прежний; если его нет (офлайн-холодный старт), `GET /me`
+      // обязан его восстановить — иначе realtime-ключ `(userId, noteId)` (AD-2)
+      // остаётся без userId и сокет не открывается после возврата сети.
       dispatch({ type: 'refreshed', userId: snapshot.userId, email: snapshot.email });
+
+      if (wasDegraded && snapshot.userId === null) {
+        // Вне single-flight: 401 на `/me` не должен ждать сам себя. Микрозадача,
+        // а не таймер: тесты и Hermes одинаково её исполняют.
+        const epoch = snapshot.epoch;
+        void Promise.resolve().then(() => restorePrincipal(epoch));
+      }
     } catch (error) {
       if (isOfflineFailure(error)) {
         // Сеть не ответила: токены и данные остаются, приложение работает
@@ -288,6 +301,29 @@ export function createSessionController(
     }
 
     dispatch({ type: 'refreshed', userId: user.id, email: user.email });
+  }
+
+  /**
+   * Восстанавливает принципала, не вступая в single-flight refresh.
+   *
+   * Нужен после `DEGRADED → AUTHENTICATED`: refresh обновляет токены, но не
+   * знает `userId`. Повторные вызовы схлопываются; смена epoch отменяет запись.
+   * Отказ `/me` не переводит сессию в `REJECTED`: токены валидны, а принципал
+   * восстановится следующим refresh/foreground.
+   */
+  function restorePrincipal(epoch: number): Promise<void> {
+    if (principalRestore !== null) return principalRestore;
+    if (snapshot.userId !== null || epoch !== snapshot.epoch) return Promise.resolve();
+
+    principalRestore = loadUser(epoch)
+      .catch(() => {
+        // Сеть или отказ `/me`: `userId` остаётся null, сессия — `AUTHENTICATED`.
+      })
+      .finally(() => {
+        principalRestore = null;
+      });
+
+    return principalRestore;
   }
 
   async function establishSession(): Promise<void> {

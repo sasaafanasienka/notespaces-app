@@ -260,20 +260,35 @@ describe('session controller: bootstrap (AC2)', () => {
     expect(transport.requests).toHaveLength(1);
   });
 
-  it('returns from DEGRADED to AUTHENTICATED on the next successful refresh (AC1)', async () => {
+  it('returns from DEGRADED to AUTHENTICATED and restores the principal (AC1)', async () => {
     const { controller, transport } = createHarness({
-      steps: [{ fail: 'network' }, jsonStep(200, pair('rotated'))],
+      steps: [
+        { fail: 'network' },
+        jsonStep(200, pair('rotated')),
+        jsonStep(200, USER),
+      ],
       vault: createMemoryVault(storedTokens()),
     });
 
     await controller.bootstrap();
     expect(controller.getSnapshot().state).toBe('DEGRADED');
+    // Офлайн-холодный старт: токены есть, принципала ещё нет.
+    expect(controller.getSnapshot().userId).toBeNull();
 
     clock += 5_000;
     await controller.refreshAccess();
+    // `/me` уходит вне single-flight, поэтому его результат — следующая
+    // микрозадача (не таймер).
+    await new Promise((resolve) => setImmediate(resolve));
 
     expect(controller.getSnapshot().state).toBe('AUTHENTICATED');
-    expect(transport.requests).toHaveLength(2);
+    // Realtime-ключ — `(userId, noteId)` (AD-2): без userId сокет не открыть.
+    expect(controller.getSnapshot().userId).toBe(USER_ID);
+    expect(transport.requests.map((request) => requestPath(request.url))).toEqual([
+      '/v1/auth/refresh',
+      '/v1/auth/refresh',
+      '/v1/me',
+    ]);
   });
 
   it('runs the refresh once even if bootstrap is called twice', async () => {
