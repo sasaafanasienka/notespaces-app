@@ -42,6 +42,15 @@ export interface FakeSyncServerOptions {
   readonly doc?: Y.Doc;
   /** Отвечать ли на PING (по умолчанию да). */
   readonly autoPong?: boolean;
+  /**
+   * Слать ли свой `sync-step-1` после ответа на клиентский (по умолчанию да).
+   *
+   * Так ведёт себя `y-websocket`, но **не** контракт `notespaces-yjs-v1` 1.1.0:
+   * актор заметки отвечает `sync-step-2` + `DURABLE_STATE_VECTOR`, а своего
+   * `sync-step-1` не шлёт. Флаг позволяет realtime-движку (E3-S3) проверять
+   * оба поведения: штатное (`false`) и «неожиданный step-1» (`true`).
+   */
+  readonly serverSyncStep1?: boolean;
 }
 
 export class FakeSyncServer {
@@ -53,11 +62,13 @@ export class FakeSyncServer {
 
   private readonly ownsDoc: boolean;
   private readonly autoPong: boolean;
+  private readonly serverSyncStep1: boolean;
 
   constructor(options: FakeSyncServerOptions = {}) {
     this.doc = options.doc ?? new Y.Doc();
     this.ownsDoc = options.doc === undefined;
     this.autoPong = options.autoPong !== false;
+    this.serverSyncStep1 = options.serverSyncStep1 !== false;
   }
 
   /** Создаёт сокет, включает серверную обработку и «открывает» соединение. */
@@ -175,7 +186,7 @@ export class FakeSyncServer {
       );
     }
 
-    if (result.messageType === SYNC_MESSAGE_TYPE.SYNC_STEP_1) {
+    if (this.serverSyncStep1 && result.messageType === SYNC_MESSAGE_TYPE.SYNC_STEP_1) {
       this.send(
         socket,
         encodeFrame(
