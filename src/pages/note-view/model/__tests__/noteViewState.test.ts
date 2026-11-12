@@ -1,0 +1,232 @@
+/**
+ * Тесты чистого ядра экрана открытой заметки (E3-S6, AC2, AC3, AC5).
+ *
+ * Ядро тотальное, поэтому проверяется на всех комбинациях входов: 4 состояния
+ * сессии × 5 фаз загрузки × 4 состояния соединения × наличие документа ×
+ * наличие заголовка. Рендера нет — только функция.
+ */
+
+import { describe, expect, it } from 'vitest';
+
+import type { NoteSessionPhase, NoteSessionUnavailableReason } from '@/entities/note';
+import type { SessionState } from '@/entities/session';
+import type { RealtimeConnectionStatus } from '@/entities/note';
+
+import {
+  NOTE_CONNECTION_LABELS,
+  NOTE_CONNECTION_TEST_IDS,
+  NOTE_VIEW_MIN_SKELETONS,
+  describeUnavailableReason,
+  resolveNoteView,
+  type NoteViewInput,
+} from '../noteViewState';
+
+const SESSION_STATES: readonly SessionState[] = [
+  'AUTHENTICATED',
+  'DEGRADED',
+  'REJECTED',
+  'LOGGED_OUT',
+];
+
+const PHASES: readonly NoteSessionPhase[] = ['idle', 'loading', 'ready', 'error', 'unavailable'];
+
+const CONNECTIONS: readonly RealtimeConnectionStatus[] = [
+  'connected',
+  'reconnecting',
+  'offline',
+  'read-only',
+];
+
+const REASONS: readonly NoteSessionUnavailableReason[] = [
+  'NOT_FOUND',
+  'CONFLICT',
+  'SCHEMA_UNSUPPORTED',
+  'DOCUMENT_SCHEMA_INVALID',
+  'TYPE_MISMATCH',
+  'GENERATION_MISMATCH',
+  'CONTENT_TOO_LARGE',
+  'INVALID_CONTENT_BODY',
+  'EVICTED',
+  'NOTE_DELETED',
+];
+
+function input(overrides: Partial<NoteViewInput> = {}): NoteViewInput {
+  return {
+    restoring: false,
+    sessionState: 'AUTHENTICATED',
+    phase: 'ready',
+    hasDocument: true,
+    hasTitle: true,
+    connection: 'connected',
+    unavailableReason: null,
+    error: null,
+    ...overrides,
+  };
+}
+
+describe('resolveNoteView: все комбинации', () => {
+  it('для каждой комбинации даёт согласованное решение', () => {
+    for (const sessionState of SESSION_STATES) {
+      for (const phase of PHASES) {
+        for (const connection of CONNECTIONS) {
+          for (const hasDocument of [true, false]) {
+            for (const hasTitle of [true, false]) {
+              const view = resolveNoteView(
+                input({ sessionState, phase, connection, hasDocument, hasTitle }),
+              );
+
+              // Индикатор всегда определён и соответствует состоянию (AC5).
+              expect(view.connectionLabel).toBe(NOTE_CONNECTION_LABELS[connection]);
+              expect(view.connectionTestID).toBe(NOTE_CONNECTION_TEST_IDS[connection]);
+
+              // Неизвестных экранов не бывает.
+              expect(['sign-in', 'loading', 'content', 'error', 'unavailable']).toContain(
+                view.kind,
+              );
+
+              if (sessionState === 'REJECTED' || sessionState === 'LOGGED_OUT') {
+                expect(view.kind).toBe('sign-in');
+              }
+
+              if (view.kind === 'unavailable') {
+                expect(view.canRetry).toBe(false);
+                expect(view.unavailableText).not.toBeNull();
+              }
+
+              if (view.kind === 'error') {
+                expect(view.canRetry).toBe(true);
+                expect(view.errorText).not.toBeNull();
+              }
+
+              if (view.kind === 'content') {
+                // Заголовок показывается только непустой (AC3).
+                expect(view.showTitle).toBe(hasTitle);
+                expect(view.skeletonCount).toBe(0);
+                expect(view.canRetry).toBe(false);
+              }
+
+              if (view.kind === 'loading') {
+                expect(view.skeletonCount).toBeGreaterThanOrEqual(NOTE_VIEW_MIN_SKELETONS);
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('идёт от restoring: скелетоны раньше решения о сессии', () => {
+    for (const sessionState of SESSION_STATES) {
+      const view = resolveNoteView(input({ restoring: true, sessionState }));
+
+      expect(view.kind).toBe('loading');
+      expect(view.skeletonCount).toBe(NOTE_VIEW_MIN_SKELETONS);
+      expect(view.canRetry).toBe(false);
+      expect(view.showTitle).toBe(false);
+    }
+  });
+
+  it('тело без заголовка — контент, а не пустая страница (AC3)', () => {
+    const view = resolveNoteView(input({ hasTitle: false, hasDocument: true }));
+
+    expect(view.kind).toBe('content');
+    expect(view.showTitle).toBe(false);
+  });
+
+  it('DEGRADED с локальным контентом показывает контент и не уводит на вход', () => {
+    const view = resolveNoteView(
+      input({ sessionState: 'DEGRADED', connection: 'offline', hasDocument: true }),
+    );
+
+    expect(view.kind).toBe('content');
+    expect(view.connectionTestID).toBe('note-connection-offline');
+  });
+
+  it('фаза ready без документа ещё не контент: скелетоны', () => {
+    const view = resolveNoteView(input({ hasDocument: false }));
+
+    expect(view.kind).toBe('loading');
+    expect(view.skeletonCount).toBeGreaterThanOrEqual(NOTE_VIEW_MIN_SKELETONS);
+  });
+});
+
+describe('resolveNoteView: приоритет состояний (AC2)', () => {
+  it('unavailable сильнее error и наличия документа', () => {
+    const view = resolveNoteView(
+      input({
+        phase: 'unavailable',
+        hasDocument: true,
+        unavailableReason: 'EVICTED',
+        error: 'старая ошибка',
+      }),
+    );
+
+    expect(view.kind).toBe('unavailable');
+    expect(view.unavailableText).toBe(describeUnavailableReason('EVICTED'));
+    expect(view.errorText).toBeNull();
+  });
+
+  it('error с повтором при пустом сообщении не оставляет пустую строку', () => {
+    for (const error of [null, '', '   ']) {
+      const view = resolveNoteView(input({ phase: 'error', error, hasDocument: false }));
+
+      expect(view.kind).toBe('error');
+      expect(view.canRetry).toBe(true);
+      expect((view.errorText ?? '').trim().length).toBeGreaterThan(0);
+    }
+  });
+
+  it('у каждого терминального состояния своя подпись причины', () => {
+    const texts = REASONS.map((reason) => {
+      const view = resolveNoteView(
+        input({ phase: 'unavailable', hasDocument: false, unavailableReason: reason }),
+      );
+
+      expect(view.unavailableText).toBe(describeUnavailableReason(reason));
+      expect((view.unavailableText ?? '').trim().length).toBeGreaterThan(0);
+
+      return view.unavailableText;
+    });
+
+    // Подписи различимы: одно и то же слово на все причины скрыло бы причину.
+    expect(new Set(texts).size).toBe(REASONS.length);
+  });
+});
+
+describe('resolveNoteView: подписи и testID (AC5)', () => {
+  it('ровно четыре различимых состояния соединения', () => {
+    expect(Object.keys(NOTE_CONNECTION_LABELS)).toHaveLength(4);
+    expect(Object.keys(NOTE_CONNECTION_TEST_IDS)).toHaveLength(4);
+
+    expect(NOTE_CONNECTION_LABELS).toEqual({
+      connected: 'Подключено',
+      reconnecting: 'Переподключение…',
+      offline: 'Нет связи',
+      'read-only': 'Только чтение',
+    });
+    expect(NOTE_CONNECTION_TEST_IDS).toEqual({
+      connected: 'note-connection-connected',
+      reconnecting: 'note-connection-reconnecting',
+      offline: 'note-connection-offline',
+      'read-only': 'note-connection-read-only',
+    });
+    expect(new Set(Object.values(NOTE_CONNECTION_TEST_IDS)).size).toBe(4);
+  });
+
+  it('неизвестное значение соединения трактуется как offline, а не «Подключено»', () => {
+    const view = resolveNoteView(
+      input({ connection: 'broken' as unknown as RealtimeConnectionStatus }),
+    );
+
+    expect(view.connectionTestID).toBe('note-connection-offline');
+    expect(view.connectionLabel).toBe(NOTE_CONNECTION_LABELS.offline);
+  });
+
+  it('неизвестное состояние сессии требует входа (AD-38)', () => {
+    const view = resolveNoteView(
+      input({ sessionState: 'UNKNOWN' as unknown as SessionState }),
+    );
+
+    expect(view.kind).toBe('sign-in');
+  });
+});

@@ -1,0 +1,209 @@
+/**
+ * Чистое ядро экрана открытой заметки: «сессия + загрузка + соединение → экран»
+ * (E3-S6, AC2, AC5; AD-24, AD-33, AD-47, AD-55).
+ *
+ * Зачем отдельная функция, а не ветвления в JSX. Рендерера в закреплённом
+ * стеке нет (инвариант 3), поэтому правило «что именно видит пользователь»
+ * обязано жить в функции без React и проверяться на всех комбинациях входов.
+ * Заодно экран перестаёт решать одно и то же в трёх местах: раньше порядок
+ * проверок легко разъезжался, и офлайн без контента становился «недоступно»
+ * вместо «ошибка с повтором».
+ *
+ * Порядок проверок — часть контракта, а не стиль:
+ *
+ * 1. `restoring` — сессия ещё не прочитана: показываются скелетоны (их не
+ *    меньше восьми), а не экран входа «на мгновение»;
+ * 2. сессия не даёт данных (`LOGGED_OUT`, `REJECTED`, неизвестное значение) —
+ *    маршрут принадлежит gate, страница ничего не рисует;
+ * 3. `unavailable` — терминальное состояние (AC2): терминальные `404`/`409`/схема
+ *    или `EVICTED`, повтора нет;
+ * 4. `error` — отказ сети/`429`/`503` или офлайн без контента: есть повтор (AC2);
+ * 5. `loading` — контента ещё нет и он читается;
+ * 6. документ открыт — контент; пустой заголовок скрывается, тело остаётся (AC3).
+ *
+ * `unavailable` сильнее `error` и сильнее наличия документа: причина
+ * терминальна, и показывать её как «повторите» значило бы обещать то, чего не
+ * будет (AD-55).
+ */
+
+import type {
+  NoteSessionPhase,
+  NoteSessionUnavailableReason,
+  RealtimeConnectionStatus,
+} from '@/entities/note';
+import type { SessionState } from '@/entities/session';
+
+/**
+ * Минимум скелетонов на первой загрузке (AC2).
+ *
+ * Восемь — то же число, что у списка: экран без контента не должен выглядеть
+ * пустым, и переход «скелетоны → текст» не двигает вёрстку.
+ */
+export const NOTE_VIEW_MIN_SKELETONS = 8;
+
+/**
+ * Подписи четырёх состояний соединения (AC5).
+ *
+ * Ровно четыре, и каждая — отдельный ответ пользователю: «связь есть»,
+ * «связь восстанавливается», «связи нет», «писать нельзя».
+ */
+export const NOTE_CONNECTION_LABELS = {
+  connected: 'Подключено',
+  reconnecting: 'Переподключение…',
+  offline: 'Нет связи',
+  'read-only': 'Только чтение',
+} as const satisfies Readonly<Record<RealtimeConnectionStatus, string>>;
+
+/**
+ * `testID` четырёх состояний соединения (AC5).
+ *
+ * По ним `uiautomator dump` отличает состояния на устройстве, поэтому строки
+ * подписи и разметки не могут разъехаться: ключи у обоих словарей одни и те же.
+ */
+export const NOTE_CONNECTION_TEST_IDS = {
+  connected: 'note-connection-connected',
+  reconnecting: 'note-connection-reconnecting',
+  offline: 'note-connection-offline',
+  'read-only': 'note-connection-read-only',
+} as const satisfies Readonly<Record<RealtimeConnectionStatus, string>>;
+
+/** Состояние экрана: что рисовать (AC2). */
+export type NoteViewKind =
+  /** Маршрут принадлежит gate: `REJECTED`/`LOGGED_OUT`, страница ничего не рисует. */
+  | 'sign-in'
+  /** Контента ещё нет: не менее восьми скелетонов. */
+  | 'loading'
+  /** Документ открыт: заголовок и тело. */
+  | 'content'
+  /** Отказ с повтором: сеть, `429`/`503`, офлайн без контента. */
+  | 'error'
+  /** Терминально: контент не загружен, повтора нет. */
+  | 'unavailable';
+
+/** Входы решения: ровно то, что экран уже знает (AC2, AC5). */
+export interface NoteViewInput {
+  /** Холодный старт сессии ещё не закончен. */
+  readonly restoring: boolean;
+  /** Состояние сессии: `AUTHENTICATED` | `DEGRADED` | `REJECTED` | `LOGGED_OUT`. */
+  readonly sessionState: SessionState;
+  /** Фаза загрузки открытой заметки. */
+  readonly phase: NoteSessionPhase;
+  /** Документ открыт (контент можно показывать). */
+  readonly hasDocument: boolean;
+  /** Заголовок документа непустой (AC3: пустой скрывается). */
+  readonly hasTitle: boolean;
+  /** Состояние realtime-соединения из движка (AD-33). */
+  readonly connection: RealtimeConnectionStatus;
+  /** Причина `unavailable`; `null` — недоступности нет. */
+  readonly unavailableReason: NoteSessionUnavailableReason | null;
+  /** Последний отказ загрузки; `null` — отказов не было. */
+  readonly error: string | null;
+}
+
+/** Решение экрана: что рисовать и что из этого следует (AC2, AC3, AC5). */
+export interface NoteView {
+  readonly kind: NoteViewKind;
+  /** Подпись индикатора соединения (AC5). */
+  readonly connectionLabel: string;
+  /** `testID` индикатора соединения (AC5). */
+  readonly connectionTestID: string;
+  /** Сколько скелетонов показать; для не-загрузочных состояний — 0. */
+  readonly skeletonCount: number;
+  /** Показывать ли заголовок (AC3). */
+  readonly showTitle: boolean;
+  /** Есть ли повтор: только у `error` (AC2). */
+  readonly canRetry: boolean;
+  /** Текст причины для `unavailable`; `null` — состояния нет. */
+  readonly unavailableText: string | null;
+  /** Текст отказа для `error`; `null` — состояния нет. */
+  readonly errorText: string | null;
+}
+
+/** Подписи причин «контент не загружен» (AC2, UX-DR2). */
+const UNAVAILABLE_REASON_TEXT: Readonly<Record<NoteSessionUnavailableReason, string>> = {
+  NOT_FOUND: 'заметка не найдена на сервере',
+  CONFLICT: 'конфликт версии заметки',
+  SCHEMA_UNSUPPORTED: 'схема документа не поддерживается этой сборкой',
+  DOCUMENT_SCHEMA_INVALID: 'документ не прошёл проверку схемы',
+  TYPE_MISMATCH: 'тип заметки не совпадает с документом',
+  GENERATION_MISMATCH: 'поколение заметки устарело',
+  CONTENT_TOO_LARGE: 'заметка больше допустимого размера',
+  INVALID_CONTENT_BODY: 'сервер вернул некорректный контент',
+  EVICTED: 'контент вытеснен с устройства по бюджету',
+  NOTE_DELETED: 'заметка удалена на сервере',
+};
+
+/** Причина недоступности человеческим языком; неизвестная — без подстановки. */
+export function describeUnavailableReason(reason: NoteSessionUnavailableReason): string {
+  return UNAVAILABLE_REASON_TEXT[reason];
+}
+
+/** Текст отказа по умолчанию: пустая строка в ошибке была бы дырой в вёрстке. */
+const DEFAULT_ERROR_TEXT = 'Не удалось загрузить контент заметки';
+
+/** Сессия, в которой приложение показывает данные (AD-36). */
+function isSessionUsable(state: SessionState): boolean {
+  return state === 'AUTHENTICATED' || state === 'DEGRADED';
+}
+
+/**
+ * Решает, какой экран показать (AC2, AC3, AC5).
+ *
+ * Функция тотальная: любое неизвестное значение сессии трактуется как «нужен
+ * вход» (AD-38), любое неизвестное состояние соединения — как `offline`, а не
+ * как «всё хорошо»: показывать «Подключено» без доказательства связи нельзя.
+ */
+export function resolveNoteView(input: NoteViewInput): NoteView {
+  const connectionLabel = NOTE_CONNECTION_LABELS[input.connection] ?? NOTE_CONNECTION_LABELS.offline;
+  const connectionTestID =
+    NOTE_CONNECTION_TEST_IDS[input.connection] ?? NOTE_CONNECTION_TEST_IDS.offline;
+
+  const base = {
+    connectionLabel,
+    connectionTestID,
+    skeletonCount: 0,
+    showTitle: false,
+    canRetry: false,
+    unavailableText: null,
+    errorText: null,
+  } as const;
+
+  if (input.restoring) {
+    return { ...base, kind: 'loading', skeletonCount: NOTE_VIEW_MIN_SKELETONS };
+  }
+
+  if (!isSessionUsable(input.sessionState)) {
+    return { ...base, kind: 'sign-in' };
+  }
+
+  if (input.phase === 'unavailable') {
+    return {
+      ...base,
+      kind: 'unavailable',
+      // Причина может отсутствовать только у повреждённого состояния: текст
+      // «контент не загружен» остаётся честным и без неё.
+      unavailableText:
+        input.unavailableReason === null
+          ? 'причина неизвестна'
+          : describeUnavailableReason(input.unavailableReason),
+    };
+  }
+
+  if (input.phase === 'error') {
+    return {
+      ...base,
+      kind: 'error',
+      canRetry: true,
+      errorText:
+        input.error === null || input.error.trim() === '' ? DEFAULT_ERROR_TEXT : input.error,
+    };
+  }
+
+  if (input.phase === 'ready' && input.hasDocument) {
+    return { ...base, kind: 'content', showTitle: input.hasTitle };
+  }
+
+  // `idle` (заметка ещё не активирована) и `loading` — одно и то же для
+  // пользователя: контента пока нет, но он читается.
+  return { ...base, kind: 'loading', skeletonCount: NOTE_VIEW_MIN_SKELETONS };
+}

@@ -100,6 +100,10 @@ function SessionGate() {
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Protected guard={!needsSignIn}>
         <Stack.Screen name="index" />
+        {/* Открытая заметка (E3-S6, AC1): маршрут существует ровно в тех же
+            состояниях, что и список — `AUTHENTICATED`/`DEGRADED`, — потому что
+            `needsSignIn` истинно только для `REJECTED`/`LOGGED_OUT` (AD-36). */}
+        <Stack.Screen name="note/[noteId]" />
         <Stack.Screen name="dev-seed" />
         <Stack.Screen name="dev-content" />
       </Stack.Protected>

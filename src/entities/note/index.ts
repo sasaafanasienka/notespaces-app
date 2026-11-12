@@ -54,3 +54,54 @@ export { NoteListRow } from './ui/NoteListRow';
 export type { NoteListRowProps } from './ui/NoteListRow';
 export { NoteListRowSkeleton } from './ui/NoteListRowSkeleton';
 export type { NoteProjection } from './model/types';
+
+/*
+ * Открытая заметка (E3-S6). Публичный API среза — ровно то, что нужно странице
+ * `note-view`: документ читается через хук, тело разбирается чистым ядром, а
+ * компоненты показывают готовые данные. Ни `Y.Doc`, ни сокет, ни движок
+ * соединений наружу не отдаются (AD-27, AD-41, AD-50).
+ */
+export { useOpenNote } from './model/useOpenNote';
+export type { OpenNoteAuth, OpenNoteResult, UseOpenNoteOptions } from './model/useOpenNote';
+export { createNoteSession, INITIAL_NOTE_SESSION_VIEW } from './model/noteSession';
+export type {
+  NoteSessionActivation,
+  NoteSessionAvailability,
+  NoteSessionController,
+  NoteSessionDeps,
+  NoteSessionNote,
+  NoteSessionPhase,
+  NoteSessionRealtimePort,
+  NoteSessionState,
+  NoteSessionUnavailableReason,
+  NoteSessionView,
+} from './model/noteSession';
+export {
+  EMPTY_NOTE_BODY,
+  NOTE_BODY_WARNING_CODES,
+  NOTE_TEXT_MARKS,
+  readNoteBody,
+  readNoteTitle,
+} from './model/noteBody';
+export type {
+  NoteBodyBlock,
+  NoteBodyDocument,
+  NoteBodyWarning,
+  NoteBodyWarningCode,
+  NoteHeadingBlock,
+  NoteParagraphBlock,
+  NoteTextMark,
+  NoteTextSpan,
+} from './model/noteBody';
+export { NoteBody } from './ui/NoteBody';
+export type { NoteBodyProps } from './ui/NoteBody';
+export { NoteConnectionBadge } from './ui/NoteConnectionBadge';
+export type { NoteConnectionBadgeProps } from './ui/NoteConnectionBadge';
+export { NoteTitle } from './ui/NoteTitle';
+export type { NoteTitleProps } from './ui/NoteTitle';
+/*
+ * Состояние соединения — тип движка, который срез переиздаёт: странице нельзя
+ * импортировать `shared/lib` (Steiger `local/pages-no-shared-lib`), а четыре
+ * состояния AC5 — часть публичного контракта экрана.
+ */
+export type { RealtimeConnectionStatus } from '@/shared/lib/realtime';

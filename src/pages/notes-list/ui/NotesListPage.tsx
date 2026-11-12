@@ -1,4 +1,5 @@
 import { FlashList, type ListRenderItem, type ViewToken } from '@shopify/flash-list';
+import { useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
 import {
@@ -94,6 +95,22 @@ function describeWorkspaceError(code: string | null): string {
 
 export function NotesListPage() {
   const session = useSession();
+  const router = useRouter();
+
+  /**
+   * Переход к открытой заметке (E3-S6, AC1 — разрешённая узкая правка Epic 2).
+   *
+   * Маршрут строится по `id` строки, а не по позиции в списке: после возврата
+   * список остаётся тем же, а заметка открывается заново по идентификатору.
+   * Обработчик стабилен между рендерами, поэтому `memo` строки не ломается.
+   */
+  const openNote = useCallback(
+    (noteId: string) => {
+      router.push('/note/' + noteId);
+    },
+    [router],
+  );
+
   const workspace = useActiveWorkspace({
     sessionState: session.state,
     // Поколение сессии: после явного выхода и нового входа проекция обязана
@@ -186,9 +203,10 @@ export function NotesListPage() {
           note={item.note}
           title={prefetch.titles.get(item.note.id)}
           contentState={prefetch.contentStateFor(item.note)}
+          onPress={openNote}
         />
       ),
-    [prefetch.titles, prefetch.contentStateFor],
+    [prefetch.titles, prefetch.contentStateFor, openNote],
   );
 
   const items = useMemo<readonly NotesListItem[]>(() => {

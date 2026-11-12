@@ -113,6 +113,15 @@ export {
   type OpenNoteDocumentOptions,
   type OpenNoteDocumentResult,
 } from './document/open';
+/*
+ * Имена корней схемы v1 (E3-S6, AD-43).
+ *
+ * Экран открытой заметки читает `Y.Text('title')` и `Y.XmlFragment('body')`, и
+ * второй литерал этих имён разошёлся бы с guard'ом схемы молча. Публикуются
+ * ровно имена, а не функции схемы: материализация корней и проверка формы
+ * остаются внутри контентного слоя.
+ */
+export { CHECKLIST_ROOT, TEXT_ROOT, TITLE_ROOT } from './document/schema';
 export {
   commitLocalUpdate,
   type CommitLocalUpdateInput,

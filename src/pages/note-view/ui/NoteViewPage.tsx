@@ -1,0 +1,153 @@
+/**
+ * Экран открытой заметки (E3-S6, AC1–AC5).
+ *
+ * Композиция трёх срезов живёт здесь, потому что только странице разрешено
+ * импортировать несколько срезов одного слоя (AD-50):
+ * - `entities/session` даёт состояние сессии и доступ к токену;
+ * - `entities/note` открывает заметку по id, отдаёт документ, статус соединения
+ *   и защиту от вытеснения;
+ * - `shared/ui` — единственная дверь к элементам интерфейса (AD-52).
+ *
+ * Что решает страница, а что — ядра: «какой экран показать» решает
+ * `resolveNoteView` (чистая функция, AC2/AC5), «что в документе» — `entities/note`
+ * (AC3/AC4). Здесь остаётся только выбор компонента по готовому решению, поэтому
+ * ни одного `if` про сеть, сессию или заголовок в JSX нет.
+ *
+ * Экран не пишет ни в документ, ни в сокет, ни в базу (AD-27): всё, что он
+ * делает, — читает снимок и зовёт `retry` по кнопке.
+ */
+
+import { ScrollView } from 'react-native';
+import { useEffect, useRef } from 'react';
+
+import {
+  NoteBody,
+  NoteConnectionBadge,
+  NoteTitle,
+  useOpenNote,
+} from '@/entities/note';
+import { sessionAuth, useSession } from '@/entities/session';
+import { Box, Screen, Text } from '@/shared/ui';
+
+import { logNoteConnection, logNoteViewOpened } from '../model/noteViewDiagnostics';
+import { resolveNoteView } from '../model/noteViewState';
+import { NoteViewError } from './NoteViewError';
+import { NoteViewLoading } from './NoteViewLoading';
+import { NoteViewUnavailable } from './NoteViewUnavailable';
+
+export type NoteViewPageProps = {
+  /** Заметка из маршрута `note/[noteId]` — открытие по id, а не по позиции (AC1). */
+  readonly noteId: string;
+};
+
+/**
+ * Открытая заметка: индикатор соединения, заголовок и тело (AC3, AC4, AC5).
+ *
+ * `ScrollView` — потому что документ длиннее экрана: без прокрутки последние
+ * блоки были бы недоступны, а «read-only» не значит «нельзя прочитать».
+ */
+export function NoteViewPage({ noteId }: NoteViewPageProps) {
+  const session = useSession();
+
+  const note = useOpenNote({
+    noteId,
+    userId: session.userId,
+    epoch: session.epoch,
+    sessionState: session.state,
+    auth: sessionAuth,
+  });
+
+  const view = resolveNoteView({
+    restoring: session.restoring,
+    sessionState: session.state,
+    phase: note.phase,
+    hasDocument: note.hasDocument,
+    hasTitle: note.title.trim() !== '',
+    connection: note.connection,
+    unavailableReason: note.unavailableReason,
+    error: note.error,
+  });
+
+  /**
+   * Замеры AC11: один лог на открытие и по строке на смену соединения.
+   *
+   * Штамп монтирования — начало отсчёта «тап → первый блок»: экран монтируется
+   * сразу после навигации, поэтому разница с моментом тапа на устройстве —
+   * время самой навигации. Значения печатаются, а не хранятся: числа живут в
+   * `measurements.md`.
+   */
+  const mountedAt = useRef(Date.now());
+  const openedLogged = useRef(false);
+  const previousSignal = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (view.kind !== 'content' || openedLogged.current) {
+      return;
+    }
+
+    openedLogged.current = true;
+    logNoteViewOpened({
+      mountToFirstBlockMs: Date.now() - mountedAt.current,
+      blocks: note.blocks.length,
+      spans: note.blocks.reduce((total, block) => total + block.spans.length, 0),
+      documentBytes: note.documentBytes,
+    });
+  }, [view.kind, note.blocks, note.documentBytes]);
+
+  useEffect(() => {
+    const signal = `${note.connection}|${note.connectionCode ?? ''}`;
+
+    // Первый снимок логируется всегда: иначе «соединение не открылось вовсе» и
+    // «открылось и сразу упало» выглядели бы в logcat одинаково — тишиной.
+    if (previousSignal.current === signal) {
+      return;
+    }
+
+    previousSignal.current = signal;
+    logNoteConnection(note.connection, Date.now() - mountedAt.current, note.connectionCode);
+  }, [note.connection, note.connectionCode]);
+
+  // `REJECTED`/`LOGGED_OUT`: маршрут закрыт gate'ом в `app/_layout.tsx`. Пустой
+  // экран заметки здесь означал бы «контента нет», а не «нужен вход» (AC2).
+  if (view.kind === 'sign-in') {
+    return null;
+  }
+
+  return (
+    <Screen testID="note-view-screen">
+      <Box padding="md" gap="sm">
+        <Box className="flex-row justify-end" align="center">
+          <NoteConnectionBadge
+            status={note.connection}
+            label={view.connectionLabel}
+            testID={view.connectionTestID}
+          />
+        </Box>
+      </Box>
+
+      {view.kind === 'loading' ? <NoteViewLoading count={view.skeletonCount} /> : null}
+
+      {view.kind === 'unavailable' ? (
+        <NoteViewUnavailable reason={view.unavailableText ?? 'причина неизвестна'} />
+      ) : null}
+
+      {view.kind === 'error' ? (
+        <NoteViewError message={view.errorText ?? 'Не удалось загрузить контент заметки'} onRetry={note.retry} />
+      ) : null}
+
+      {view.kind === 'content' ? (
+        <ScrollView className="flex-1" testID="note-view-content">
+          <Box padding="md" gap="md">
+            {view.showTitle ? <NoteTitle title={note.title} /> : null}
+            <NoteBody blocks={note.blocks} />
+            {view.showTitle || note.blocks.length > 0 ? null : (
+              <Text variant="caption" tone="muted" testID="note-view-empty">
+                Заметка пуста
+              </Text>
+            )}
+          </Box>
+        </ScrollView>
+      ) : null}
+    </Screen>
+  );
+}

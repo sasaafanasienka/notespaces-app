@@ -1,4 +1,5 @@
 import { memo } from 'react';
+import { Pressable } from 'react-native';
 
 import type { NoteProjection } from '@/shared/lib/storage';
 import { Box, Text } from '@/shared/ui';
@@ -46,37 +47,47 @@ export type NoteListRowProps = {
    * строкой: у строки нет ни базы, ни сети (AD-41, AD-50).
    */
   readonly contentState?: NoteRowContentState;
+  /**
+   * Нажатие на строку (E3-S6, AC1 — разрешённая узкая правка Epic 2).
+   *
+   * Строка не решает, куда ведёт нажатие: навигация — дело страницы списка
+   * (AD-50). Обработчик получает `noteId` строки и остаётся стабильным между
+   * рендерами, поэтому `memo` продолжает работать. Без обработчика строка
+   * остаётся статичной, как раньше.
+   */
+  readonly onPress?: (noteId: string) => void;
 };
 
 export const NoteListRow = memo(function NoteListRow({
   note,
   title,
   contentState = 'missing',
+  onPress,
 }: NoteListRowProps) {
   const effectiveTitle = title === undefined ? note.title : title;
   const view = formatNoteRow({ ...note, title: effectiveTitle }, contentState);
 
   return (
-    <Box
-      background="surface"
-      border="subtle"
-      radius="md"
-      padding="md"
-      gap="sm"
+    <Pressable
+      onPress={onPress === undefined ? undefined : () => onPress(note.id)}
+      disabled={onPress === undefined}
       className="mx-4 my-1"
       testID={`note-row-${note.id}`}
+      accessibilityRole="button"
     >
-      <Text variant="body" weight="medium" numberOfLines={2}>
-        {view.title}
-      </Text>
-      <Text variant="caption" tone="muted">
-        {`${formatNoteType(note.type)} · ${formatNoteDate(note.updatedAt)}`}
-      </Text>
-      {view.notice === null ? null : (
-        <Text variant="caption" tone="muted" testID={view.notice.testID}>
-          {view.notice.text}
+      <Box background="surface" border="subtle" radius="md" padding="md" gap="sm">
+        <Text variant="body" weight="medium" numberOfLines={2}>
+          {view.title}
         </Text>
-      )}
-    </Box>
+        <Text variant="caption" tone="muted">
+          {`${formatNoteType(note.type)} · ${formatNoteDate(note.updatedAt)}`}
+        </Text>
+        {view.notice === null ? null : (
+          <Text variant="caption" tone="muted" testID={view.notice.testID}>
+            {view.notice.text}
+          </Text>
+        )}
+      </Box>
+    </Pressable>
   );
 });
