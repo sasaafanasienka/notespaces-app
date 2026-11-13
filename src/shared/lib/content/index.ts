@@ -139,6 +139,21 @@ export { CHECKLIST_ROOT, TEXT_ROOT, TITLE_ROOT } from './document/schema';
  */
 export { DOCUMENT_SCHEMA_VERSION, readDocumentSchemaVersion } from './document/schema';
 /*
+ * Предикат редактируемости (E4-S4, AC4; AD-43, AD-50).
+ *
+ * «Править можно только `TEXT` и только при известной схеме» — одно решение на
+ * весь клиент: его читают контроллер открытой заметки (порт моста и отказ на пути
+ * правки) и гейт `entities/note`. В экране это правило не переписывается —
+ * странице движок недоступен (AD-50), а второй источник истины разошёлся бы с
+ * guard'ом схемы молча.
+ */
+export {
+  resolveNoteEditability,
+  type NoteEditability,
+  type NoteEditabilityInput,
+  type NoteEditabilityReason,
+} from './document/editability';
+/*
  * Метка транзакции зеркала (E4-S2, AD-27).
  *
  * Контентный слой владеет `Y.Doc` и подписывается на его обновления, поэтому

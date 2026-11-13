@@ -13,6 +13,12 @@ export {
   type NoteContentEnvelope,
 } from './apply';
 export {
+  resolveNoteEditability,
+  type NoteEditability,
+  type NoteEditabilityInput,
+  type NoteEditabilityReason,
+} from './editability';
+export {
   CHECKLIST_ROOT,
   DOCUMENT_NOTE_TYPES,
   DOCUMENT_SCHEMA_VERSION,

@@ -67,3 +67,19 @@
   summary: Покрыть тестом проводку вида отказа из `useNotesList` в `resolveNotesListScreen` и саму разметку вида `restart-required`: `NotesListPage.tsx` передаёт `listFailureKind: failureKind` и рисует `NotesListError` без `onRetry`, но рендерера в стеке нет.
   evidence: Тесты `notesListState.test.ts`/`useNotesList.test.ts` покрывают контроллер, `screenState.test.ts` — чистое решение экрана, `notesListRetry.test.ts` — поведение настоящей сборки списка (`createWorkspaceNotesList`). Ошибка именно в странице (передать `listFailureKind: null` или оставить `onRetry={retry}` у вида `restart-required`) типобезопасна и останется зелёной: `react-test-renderer` и `@testing-library/react-native` отсутствуют, а вносить зависимость стори запрещает. Нужен рендерер либо статический страж разметки.
 
+- source_spec: `_bmad-output/implementation-artifacts/spec-e4-s4-schema-boundary-read-only.md`
+  summary: Унифицировать коды «заметка не того типа»: `NOTE_TYPE_UNSUPPORTED` в предикате редактируемости и `TYPE_MISMATCH` в контентном слое называют близкие вещи разными именами.
+  evidence: `document/editability.ts` ввёл `NOTE_TYPE_UNSUPPORTED` (E4-S4), а `apply.ts`/`state.ts` уже используют `TYPE_MISMATCH` для «`meta.noteType` не совпал с `notes.type`». Сейчас это разные проверки (тип заметки против типа документа), но разработчик, читающий два кода, легко смаппит один в другой — ровно то, что AD-38 запрещает. Переименование затрагивает публичный контракт контентного слоя и должно приниматься отдельным решением, а не по ходу стори.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-e4-s4-schema-boundary-read-only.md`
+  summary: Мост должен узнавать исход применения апдейта: сейчас `applyState: (bytes) => void` теряет типизированный отказ, и `receive` отвечает `{kind:'applied'}` даже когда документ не изменён.
+  evidence: `createEditorBridgeSession.applySequence` вызывает порт и всегда возвращает `applied`, а `EditorBridgePort.receive` — единственный канал ответа зеркалу. В E4-S4 отказ по схеме возвращает `{applied: false, code: 'SCHEMA_UNSUPPORTED'}` из `noteSession.applyMirrorUpdate`, но `editorBridge` этот исход не передаёт: сегодня безвредно (порт для нередактируемого документа не создаётся, а страница не монтирует WebView при `editable = false`), однако при второй причине отказа мост соврёт. Нужен код в `EditorBridgeRejectionCode` и возвращаемое значение `applyState` — это правка контракта S2.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-e4-s4-schema-boundary-read-only.md`
+  summary: Покрыть сквозным тестом путь «кадр сокета → `receiveRemoteUpdate` → документ → пересчёт `editable`», а не только прямой `Y.applyUpdate` в документ.
+  evidence: `noteSession.test.ts` (E4-S4, AC5) проверяет, что входящий апдейт доходит до `receiveUpdate`, и отдельно — что изменение `meta.schemaVersion` в документе выключает правку. Настоящий `receiveRemoteUpdate` (E3-S4) применяет апдейт к документу, но в состоянии read-only по схеме этот путь тестом не связан: нужен харнесс с настоящей SQLite и строкой проекции заметки. Приёмка S6 его не заменяет — на устройстве нет чужого писателя схемы v2.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-e4-s4-schema-boundary-read-only.md`
+  summary: Замерить стоимость `readDocumentSchemaVersion` на каждом обновлении документа и на каждом апдейте зеркала (NFR8).
+  evidence: E4-S4 добавил вызов предиката в `refreshDocument` (каждый `doc.on('update')`) и в `applyMirrorUpdate`. Стоимость — обход корней `doc.share` и `getMap`/`getText`/`getXmlFragment` по существующим корням (без материализации), но число не измерено: замеры правки § E4-S3 считались без этой проверки. Числа нужны вместе с проверкой предела документа в S5, где на каждую правку добавляется полное кодирование.
+

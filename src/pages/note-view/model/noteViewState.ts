@@ -29,6 +29,7 @@
  */
 
 import type {
+  NoteEditabilityReason,
   NoteSessionDocumentLimit,
   NoteSessionPhase,
   NoteSessionUnavailableReason,
@@ -110,12 +111,20 @@ export interface NoteViewInput {
   readonly documentLimit: NoteSessionDocumentLimit | null;
   /**
    * Правка включена: документ открыт в редакторе, а не в нативном read-only
-   * (E4-S3, AC5; UX-DR5).
+   * (E4-S3, AC5; E4-S4, AC4; UX-DR5).
    *
-   * Признак приходит от гейта `entities/note` (`editor !== null`), а не решается
-   * страницей: схема и тип заметки — понятие контентного слоя (AD-43, AD-50).
+   * Признак приходит из снимка сессии (`entities/note`) и посчитан предикатом
+   * контентного слоя — страница его не выводит и не переписывает (AD-43, AD-50).
    */
   readonly editable: boolean;
+  /**
+   * Почему правка выключена (E4-S4, AC1, AC3; UX-DR3, UX-DR4).
+   *
+   * `SCHEMA_UNSUPPORTED` даёт полоску read-only с текстом из существующего
+   * словаря причин; `NOTE_TYPE_UNSUPPORTED` (чек-лист) и `null` — не дают:
+   * нативный read-only чек-листа — штатное состояние, а не поломка.
+   */
+  readonly readOnlyReason: NoteEditabilityReason | null;
   /**
    * В теле есть хотя бы один блок.
    *
@@ -149,6 +158,14 @@ export interface NoteView {
    * превращает экран в `unavailable` или `error` (E3H-S3, AC2).
    */
   readonly documentLimitText: string | null;
+  /**
+   * Текст полоски «правка выключена: схема не поддерживается»; `null` — полоски нет.
+   *
+   * Текст не заводится заново: он берётся из того же словаря причин, что и
+   * `unavailable` (UX-DR3). Экран не меняется на второй, кнопки повтора нет:
+   * заметка открыта на чтение, и она читается (AD-55).
+   */
+  readonly readOnlyText: string | null;
   /**
    * Показывать ли надпись «Заметка пуста» (UX-DR4, UX-DR5).
    *
@@ -231,6 +248,7 @@ export function resolveNoteView(input: NoteViewInput): NoteView {
     unavailableText: null,
     errorText: null,
     documentLimitText: null,
+    readOnlyText: null,
     showEmptyNote: false,
   } as const;
 
@@ -274,6 +292,14 @@ export function resolveNoteView(input: NoteViewInput): NoteView {
       // заголовок и тело не меняются, кнопки повтора нет.
       documentLimitText:
         input.documentLimit === null ? null : describeDocumentLimit(input.documentLimit),
+      // Read-only по схеме — та же полоска внутри контента (E4-S4, AC1; UX-DR3):
+      // текст из существующего словаря причин, второго текста нет. Чек-лист
+      // (`NOTE_TYPE_UNSUPPORTED`) полоску не получает: это штатный нативный
+      // read-only (UX-DR4).
+      readOnlyText:
+        input.readOnlyReason === 'SCHEMA_UNSUPPORTED'
+          ? describeUnavailableReason('SCHEMA_UNSUPPORTED')
+          : null,
       // Пустое тело объясняется по-разному: в правке — пустым параграфом с
       // курсором, в read-only — надписью (UX-DR4, UX-DR5; E4-S3, AC5).
       showEmptyNote: !input.hasTitle && !input.hasBlocks && !input.editable,

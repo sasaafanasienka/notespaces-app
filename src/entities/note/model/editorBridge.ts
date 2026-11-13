@@ -9,9 +9,11 @@
  *
  * Почему гейт здесь. «Редактор включается только при `noteType === 'TEXT'` и
  * известной схеме» (AC5) — решение контентного слоя, а не страницы: `schemaVersion`
- * читается из `meta` документа, а не из вёрстки. Неизвестная версия и чужой тип
- * дают `null` — страница показывает нативный read-only (UX-DR4), и второго экрана
- * для этого не заводится.
+ * читается из `meta` документа, а не из вёрстки. Само решение с E4-S4 принимает
+ * предикат `resolveNoteEditability` — тот же, что отвергает правку на живом пути;
+ * здесь он только читается на монтировании. Неизвестная версия и чужой тип дают
+ * `null` — страница показывает нативный read-only (UX-DR4), и второго экрана для
+ * этого не заводится.
  *
  * Чего порт не делает: не пишет в `yjs_updates` и не шлёт кадры (S3), не решает,
  * что хранить, и не открывает соединений (AD-27, AD-33).
@@ -21,7 +23,7 @@ import { EDITOR_WEB_BUNDLE_HTML } from '../../../../assets/editor/editor-web.bun
 import {
   allocateMirrorClientId,
   createEditorBridgeSession,
-  DOCUMENT_SCHEMA_VERSION,
+  resolveNoteEditability,
   type EditorBridgeReceive,
 } from '@/shared/lib/content';
 
@@ -64,8 +66,17 @@ export function createEditorBridge(
   document: NoteSessionEditorDocument | null,
 ): EditorBridgePort | null {
   if (document === null) return null;
-  if (document.noteType !== 'TEXT') return null;
-  if (document.schemaVersion !== DOCUMENT_SCHEMA_VERSION) return null;
+
+  // Гейт тот же, что у живого пути правки (E4-S4, AC4): предикат контентного
+  // слоя решает «`TEXT` и известная схема», а не вторая копия сравнения версии.
+  // Поэтому `null` здесь и отказ `SCHEMA_UNSUPPORTED` в `applyMirrorUpdate` — одно
+  // правило, прочитанное в двух местах: на монтировании и на каждой транзакции.
+  const editability = resolveNoteEditability({
+    noteType: document.noteType,
+    schemaVersion: document.schemaVersion,
+  });
+
+  if (!editability.editable) return null;
 
   const session = createEditorBridgeSession({
     direction: 'native',

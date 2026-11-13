@@ -46,6 +46,9 @@ function toEditorDocument(doc: Y.Doc, noteType = 'TEXT'): NoteSessionEditorDocum
     readState: () => Y.encodeStateAsUpdate(doc),
     applyMirrorUpdate: (update: Uint8Array) => {
       Y.applyUpdate(doc, update, EDITOR_MIRROR_ORIGIN);
+
+      // Двойник повторяет контракт E4-S4: применение — с исходом, а не `void`.
+      return { applied: true as const };
     },
     subscribeUpdates: (listener: (update: Uint8Array) => void) => {
       const handler = (update: Uint8Array, origin: unknown): void => {

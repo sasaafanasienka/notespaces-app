@@ -70,7 +70,17 @@ export type { OpenNoteAuth, OpenNoteResult, UseOpenNoteOptions } from './model/u
  */
 export { createEditorBridge, EDITOR_WEB_HTML } from './model/editorBridge';
 export type { EditorBridgePort } from './model/editorBridge';
-export type { NoteSessionEditorDocument } from './model/noteSession';
+export type {
+  NoteMirrorRefusalCode,
+  NoteMirrorUpdateResult,
+  NoteSessionEditorDocument,
+} from './model/noteSession';
+/*
+ * Причина read-only (E4-S4). Тип предиката контентного слоя переиздаётся, потому
+ * что странице нельзя импортировать `shared/lib` (Steiger `local/pages-no-shared-lib`),
+ * а полоска read-only решается по этой причине.
+ */
+export type { NoteEditabilityReason } from '@/shared/lib/content';
 export { createNoteSession, INITIAL_NOTE_SESSION_VIEW } from './model/noteSession';
 export type {
   NoteSessionActivation,

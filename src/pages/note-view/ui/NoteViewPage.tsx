@@ -69,9 +69,11 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
     unavailableReason: note.unavailableReason,
     error: note.error,
     documentLimit: note.documentLimit,
-    // Правка включена ровно тогда, когда `entities/note` отдала порт моста:
-    // гейт «`TEXT` + известная схема» уже решён там (E4-S3, AC5; AD-43, AD-50).
-    editable: note.editor !== null,
+    // Правка включена ровно по решению контентного слоя (E4-S4, AC4): признак
+    // приходит в снимке сессии, а страница его не выводит и не переписывает
+    // (AD-43, AD-50).
+    editable: note.editable,
+    readOnlyReason: note.readOnlyReason,
     hasBlocks: note.blocks.length > 0,
   });
 
@@ -143,7 +145,7 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
       ) : null}
 
       {view.kind === 'content' ? (
-        note.editor === null ? (
+        note.editor === null || !note.editable ? (
           <ScrollView className="flex-1" testID="note-view-content">
             <Box padding="md" gap="md">
               {/*
@@ -165,6 +167,26 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
                   </Text>
                 </Box>
               )}
+              {/*
+                Read-only по схеме — тот же паттерн-полоска внутри контента
+                (E4-S4, AC1; UX-DR3): текст из существующего словаря причин,
+                второго экрана, второй кнопки и второго текста нет. Причина
+                эфемерная: в SQLite она не пишется (AD-41).
+              */}
+              {view.readOnlyText === null ? null : (
+                <Box
+                  padding="sm"
+                  gap="sm"
+                  radius="md"
+                  border="subtle"
+                  background="surface"
+                  testID="note-view-editor-read-only"
+                >
+                  <Text variant="caption" tone="muted">
+                    {view.readOnlyText}
+                  </Text>
+                </Box>
+              )}
               {view.showTitle ? <NoteTitle title={note.title} /> : null}
               <NoteBody blocks={note.blocks} />
               {/*
@@ -182,10 +204,12 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
         ) : (
           /*
            * Редактор (E4-S2). Условие включения решил `entities/note`
-           * (`noteType === 'TEXT'` и известная схема), поэтому здесь нет ни
-           * одного `if` про схему или тип: `null` — это и есть нативный
-           * read-only (UX-DR4). Прокрутка внутри WebView, а не снаружи: вложенный
-           * ScrollView отобрал бы у редактора жесты.
+           * (`noteType === 'TEXT'` и известная схема), а с E4-S4 — предикат
+           * контентного слоя в снимке сессии: `editable === false` означает, что
+           * ввода быть не должно, даже если порт моста уже создан (схема
+           * перестала быть известной при живом редакторе). Прокрутка внутри
+           * WebView, а не снаружи: вложенный ScrollView отобрал бы у редактора
+           * жесты.
            */
           <Box fill padding="md" gap="md" testID="note-view-content">
             {view.documentLimitText === null ? null : (
@@ -202,6 +226,11 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
                 </Text>
               </Box>
             )}
+            {/*
+              Полоски read-only здесь нет намеренно: в эту ветку попадает только
+              документ с разрешённой правкой, а `editable === false` уводит в
+              нативный read-only выше — туда же, где стоит полоска (E4-S4, AC1).
+            */}
             {view.showTitle ? <NoteTitle title={note.title} /> : null}
             <EditorHost
               bridge={note.editor}

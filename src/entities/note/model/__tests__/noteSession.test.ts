@@ -16,6 +16,8 @@ import * as Y from 'yjs';
 
 import {
   commitLocalUpdate,
+  DOCUMENT_SCHEMA_VERSION,
+  openNoteDocument,
   type NoteContentLoadResult,
   type TitleWriter,
 } from '@/shared/lib/content';
@@ -47,9 +49,18 @@ import {
 
 const NOTE: NoteSessionNote = { noteId: 'n1', noteType: 'TEXT', generation: 1 };
 
-/** Тестовый документ схемы v1: `title` + `body` (AD-43). */
+/**
+ * Тестовый документ схемы v1: `meta` + `title` + `body` (AD-43).
+ *
+ * `meta` обязателен с E4-S4: без него `readDocumentSchemaVersion` возвращает
+ * `null`, и предикат редактируемости отвергает правку — как и настоящий
+ * bootstrap, который всегда пишет `schemaVersion`/`noteType`.
+ */
 function makeDocument(title = 'Заголовок', paragraphs: readonly string[] = ['первый абзац']): Y.Doc {
   const doc = new Y.Doc();
+  const meta = doc.getMap('meta');
+  meta.set('schemaVersion', DOCUMENT_SCHEMA_VERSION);
+  meta.set('noteType', 'TEXT');
   doc.getText('title').insert(0, title);
 
   const body = doc.getXmlFragment('body');
@@ -61,6 +72,30 @@ function makeDocument(title = 'Заголовок', paragraphs: readonly string[
     element.insert(0, [content]);
     body.push([element]);
   }
+
+  return doc;
+}
+
+/** Тот же документ с чужой версией схемы: `meta.schemaVersion = 2` (AC1). */
+function makeSchemaDocument(
+  schemaVersion: number,
+  title = 'Заголовок',
+  paragraphs: readonly string[] = ['первый абзац'],
+): Y.Doc {
+  const doc = makeDocument(title, paragraphs);
+  doc.getMap('meta').set('schemaVersion', schemaVersion);
+
+  return doc;
+}
+
+/** Чек-лист схемы v1: `items` вместо `body` (FR11, UX-DR4). */
+function makeChecklistDocument(): Y.Doc {
+  const doc = new Y.Doc();
+  const meta = doc.getMap('meta');
+  meta.set('schemaVersion', DOCUMENT_SCHEMA_VERSION);
+  meta.set('noteType', 'CHECKLIST');
+  doc.getText('title').insert(0, 'Список дел');
+  doc.getArray('items').push([new Y.Map<unknown>()]);
 
   return doc;
 }
@@ -985,6 +1020,10 @@ describe('createNoteSession: устойчивость к дефектам пор
     expect(doc.share.has('body')).toBe(false);
     expect(harness.controller.getView().blocks).toEqual([]);
     expect(harness.controller.getView().title).toBe('Список дел');
+    // Правки у чек-листа нет, и полоски «схема не поддерживается» он не просит
+    // (E4-S4, AC3; FR11, UX-DR4).
+    expect(harness.controller.getView().editable).toBe(false);
+    expect(harness.controller.getView().readOnlyReason).toBe('NOTE_TYPE_UNSUPPORTED');
   });
 
   it('уход с экрана во время загрузки не оставляет документ и сокет', async () => {
@@ -1152,6 +1191,10 @@ async function createLocalEditHarness(
   options: {
     readonly failing?: boolean;
     readonly titleWriter?: TitleWriter;
+    /** Документ сессии: по умолчанию — схема v1 `TEXT`. */
+    readonly doc?: Y.Doc;
+    /** Заметка сессии: по умолчанию — `TEXT` со схемой v1. */
+    readonly note?: NoteSessionNote;
   } = {},
 ): Promise<LocalEditHarness> {
   const database = await openLocalEditDatabase();
@@ -1166,6 +1209,8 @@ async function createLocalEditHarness(
       : tracingDriver(database.driver, sink);
 
   const harness = createHarness({
+    doc: options.doc,
+    note: options.note,
     overrides: {
       commitLocalUpdate: (input: NoteSessionLocalEdit) => {
         commits.push(input);
@@ -1443,10 +1488,229 @@ describe('createNoteSession: мост кадров не шлёт (E4-S3, AC6)', 
     const editor = harness.controller.readEditorDocument();
 
     harness.controller.deactivate();
-    editor?.applyMirrorUpdate(update);
+    const result = editor?.applyMirrorUpdate(update);
     await flush();
 
+    expect(result).toEqual({ applied: false, code: 'SESSION_CLOSED' });
     expect(await readRows(database)).toEqual([]);
     expect(harness.realtime.sends).toEqual([]);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* E4-S4: схема на границе — read-only и запрет персиста               */
+/* ------------------------------------------------------------------ */
+
+describe('createNoteSession: схема решает, доступна ли правка (E4-S4, AC1, AC4)', () => {
+  it('документ схемы v1 и TEXT — правка включена, причины нет', async () => {
+    const harness = createHarness();
+
+    await harness.controller.activate(activation());
+
+    const view = harness.controller.getView();
+    expect(view.editable).toBe(true);
+    expect(view.readOnlyReason).toBeNull();
+  });
+
+  it('пустая заметка получает схему v1 от openNoteDocument и остаётся правимой', async () => {
+    // Боевой путь открытия: пустой документ собирается in-memory и получает
+    // `meta` от контентного слоя. Если бы `meta` не было, редактор не включился
+    // бы ни у одной новой заметки — регрессия, которую видно только здесь.
+    const database = await openLocalEditDatabase();
+    const harness = createHarness({
+      overrides: {
+        openDocument: async (note) => {
+          const result = await openNoteDocument(
+            {
+              noteId: note.noteId,
+              generation: note.generation,
+              noteType: note.noteType,
+            },
+            { openDatabase: async () => ({ driver: database.driver }) },
+          );
+
+          return result.doc;
+        },
+      },
+    });
+
+    await harness.controller.activate(activation());
+
+    const view = harness.controller.getView();
+    expect(view.phase).toBe('ready');
+    expect(view.editable).toBe(true);
+    expect(view.readOnlyReason).toBeNull();
+  });
+
+  it('meta.schemaVersion = 2 — текст читается, ввод выключен, причина SCHEMA_UNSUPPORTED', async () => {
+    const doc = makeSchemaDocument(2);
+    const harness = createHarness({ doc });
+
+    await harness.controller.activate(activation());
+
+    const view = harness.controller.getView();
+    // Чтение схеме не подчинено: заголовок и тело на месте (AD-55).
+    expect(view.phase).toBe('ready');
+    expect(view.title).toBe('Заголовок');
+    expect(view.blocks.length).toBeGreaterThan(0);
+    // Правки нет, и причина — код из существующего словаря (UX-DR3).
+    expect(view.editable).toBe(false);
+    expect(view.readOnlyReason).toBe('SCHEMA_UNSUPPORTED');
+  });
+
+  it('чек-лист схемы v1 — read-only без полоски и без крэша (FR11, UX-DR4)', async () => {
+    const doc = makeChecklistDocument();
+    const harness = createHarness({
+      doc,
+      note: { noteId: 'n1', noteType: 'CHECKLIST', generation: 1 },
+    });
+
+    await harness.controller.activate(activation());
+
+    const view = harness.controller.getView();
+    expect(view.phase).toBe('ready');
+    expect(view.title).toBe('Список дел');
+    expect(view.editable).toBe(false);
+    expect(view.readOnlyReason).toBe('NOTE_TYPE_UNSUPPORTED');
+  });
+});
+
+describe('createNoteSession: правка по чужой схеме отвергается (E4-S4, AC2)', () => {
+  it('schemaVersion = 2: 0 строк, 0 кадров, документ не изменён, ни одного лога', async () => {
+    // Документ чужой версии: `readDocumentSchemaVersion` вернёт 2, а предикат
+    // отвергнет правку до применения.
+    const doc = makeSchemaDocument(2);
+    const { harness, database } = await createLocalEditHarness({ doc });
+    harness.realtime.setSendResult(() => true);
+
+    const before = Y.encodeStateAsUpdate(doc);
+    const update = mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '!'));
+
+    const spies = [
+      vi.spyOn(console, 'log').mockImplementation(() => undefined),
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined),
+      vi.spyOn(console, 'error').mockImplementation(() => undefined),
+      vi.spyOn(console, 'info').mockImplementation(() => undefined),
+      vi.spyOn(console, 'debug').mockImplementation(() => undefined),
+    ];
+
+    const result = harness.controller.readEditorDocument()?.applyMirrorUpdate(update);
+
+    await harness.controller.settle();
+
+    // Отказ типизирован кодом, а не строкой (AD-38).
+    expect(result).toEqual({ applied: false, code: 'SCHEMA_UNSUPPORTED' });
+    // Ни строки в `yjs_updates`, ни кадра в сокет (AC2, AD-5).
+    expect(await readRows(database)).toEqual([]);
+    expect(harness.realtime.sends).toEqual([]);
+    // Правка не «применена и не сохранена», а именно не применена (AD-27).
+    expect(Array.from(Y.encodeStateAsUpdate(doc))).toEqual(Array.from(before));
+    expect(doc.getXmlFragment('body').toString()).not.toContain('абзац!');
+    // Ни текста, ни байтов, ни base64 в логах (AD-39).
+    for (const spy of spies) {
+      expect(spy).not.toHaveBeenCalled();
+      spy.mockRestore();
+    }
+  });
+
+  it('документ вне схемы v1 не персистится и не отправляется', async () => {
+    // Посторонний корень — уже не v1: bootstrap такой документ не персистит, а
+    // живой путь обязан вести себя так же (AD-43).
+    const doc = makeDocument();
+    doc.getMap('extra');
+    const { harness, database } = await createLocalEditHarness({ doc });
+    harness.realtime.setSendResult(() => true);
+
+    const before = Y.encodeStateAsUpdate(doc);
+    const update = mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '?'));
+
+    const result = harness.controller.readEditorDocument()?.applyMirrorUpdate(update);
+    await harness.controller.settle();
+
+    expect(result).toEqual({ applied: false, code: 'SCHEMA_UNSUPPORTED' });
+    expect(await readRows(database)).toEqual([]);
+    expect(harness.realtime.sends).toEqual([]);
+    expect(Array.from(Y.encodeStateAsUpdate(doc))).toEqual(Array.from(before));
+    expect(harness.controller.getView().readOnlyReason).toBe('SCHEMA_UNSUPPORTED');
+  });
+
+  it('чек-лист: путь правки отвергается кодом NOTE_TYPE_UNSUPPORTED', async () => {
+    const doc = makeChecklistDocument();
+    const { harness, database } = await createLocalEditHarness({
+      doc,
+      note: { noteId: 'n1', noteType: 'CHECKLIST', generation: 1 },
+    });
+    harness.realtime.setSendResult(() => true);
+
+    const before = Y.encodeStateAsUpdate(doc);
+    const update = mirrorEdit(doc, (mirror) => {
+      mirror.getArray('items').push([new Y.Map<unknown>()]);
+    });
+
+    const result = harness.controller.readEditorDocument()?.applyMirrorUpdate(update);
+    await harness.controller.settle();
+
+    expect(result).toEqual({ applied: false, code: 'NOTE_TYPE_UNSUPPORTED' });
+    expect(await readRows(database)).toEqual([]);
+    expect(harness.realtime.sends).toEqual([]);
+    expect(Array.from(Y.encodeStateAsUpdate(doc))).toEqual(Array.from(before));
+  });
+});
+
+describe('createNoteSession: read-only по схеме не блокирует чтение (E4-S4, AC5; AD-55)', () => {
+  it('чужой апдейт по-прежнему доходит до контентного слоя', async () => {
+    const received: { noteId: string; doc: Y.Doc }[] = [];
+    const doc = makeSchemaDocument(2);
+    const harness = createHarness({
+      doc,
+      overrides: {
+        receiveUpdate: async (input) => {
+          received.push({ noteId: input.noteId, doc: input.doc });
+
+          return { applied: true };
+        },
+      },
+    });
+
+    await harness.controller.activate(activation());
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([1, 2, 3]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+
+    // Приём входящего — это чтение, и read-only по схеме его не выключает.
+    expect(received).toHaveLength(1);
+    expect(received[0]?.noteId).toBe(NOTE.noteId);
+    expect(received[0]?.doc).toBe(doc);
+    // Правка пользователя при этом остаётся выключенной.
+    expect(harness.controller.getView().editable).toBe(false);
+  });
+
+  it('изменение документа пересчитывает правку без перезагрузки экрана', async () => {
+    const doc = makeDocument();
+    const harness = createHarness({ doc });
+
+    await harness.controller.activate(activation());
+    expect(harness.controller.getView().editable).toBe(true);
+
+    // Чужой апдейт меняет `meta.schemaVersion` — как если бы его применил
+    // `receiveRemoteUpdate`. Автоматического rebase нет: схема не «исправляется»,
+    // а перестаёт быть известной (AD-35, AD-43).
+    const remote = mirrorEdit(doc, (mirror) => {
+      mirror.getMap('meta').set('schemaVersion', 2);
+    });
+    Y.applyUpdate(doc, remote);
+
+    const view = harness.controller.getView();
+    expect(view.editable).toBe(false);
+    expect(view.readOnlyReason).toBe('SCHEMA_UNSUPPORTED');
+
+    // И правка после этого отвергается тем же кодом.
+    const result = harness.controller
+      .readEditorDocument()
+      ?.applyMirrorUpdate(mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '!')));
+    expect(result).toEqual({ applied: false, code: 'SCHEMA_UNSUPPORTED' });
+    expect(harness.commits).toEqual([]);
   });
 });

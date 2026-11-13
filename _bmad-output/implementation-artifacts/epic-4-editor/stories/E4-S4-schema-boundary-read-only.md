@@ -2,7 +2,7 @@
 story: E4-S4
 epic: E4
 title: "Схема на границе: read-only и запрет персиста"
-status: ready
+status: done
 baseline_commit: cb0cdbbf21937a1f1ba0e37c480eca336d01e360
 depends_on: [E4-S2, E4-S3]
 ad: [AD-35, AD-38, AD-43, AD-55]
@@ -118,14 +118,121 @@ npm run ci
 
 ## Задачи (чеклист)
 
-- [ ] `schemaVersion = 2`: текст читается, ввод выключен, полоска `note-view-editor-read-only` видна.
-- [ ] Тот же документ: правка из зеркала → `SCHEMA_UNSUPPORTED`, 0 строк в `yjs_updates`, 0 кадров.
-- [ ] Документ вне схемы v1 не персистится; правка не включается; `CHECKLIST` — read-only без крэша.
-- [ ] v1 → правка включена; второго литерала версии схемы нет (тест-скан).
-- [ ] Read-only по схеме не мешает применять чужие апдейты; правка пользователя выключена.
-- [ ] Второго экрана и кнопки повтора нет; причина — эфемерное состояние, в SQLite не пишется.
-- [ ] Гейты 0. Коммит `feat(E4-S4): …` делает разработчик стори.
+- [x] `schemaVersion = 2`: текст читается, ввод выключен, полоска `note-view-editor-read-only` видна.
+- [x] Тот же документ: правка из зеркала → `SCHEMA_UNSUPPORTED`, 0 строк в `yjs_updates`, 0 кадров.
+- [x] Документ вне схемы v1 не персистится; правка не включается; `CHECKLIST` — read-only без крэша.
+- [x] v1 → правка включена; второго литерала версии схемы нет (тест-скан).
+- [x] Read-only по схеме не мешает применять чужие апдейты; правка пользователя выключена.
+- [x] Второго экрана и кнопки повтора нет; причина — эфемерное состояние, в SQLite не пишется.
+- [x] Гейты 0. Коммит `feat(E4-S4): …` делает разработчик стори.
 
 ## Отчёт по сборке
 
-<!-- Заполняет разработчик стори: что изменено, старые ожидания, числа гейтов, отклонения, открытые вопросы. -->
+**Что изменено.** Правка теперь включается решением контентного слоя, а не выводом страницы. Появился
+чистый предикат `resolveNoteEditability({noteType, schemaVersion})` в
+`src/shared/lib/content/document/editability.ts`: тип заметки — из проекции, версия — из существующего
+`readDocumentSchemaVersion` (то есть из `readDocumentShape`), сравнение — с `DOCUMENT_SCHEMA_VERSION`.
+Предикат опубликован в `content/document/index.ts` и `content/index.ts`, а тип причины переиздан через
+`entities/note` (странице нельзя импортировать `shared/lib`). Гейт моста
+(`createEditorBridge`) теперь читает тот же предикат вместо своего сравнения версии — один источник истины
+на монтировании и на живой правке.
+
+`NoteSessionView` получил `editable` и `readOnlyReason`; они пересчитываются в `refreshDocument`, то есть на
+каждом `doc.on('update')` и после открытия, а не один раз. `applyMirrorUpdate` отвергает апдейт **до**
+`Y.applyUpdate` и **до** `commitLocalUpdate` типизированным `NoteMirrorUpdateResult`
+(`SCHEMA_UNSUPPORTED` / `NOTE_TYPE_UNSUPPORTED` / `SESSION_CLOSED`), поэтому по чужой схеме не появляется ни
+строки в `yjs_updates`, ни кадра, а документ остаётся байт-в-байт прежним. Экран получает
+`readOnlyText` из `noteViewState` — это ровно словарная строка `SCHEMA_UNSUPPORTED`, второго текста нет, —
+рисует полоску `note-view-editor-read-only` внутри `note-view-content` и монтирует `EditorHost` только при
+`note.editable`: если схема перестала быть известной при живом редакторе (чужой апдейт её сменил), ввод
+выключается, а не остаётся «пишу в никуда».
+
+Новые файлы: `src/shared/lib/content/document/editability.ts`,
+`src/shared/lib/content/document/__tests__/editability.test.ts`,
+`src/test/editor/readOnly.test.ts`, `_bmad-output/implementation-artifacts/evidence/E4-S4-schema-boundary.txt`,
+`_bmad-output/implementation-artifacts/evidence/E4-S4-review-prompts.md`,
+`_bmad-output/implementation-artifacts/spec-e4-s4-schema-boundary-read-only.md`.
+Правки в существующем коде: `src/shared/lib/content/document/index.ts`, `src/shared/lib/content/index.ts`,
+`src/entities/note/model/noteSession.ts`, `src/entities/note/model/editorBridge.ts`, `src/entities/note/index.ts`,
+`src/pages/note-view/model/noteViewState.ts`, `src/pages/note-view/ui/NoteViewPage.tsx` и три тестовых файла.
+`contracts/`, `ARCHITECTURE-SPINE.md`, `src/shared/api/transport.ts`, `src/protocol/`, `steiger.config.ts`,
+`editor-web/`, `src/widgets/**`, `src/shared/lib/content/tail/outgoing.ts` — без diff (проверено `git diff`
+по этим путям).
+
+**Старые ожидания: что переписано и почему.**
+
+1. `src/entities/note/model/__tests__/noteSession.test.ts` — `makeDocument` теперь создаёт `meta` с
+   `schemaVersion` и `noteType`. Раньше тестовый документ был документом без `meta`, то есть вне схемы
+   v1; после S4 предикат честно отверг бы любую правку, и группа S3 (AC1–AC4) покраснела бы. Настоящий
+   bootstrap (`applyNoteContent`, а для пустого документа — `openNoteDocument`) всегда пишет `meta`,
+   поэтому харнесс стал ближе к продакшену, а не «подогнан под тест». Смысл прежних ожиданий не менялся.
+2. `createLocalEditHarness` получил необязательные `doc` и `note`: без них нельзя открыть сессию на
+   документе чужой схемы и на чек-листе, а подмена документа после активации означала бы проверку не того
+   пути.
+3. `src/entities/note/model/__tests__/editorBridge.test.ts` — двойник `applyMirrorUpdate` возвращает
+   `{applied: true}`: контракт `NoteSessionEditorDocument` стал возвращать исход применения. Поведение S2
+   не менялось.
+4. `src/pages/note-view/model/__tests__/noteViewState.test.ts` — хелпер `input()` дополнен
+   `readOnlyReason: null`, а перебор комбинаций получил третью ось (три значения причины read-only). Это
+   расширение проверки, а не переписывание: прежние ожидания (вид, заголовок, соединение, предел) те же.
+
+**Числа гейтов.**
+
+| Метрика | Значение |
+| --- | --- |
+| `npx tsc --noEmit` | 0 (без вывода) |
+| `npx oxlint` | 0 (`Found 0 warnings and 0 errors`, 333 файла, 97 правил) |
+| `npx steiger ./src` | 0 (`No problems found!`) |
+| `npx vitest run src/shared/lib/content/document` | 0 (3 файла / 35 тестов) |
+| `npx vitest run src/pages/note-view` | 0 (2 файла / 35 тестов) |
+| `npx vitest run src/entities/note/model/__tests__/noteSession.test.ts` | 0 (1 файл / 57 тестов; было 48) |
+| `npx vitest run src/test/editor/readOnly.test.ts` | 0 (1 файл / 4 теста) |
+| `npx vitest run` | 0 (**119** файлов / **1307** тестов; было 117 / 1278) |
+| `npm run ci` | 0 |
+| Скан литерала версии схемы: сравнений `schemaVersion` с числом в `src` | 0 |
+| Объявлений `DOCUMENT_SCHEMA_VERSION = <число>` в `src` | 1 (`document/schema.ts`) |
+| Отказ `schemaVersion = 2`: строк / кадров / изменений документа / логов | 0 / 0 / 0 / 0 |
+| Диф границ (`contracts/`, спина, `transport.ts`, `src/protocol/`, `steiger.config.ts`, `editor-web/`, `src/widgets/`, `outgoing.ts`) | пусто |
+
+Прирост против базы E4-S3 (`117` файлов / `1278` тестов): **+2** файла, **+29** тестов.
+
+**Измерения.** Нового раздела в `measurements.md` нет: у стори нет измерительного AC (ни времени, ни
+размера), а выдумывать «замер» из нулей значило бы нарушить NFR5. Числа отказа (0 строк, 0 кадров,
+неизменный документ) — это результат тестов и они записаны в `evidence/E4-S4-schema-boundary.txt`.
+Стоимость проверки схемы на каждом апдейте названа открытым вопросом ниже, а не измерена.
+
+**Отклонения.**
+
+1. **Слои ревью из `bmad-build` не запускались субагентами.** Глубина делегирования в сессии исчерпана
+   (как в S3/E3H). Промпты всех трёх слоёв выписаны в `evidence/E4-S4-review-prompts.md` (дифф и спека —
+   путями, потому что сессия ревьюера запускается на этой же машине; шаг предполагает вклейку содержимого
+   для чужой файловой системы). Самопроверочный проход по трём линзам и решения по находкам — в
+   `## Review Triage Log` спеки; 1 находка исправлена (тест «новая заметка правима»), 4 отложены записями
+   в `deferred-work.md`, остальные отклонены с обоснованием.
+2. **Полоска read-only стоит только в ветке нативного read-only.** Сначала она была в обеих ветках
+   контента, но после гейта `note.editable` редактор при `editable = false` не монтируется, и вторая копия
+   разметки стала недостижимым кодом. Видимость полоски на устройстве — AC приёмки S6.
+3. **Причина для документа вне формы — `SCHEMA_UNSUPPORTED` (без второго текста).** Bootstrap для такого
+   документа даёт `DOCUMENT_SCHEMA_INVALID` и экран `unavailable` со своим текстом; живой путь видит только
+   документ, который сборка уже открыла, и «эта сборка его не понимает» — честная формулировка. Второй
+   словарный текст для полоски не заводился (UX-DR3).
+4. **`CHECKLIST` не получает полоску.** UX-DR4/FR11: чек-лист — штатный нативный read-only, а не поломка;
+   `readOnlyReason = NOTE_TYPE_UNSUPPORTED`, полоска рисуется только для `SCHEMA_UNSUPPORTED`.
+5. **Мера доказательства «полоска видна» — статический страж разметки.** Рендерера в закреплённом стеке нет
+   (отклонение E3H § 8.2), поэтому `src/test/editor/readOnly.test.ts` проверяет ровно то, что можно
+   проверить без рендера: один `testID`, текст из решения (не литерал), гейт монтирования редактора,
+   размещение внутри `note-view-content`. Исполняемая проверка вида — приёмка S6.
+
+**Открытые вопросы.** Новых, требующих решения до S5/S6, нет. Для следующих стори важно:
+
+- (а) S5 добавляет проверку предела документа в тот же путь правки: отказ S4 стоит перед `Y.applyUpdate`,
+  проверка предела — внутри `commitLocalUpdate` (S3/S5), поэтому порядок отказов «схема → предел → запись»
+  уже задан и менять его не нужно;
+- (б) стоимость `readDocumentSchemaVersion` на каждое обновление документа не измерена (NFR8) — записано в
+  `deferred-work.md`; мерить вместе с полным кодированием в S5;
+- (в) сквозной путь «кадр сокета → `receiveRemoteUpdate` → документ → `editable = false`» покрыт только
+  по частям (порт и прямой `Y.applyUpdate`); для полного теста нужен харнесс с настоящей SQLite и строкой
+  проекции — записано в `deferred-work.md`;
+- (г) на устройстве остаётся проверить саму полоску и выключенный ввод при неизвестной схеме — приёмка S6;
+  тестовый документ с `schemaVersion = 2` в приложении получить нечем (bootstrap его отвергает), поэтому
+  сценарий на устройстве, вероятно, придётся строить синтетически.

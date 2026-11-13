@@ -54,6 +54,13 @@ const REASONS: readonly NoteSessionUnavailableReason[] = [
   'NOTE_DELETED',
 ];
 
+/** Причины read-only по схеме (E4-S4): словарь причин и «объяснять нечего». */
+const READ_ONLY_REASONS: readonly (NoteViewInput['readOnlyReason'])[] = [
+  null,
+  'SCHEMA_UNSUPPORTED',
+  'NOTE_TYPE_UNSUPPORTED',
+];
+
 function input(overrides: Partial<NoteViewInput> = {}): NoteViewInput {
   return {
     restoring: false,
@@ -66,6 +73,7 @@ function input(overrides: Partial<NoteViewInput> = {}): NoteViewInput {
     error: null,
     documentLimit: null,
     editable: false,
+    readOnlyReason: null,
     hasBlocks: true,
     ...overrides,
   };
@@ -78,42 +86,58 @@ describe('resolveNoteView: все комбинации', () => {
         for (const connection of CONNECTIONS) {
           for (const hasDocument of [true, false]) {
             for (const hasTitle of [true, false]) {
-              const view = resolveNoteView(
-                input({ sessionState, phase, connection, hasDocument, hasTitle }),
-              );
+              for (const readOnlyReason of READ_ONLY_REASONS) {
+                const view = resolveNoteView(
+                  input({
+                    sessionState,
+                    phase,
+                    connection,
+                    hasDocument,
+                    hasTitle,
+                    editable: readOnlyReason === null,
+                    readOnlyReason,
+                  }),
+                );
 
-              // Индикатор всегда определён и соответствует состоянию (AC5).
-              expect(view.connectionLabel).toBe(NOTE_CONNECTION_LABELS[connection]);
-              expect(view.connectionTestID).toBe(NOTE_CONNECTION_TEST_IDS[connection]);
+                // Индикатор всегда определён и соответствует состоянию (AC5).
+                expect(view.connectionLabel).toBe(NOTE_CONNECTION_LABELS[connection]);
+                expect(view.connectionTestID).toBe(NOTE_CONNECTION_TEST_IDS[connection]);
 
-              // Неизвестных экранов не бывает.
-              expect(['sign-in', 'loading', 'content', 'error', 'unavailable']).toContain(
-                view.kind,
-              );
+                // Неизвестных экранов не бывает.
+                expect(['sign-in', 'loading', 'content', 'error', 'unavailable']).toContain(
+                  view.kind,
+                );
 
-              if (sessionState === 'REJECTED' || sessionState === 'LOGGED_OUT') {
-                expect(view.kind).toBe('sign-in');
-              }
+                if (sessionState === 'REJECTED' || sessionState === 'LOGGED_OUT') {
+                  expect(view.kind).toBe('sign-in');
+                }
 
-              if (view.kind === 'unavailable') {
-                expect(view.canRetry).toBe(false);
-                expect(view.unavailableText).not.toBeNull();
-              }
+                if (view.kind === 'unavailable') {
+                  expect(view.canRetry).toBe(false);
+                  expect(view.unavailableText).not.toBeNull();
+                }
 
-              if (view.kind === 'error') {
-                expect(view.canRetry).toBe(true);
-                expect(view.errorText).not.toBeNull();
-              }
+                if (view.kind === 'error') {
+                  expect(view.canRetry).toBe(true);
+                  expect(view.errorText).not.toBeNull();
+                }
 
-              if (view.kind === 'content') {
-                // Заголовок показывается только непустой (AC3).
-                expect(view.showTitle).toBe(hasTitle);
-                expect(view.skeletonCount).toBe(0);
-                expect(view.canRetry).toBe(false);
-              }
+                if (view.kind === 'content') {
+                  // Заголовок показывается только непустой (AC3).
+                  expect(view.showTitle).toBe(hasTitle);
+                  expect(view.skeletonCount).toBe(0);
+                  expect(view.canRetry).toBe(false);
+                  // Полоска read-only — только для чужой схемы (E4-S4, AC1).
+                  expect(view.readOnlyText).toBe(
+                    readOnlyReason === 'SCHEMA_UNSUPPORTED'
+                      ? describeUnavailableReason('SCHEMA_UNSUPPORTED')
+                      : null,
+                  );
+                }
 
-              if (view.kind === 'loading') {
-                expect(view.skeletonCount).toBeGreaterThanOrEqual(NOTE_VIEW_MIN_SKELETONS);
+                if (view.kind === 'loading') {
+                  expect(view.skeletonCount).toBeGreaterThanOrEqual(NOTE_VIEW_MIN_SKELETONS);
+                }
               }
             }
           }
@@ -439,5 +463,66 @@ describe('resolveNoteView: предел документа (E3H-S3, AC2)', () =>
     expect(withLimit.kind).toBe(withoutLimit.kind);
     expect(withLimit.showTitle).toBe(withoutLimit.showTitle);
     expect(withLimit.skeletonCount).toBe(withoutLimit.skeletonCount);
+  });
+});
+
+/**
+ * Read-only по схеме (E4-S4, AC1; UX-DR3).
+ *
+ * Полоска — тот же паттерн внутри контента, что у предела документа: вид не
+ * меняется, кнопки повтора нет, текст — ровно словарная строка
+ * `SCHEMA_UNSUPPORTED`. Второго текста и второго экрана не заводится, поэтому
+ * ожидание строится из словаря, а не из литерала в тесте.
+ */
+describe('resolveNoteView: read-only по схеме (E4-S4, AC1; UX-DR3)', () => {
+  it('вид остаётся content, повтора нет, другие тексты пусты', () => {
+    const view = resolveNoteView(input({ readOnlyReason: 'SCHEMA_UNSUPPORTED' }));
+
+    expect(view.kind).toBe('content');
+    expect(view.canRetry).toBe(false);
+    expect(view.unavailableText).toBeNull();
+    expect(view.errorText).toBeNull();
+    expect(view.documentLimitText).toBeNull();
+    expect(view.readOnlyText).toBe(describeUnavailableReason('SCHEMA_UNSUPPORTED'));
+  });
+
+  it('текст берётся из существующего словаря причин, а не пишется заново', () => {
+    const view = resolveNoteView(input({ readOnlyReason: 'SCHEMA_UNSUPPORTED' }));
+
+    expect(view.readOnlyText).toBe('схема документа не поддерживается этой сборкой');
+    // Тот же словарь, что и у `unavailable`: второй текст не появился.
+    expect(describeUnavailableReason('SCHEMA_UNSUPPORTED')).toBe(view.readOnlyText);
+  });
+
+  it('чек-лист и доступная правка полоски не получают (UX-DR4)', () => {
+    expect(resolveNoteView(input({ readOnlyReason: 'NOTE_TYPE_UNSUPPORTED' })).readOnlyText).toBeNull();
+    expect(resolveNoteView(input({ editable: true })).readOnlyText).toBeNull();
+  });
+
+  it('полоска не подменяет заголовок, тело и решение о пустом документе', () => {
+    const readOnly = resolveNoteView(
+      input({ readOnlyReason: 'SCHEMA_UNSUPPORTED', hasTitle: true, hasBlocks: true }),
+    );
+    const editable = resolveNoteView(input({ editable: true, hasTitle: true, hasBlocks: true }));
+
+    expect(readOnly.kind).toBe(editable.kind);
+    expect(readOnly.showTitle).toBe(editable.showTitle);
+    expect(readOnly.skeletonCount).toBe(editable.skeletonCount);
+    expect(readOnly.showEmptyNote).toBe(editable.showEmptyNote);
+  });
+
+  it('у loading/error/unavailable полоски read-only нет', () => {
+    for (const phase of ['idle', 'loading', 'error', 'unavailable'] as const) {
+      const view = resolveNoteView(
+        input({
+          phase,
+          readOnlyReason: 'SCHEMA_UNSUPPORTED',
+          unavailableReason: 'NOT_FOUND',
+          error: 'сеть',
+        }),
+      );
+
+      expect(view.readOnlyText).toBeNull();
+    }
   });
 });

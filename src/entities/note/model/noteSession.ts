@@ -44,9 +44,11 @@ import {
   EDITOR_MIRROR_ORIGIN,
   isTerminalUnavailableReason,
   readDocumentSchemaVersion,
+  resolveNoteEditability,
   type NoteContentLoadResult,
   type NoteContentState,
   type NoteContentUnavailableReason,
+  type NoteEditabilityReason,
 } from '@/shared/lib/content';
 import type {
   AppStateLike,
@@ -101,6 +103,32 @@ export interface NoteSessionDocumentLimit {
 }
 
 /**
+ * Почему апдейт зеркала не применён (E4-S4, AC2; AD-38).
+ *
+ * Код, а не строка: мост и тест различают исход по значению, а не разбирают
+ * текст. `SCHEMA_UNSUPPORTED` — документ не по схеме этой сборки (главный случай
+ * AC2); `NOTE_TYPE_UNSUPPORTED` — заметка не `TEXT` (порт моста для неё не
+ * создаётся, отказ — вторая линия); `SESSION_CLOSED` — сессия уже закрыта, и
+ * строка хвоста пережила бы документ, к которому относится.
+ */
+export type NoteMirrorRefusalCode =
+  | 'SCHEMA_UNSUPPORTED'
+  | 'NOTE_TYPE_UNSUPPORTED'
+  | 'SESSION_CLOSED';
+
+/**
+ * Исход применения апдейта зеркала (E4-S4, AC2).
+ *
+ * Отказ — не исключение: путь правки вызывается из обработчика сообщения
+ * WebView, и бросать оттуда значило бы менять исход на «что-то сломалось».
+ * `applied: false` означает, что документ не тронут: ни структур Yjs, ни строки
+ * в `yjs_updates`, ни кадра в сокете.
+ */
+export type NoteMirrorUpdateResult =
+  | { readonly applied: true }
+  | { readonly applied: false; readonly code: NoteMirrorRefusalCode };
+
+/**
  * Документ глазами моста WebView (E4-S2; AD-27, AD-43, AD-50).
  *
  * Наружу не отдаётся ни `Y.Doc`, ни подписка на транзакции: только байты полного
@@ -126,8 +154,12 @@ export interface NoteSessionEditorDocument {
    *
    * Применение синхронное (владелец контента — документ, AD-27), персист и
    * отправка идут очередью портов: мост остаётся без базы и без сокета.
+   *
+   * Отказ по схеме стоит **до** применения (E4-S4, AC2; AD-43): неизвестная
+   * `meta.schemaVersion` или документ вне v1 возвращают код, а `Y.Doc` остаётся
+   * байт-в-байт прежним — правка не «применена и не сохранена», а не применена.
    */
-  applyMirrorUpdate(update: Uint8Array): void;
+  applyMirrorUpdate(update: Uint8Array): NoteMirrorUpdateResult;
   /** Подписка на живые обновления нативного документа; результат — отписка. */
   subscribeUpdates(listener: (update: Uint8Array) => void): () => void;
 }
@@ -191,6 +223,26 @@ export interface NoteSessionView {
    * остаются на месте, документа это состояние не отбирает.
    */
   readonly documentLimit: NoteSessionDocumentLimit | null;
+  /**
+   * Правка доступна: документ открыт, заметка `TEXT` и схема известна
+   * (E4-S4, AC1, AC4; AD-43).
+   *
+   * Решение принимает предикат контентного слоя (`resolveNoteEditability`), а не
+   * страница: `meta.schemaVersion` читается из документа, а не из вёрстки
+   * (AD-50). Пересчитывается на каждом изменении документа, поэтому чужой
+   * апдейт, сменивший схему, выключает правку без перезагрузки экрана.
+   */
+  readonly editable: boolean;
+  /**
+   * Почему правка выключена; `null` — правка доступна либо объяснять нечего
+   * (E4-S4, AC1, AC3; UX-DR3, UX-DR4).
+   *
+   * `SCHEMA_UNSUPPORTED` — документ не по схеме этой сборки: экран показывает
+   * полоску read-only с текстом из существующего словаря причин. Чек-лист даёт
+   * `NOTE_TYPE_UNSUPPORTED`, и полоски у него нет: это штатный нативный
+   * read-only, а не поломка. Причина эфемерная и в SQLite не пишется (AD-41).
+   */
+  readonly readOnlyReason: NoteEditabilityReason | null;
   /** Состояние realtime-соединения: ровно четыре значения (AC5). */
   readonly connection: RealtimeConnectionStatus;
   /**
@@ -217,6 +269,8 @@ export const INITIAL_NOTE_SESSION_VIEW: NoteSessionView = {
   unavailableReason: null,
   error: null,
   documentLimit: null,
+  editable: false,
+  readOnlyReason: null,
   connection: 'offline',
   connectionCode: null,
   accessRevoked: false,
@@ -435,6 +489,8 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
       next.unavailableReason === view.unavailableReason &&
       next.error === view.error &&
       sameDocumentLimit(next.documentLimit, view.documentLimit) &&
+      next.editable === view.editable &&
+      next.readOnlyReason === view.readOnlyReason &&
       next.connection === view.connection &&
       next.connectionCode === view.connectionCode &&
       next.accessRevoked === view.accessRevoked
@@ -463,10 +519,20 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
     const body =
       session.noteType === 'TEXT' ? readNoteBody(doc.getXmlFragment(NOTE_BODY_ROOT)) : EMPTY_NOTE_BODY;
 
+    // Схема проверяется на каждом изменении документа, а не один раз при
+    // открытии (E4-S4, AC1, AC5; AD-43): чужой апдейт, сменивший
+    // `meta.schemaVersion`, обязан выключить правку до следующей транзакции.
+    const editability = resolveNoteEditability({
+      noteType: session.noteType,
+      schemaVersion: readDocumentSchemaVersion(doc),
+    });
+
     publishFor(session, {
       title: readNoteTitle(doc),
       blocks: body.blocks,
       warnings: body.warnings,
+      editable: editability.editable,
+      readOnlyReason: editability.reason,
     });
   }
 
@@ -910,10 +976,27 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
         schemaVersion: readDocumentSchemaVersion(doc),
         clientId: doc.clientID,
         readState: () => Y.encodeStateAsUpdate(doc),
-        applyMirrorUpdate: (update: Uint8Array) => {
+        applyMirrorUpdate: (update: Uint8Array): NoteMirrorUpdateResult => {
           // Сессия уже закрыта: апдейт не применяется и не персистится, иначе
           // строка хвоста пережила бы документ, к которому относится.
-          if (session.closing || active !== session) return;
+          if (session.closing || active !== session) {
+            return { applied: false, code: 'SESSION_CLOSED' };
+          }
+
+          // Схема на границе (E4-S4, AC2; AD-43): неизвестная `meta.schemaVersion`
+          // переводит заметку в read-only до миграции, поэтому апдейт зеркала
+          // отвергается **до** применения. Порядок — суть AC: после
+          // `Y.applyUpdate` правка была бы «применена и не сохранена», а в
+          // `yjs_updates` успела бы появиться строка. Здесь не появляется ни
+          // строки, ни кадра, а документ остаётся байт-в-байт прежним.
+          const editability = resolveNoteEditability({
+            noteType: session.noteType,
+            schemaVersion: readDocumentSchemaVersion(doc),
+          });
+
+          if (!editability.editable) {
+            return { applied: false, code: editability.reason };
+          }
 
           // Владелец контента — нативный документ (AD-27): апдейт зеркала
           // применяется как любая транзакция, но с меткой, чтобы наблюдатель не
@@ -937,6 +1020,8 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
               send: (bytes: Uint8Array) => session.handle?.sendUpdate(bytes) ?? false,
             }),
           );
+
+          return { applied: true };
         },
         subscribeUpdates: (listener: (update: Uint8Array) => void) => {
           const handler = (update: Uint8Array, origin: unknown): void => {
