@@ -21,11 +21,18 @@ import {
   quarantine,
   readQuarantinedUpdates,
   readTail,
+  deleteAbsorbedInTransaction,
+  writeDeleteSetRowInTransaction,
 } from '../tailRepository';
 import {
   markSnapshotAppliedInTransaction,
   writeSnapshot,
 } from '../../snapshot/snapshotRepository';
+import {
+  buildDeleteSetFixture,
+  deleteSetOf,
+  tracingDriver,
+} from '../../compaction/__tests__/support';
 
 let db: Db | undefined;
 
@@ -400,5 +407,138 @@ describe('listPending / markAcked / quarantine / deleteAcked (AC2)', () => {
 
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ acked: false, quarantined: false });
+  });
+});
+
+describe('E5-S1 AC2: DS-строка пишется в транзакции вызывающего', () => {
+  /** Заметка и generation для сценариев DS-строки. */
+  const NOTE_ID = 'note-ds';
+  const GENERATION = 1;
+
+  it('inserts the row inside the caller transaction and opens no transaction of its own', async () => {
+    const database = await openDatabase();
+    const fixture = buildDeleteSetFixture();
+    const trace: string[] = [];
+    const driver = tracingDriver(database.driver, trace);
+
+    const write = await driver.withExclusiveTransaction(async (tx) =>
+      writeDeleteSetRowInTransaction(tx, {
+        noteId: NOTE_ID,
+        generation: GENERATION,
+        remainder: fixture.deletion,
+        deleteSetRows: [],
+      }),
+    );
+
+    // Номер — `max(max(seq), applied_seq) + 1`: пустая пара даёт 1.
+    expect(write).toMatchObject({ created: true, carrierSeq: 1, absorbedSeqs: [] });
+    expect(write?.bytes).toBe(fixture.deletion.length);
+    // Одна эксклюзивная транзакция — транзакция вызывающего, не наша (AD-25).
+    expect(trace.filter((tag) => tag === 'tx:begin')).toHaveLength(1);
+    expect(trace).toContain('delete-set');
+
+    const rows = await readTail(database.driver, { noteId: NOTE_ID, generation: GENERATION });
+
+    expect(rows.map(({ seq, acked, quarantined }) => ({ seq, acked, quarantined }))).toEqual([
+      { seq: 1, acked: false, quarantined: false },
+    ]);
+    expect(Y.equalDeleteSets(deleteSetOf(rows[0]?.update ?? new Uint8Array()), deleteSetOf(fixture.deletion))).toBe(true);
+  });
+
+  it('absorbs older delete set rows into the carrier with the highest seq', async () => {
+    const database = await openDatabase();
+    const fixture = buildDeleteSetFixture();
+
+    for (const update of [fixture.deletion, fixture.deletion2]) {
+      await database.driver.withExclusiveTransaction(async (tx) =>
+        writeDeleteSetRowInTransaction(tx, {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          remainder: update,
+          deleteSetRows: [],
+        }),
+      );
+    }
+
+    const before = await readTail(database.driver, { noteId: NOTE_ID, generation: GENERATION });
+
+    expect(before.map(({ seq }) => seq)).toEqual([1, 2]);
+
+    const write = await database.driver.withExclusiveTransaction(async (tx) => {
+      const result = await writeDeleteSetRowInTransaction(tx, {
+        noteId: NOTE_ID,
+        generation: GENERATION,
+        remainder: null,
+        deleteSetRows: before,
+      });
+
+      // Удаление поглощённых — отдельный шаг вызывающего и всегда **после** записи
+      // носителя: иначе падение между шагами потеряло бы delete set (AD-5).
+      await deleteAbsorbedInTransaction(tx, {
+        noteId: NOTE_ID,
+        generation: GENERATION,
+        seqs: result?.absorbedSeqs ?? [],
+      });
+
+      return result;
+    });
+
+    // Носитель — строка с наибольшим `seq`; вторая поглощена, её номер отдан наружу.
+    expect(write).toMatchObject({ created: false, carrierSeq: 2, absorbedSeqs: [1] });
+
+    const after = await readTail(database.driver, { noteId: NOTE_ID, generation: GENERATION });
+
+    expect(after.map(({ seq, acked }) => ({ seq, acked }))).toEqual([{ seq: 2, acked: false }]);
+    expect(
+      Y.equalDeleteSets(
+        deleteSetOf(after[0]?.update ?? new Uint8Array()),
+        Y.mergeDeleteSets(before.map(({ update }) => deleteSetOf(update))),
+      ),
+    ).toBe(true);
+  });
+
+  it('returns null when there is nothing to write', async () => {
+    const database = await openDatabase();
+    const fixture = buildDeleteSetFixture();
+    const trace: string[] = [];
+    const driver = tracingDriver(database.driver, trace);
+
+    // Ни DS-строк, ни остатка — писать нечего.
+    const empty = await driver.withExclusiveTransaction(async (tx) =>
+      writeDeleteSetRowInTransaction(tx, {
+        noteId: NOTE_ID,
+        generation: GENERATION,
+        remainder: null,
+        deleteSetRows: [],
+      }),
+    );
+
+    expect(empty).toBeNull();
+
+    // Одна строка уже содержит весь delete set — повторная запись была бы записью
+    // ради записи (AC3: повторный DV — истинный no-op).
+    const first = await driver.withExclusiveTransaction(async (tx) =>
+      writeDeleteSetRowInTransaction(tx, {
+        noteId: NOTE_ID,
+        generation: GENERATION,
+        remainder: fixture.deletion,
+        deleteSetRows: [],
+      }),
+    );
+    const rows = await readTail(database.driver, { noteId: NOTE_ID, generation: GENERATION });
+    const traceAfterFirst = trace.length;
+    const repeated = await driver.withExclusiveTransaction(async (tx) =>
+      writeDeleteSetRowInTransaction(tx, {
+        noteId: NOTE_ID,
+        generation: GENERATION,
+        remainder: null,
+        deleteSetRows: rows,
+      }),
+    );
+
+    expect(first?.created).toBe(true);
+    expect(repeated).toBeNull();
+    // На повторном вызове — ни одной записи `delete-set`: no-op без записи (AC3).
+    expect(trace.slice(traceAfterFirst)).not.toContain('delete-set');
   });
 });

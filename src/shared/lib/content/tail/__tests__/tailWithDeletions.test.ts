@@ -1,24 +1,33 @@
 /**
  * Замер хвоста с локальными удалениями и цены правки при реалистичном объёме
- * текста (E4-S6, AC7; риск R3, открытый вопрос Q1; NFR8, риск R4).
+ * текста (E4-S6, AC7; риск R3, открытый вопрос Q1; NFR8, риск R4; E5-S1, AC9).
  *
  * Зачем. До редактора локальных удалений в продукте не было: входящие апдейты
- * писали только сервер и второй клиент, а критерий покрытия компакции
- * (`0 структур и 0 удалений`, E3-S5/AR4) никогда не сталкивался с delete set.
- * С E4 каждая правка пользователя — своя строка `yjs_updates`, и удаление
- * символа несёт delete set, который `Y.diffUpdate` переносит целиком. Поэтому
- * первое число хвоста на реалистичной сессии — это не «сколько строк накопится»,
- * а «сколько строк вообще способна покрыть компакция».
+ * писали только сервер и второй клиент, а критерий покрытия компакции не
+ * сталкивался с delete set. С E4 каждая правка пользователя — своя строка
+ * `yjs_updates`, и удаление символа несёт delete set, который `Y.diffUpdate`
+ * переносит целиком. Первое число хвоста на реалистичной сессии — это не «сколько
+ * строк накопится», а «сколько строк вообще способна покрыть компакция».
+ *
+ * Что изменилось в E5-S1 и почему ожидания переписаны. Критерий покрытия
+ * расщеплён (поправка AD-34): компакция выполняется, когда покрыты **структуры**,
+ * а delete set сохраняется одной pending-строкой. Поэтому тот же самый хвост
+ * теперь компактится: 100 строк → **1** строка (DS), `applied_seq = 99`
+ * (high-water структурных строк: сотая правка — удаление), `deletedRows = 66`,
+ * поглощено 33 прежние DS-строки. Числа «до» не изменились и по-прежнему
+ * воспроизводятся: 100 строк / 7 124 Б, 100 из 100 с delete set.
+ * `measurements.md` § `E4` остаётся исторической записью замера «до» и этой
+ * стори не правится (приёмочный замер `[Q1]` — S2).
  *
  * Что печатается. Одна строка `[E4] …` с числами: строк в хвосте, строк с
- * delete set, байт хвоста, исход компакции по полному DV, контроль без
- * удалений. Второй тест — цена проверки предела (`readLocalDocumentLimit`) и
- * base64-моста на документе ~350 КиБ, то есть в области бюджета § G.1, а не
- * только на 100 КиБ.
+ * delete set, байт хвоста, исход компакции по полному DV, носитель DS-строки и
+ * контроль без удалений. Второй тест — цена проверки предела
+ * (`readLocalDocumentLimit`) и base64-моста на документе ~350 КиБ, то есть в
+ * области бюджета § G.1, а не только на 100 КиБ.
  *
- * Чего тест не делает: не меняет критерий компакции (AR4), не печатает текста
- * заметки, байтов апдейтов и base64 (AD-39), не поднимает сеть и устройство.
- * Числа времени зависят от машины; размеры — нет: фикстура детерминирована.
+ * Чего тест не делает: не печатает текста заметки, байтов апдейтов и base64
+ * (AD-39), не поднимает сеть и устройство. Числа времени зависят от машины;
+ * размеры — нет: фикстура детерминирована.
  */
 
 import { performance } from 'node:perf_hooks';
@@ -252,6 +261,11 @@ describe('E4-S6 — хвост с локальными удалениями (R3,
         compactionUncovered: compaction.uncoveredUpdates,
         compactionDeletedRows: compaction.deletedRows,
         appliedSeqAfter: compaction.appliedSeqAfter,
+        deleteSetRowSeq: compaction.deleteSetRowSeq,
+        deleteSetBytes: compaction.deleteSetBytes,
+        deleteSetElements: compaction.deleteSetElements,
+        absorbedDeleteSetRows: compaction.absorbedDeleteSetRows,
+        deleteSetCreated: compaction.deleteSetCreated,
         tailBytesAfter,
         rowsAfter: rowsAfter.length,
         controlRows: controlRows.length,
@@ -263,22 +277,46 @@ describe('E4-S6 — хвост с локальными удалениями (R3,
       })}`,
     );
 
-    // Строк ровно по транзакциям, и каждая несёт свой update.
+    // Строк ровно по транзакциям, и каждая несёт свой update. Числа «до»
+    // воспроизводят § E4 побайтово: 100 строк / 7 124 Б, delete set в каждой.
     expect(rows).toHaveLength(EDITS);
     expect(rows.every((row) => !row.acked)).toBe(true);
+    expect(tailBytes).toBe(7124);
     // Реалистичная сессия действительно содержит delete set.
     expect(rowsWithDeleteSet).toBeGreaterThan(0);
-    // Критерий не менялся: delete set не покрывается state vector'ом, поэтому
-    // компакция отказывает целиком и хвост остаётся прежним.
-    expect(compaction.compacted).toBe(false);
-    expect(compaction.reason).toBe('DV_DOES_NOT_COVER');
-    expect(compaction.deletedRows).toBe(0);
-    expect(compaction.uncoveredUpdates).toBe(rowsWithDeleteSet);
-    expect(rowsAfter).toHaveLength(EDITS);
-    expect(tailBytesAfter).toBe(tailBytes);
-    // Контроль: без удалений тот же хвост компактится полностью.
+    expect(rowsWithDeleteSet).toBe(EDITS);
+
+    // Критерий расщеплён (AD-34): структуры покрыты, удаление сохраняется одной
+    // строкой. Раньше здесь был отказ `DV_DOES_NOT_COVER` и 100 строк / 7 124 Б.
+    expect(compaction.compacted).toBe(true);
+    expect(compaction.reason).toBe('COMPACTED');
+    expect(compaction.uncoveredUpdates).toBe(0);
+    expect(compaction.deletedRows).toBe(66);
+    // `applied_seq` — high-water **структурных** строк: сотая правка — удаление.
+    expect(compaction.appliedSeqAfter).toBe(99);
+    // Носитель — прежняя DS-строка с наибольшим `seq` (34 удаления: 1, 4, … 100).
+    expect(compaction.deleteSetRowSeq).toBe(100);
+    expect(compaction.deleteSetCreated).toBe(false);
+    expect(compaction.absorbedDeleteSetRows).toBe(33);
+    expect(compaction.deleteSetElements).toBeGreaterThan(0);
+
+    // В хвосте осталась ровно одна строка — она и есть delete set.
+    expect(rowsAfter).toHaveLength(1);
+    const carrierRow = rowsAfter[0];
+
+    expect(carrierRow?.seq).toBe(100);
+    expect(carrierRow?.acked).toBe(false);
+    expect(carrierRow?.quarantined).toBe(false);
+    expect(Y.decodeUpdate(carrierRow?.update ?? new Uint8Array()).structs).toHaveLength(0);
+    expect(hasDeleteSet(carrierRow?.update ?? new Uint8Array())).toBe(true);
+    expect(tailBytesAfter).toBe(carrierRow?.update.length);
+    expect(tailBytesAfter).toBeLessThan(tailBytes);
+
+    // Контроль: без удалений тот же хвост компактится полностью и DS-строки не
+    // создаёт — механизм не «делает строку всегда».
     expect(controlCompaction.compacted).toBe(true);
     expect(controlCompaction.deletedRows).toBe(EDITS);
+    expect(controlCompaction.deleteSetRowSeq).toBeNull();
     expect(controlRowsAfter).toHaveLength(0);
 
     native.destroy();

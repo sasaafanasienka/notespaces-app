@@ -33,16 +33,20 @@
  * открывают (иначе получился бы вложенный `BEGIN`, запрещённый AD-25).
  */
 
+import * as Y from 'yjs';
+
 import type { SqlDriver } from '../../storage';
 import { NEXT_SEQ_SQL, nextSequence } from './sequence';
 import type {
   AppendUpdateInput,
+  DeleteSetRowWrite,
   QuarantineTailInput,
   ReadTailInput,
   TailQuarantineReason,
   TailScope,
   TailSeqScope,
   TailUpdate,
+  WriteDeleteSetRowInput,
 } from './types';
 
 /** Колонки tail'а в порядке миграции v3. */
@@ -73,6 +77,33 @@ ORDER BY seq ASC
 const INSERT_UPDATE_SQL = `
 INSERT INTO yjs_updates (note_id, generation, seq, "update", acked, quarantined)
 VALUES (?, ?, ?, ?, 0, ?)
+`;
+
+/**
+ * Вставка DS-строки: те же шесть колонок, `acked = 0` и `quarantined = 0` (AC8).
+ *
+ * Отличается от `INSERT_UPDATE_SQL` ровно тем, что оба флага — литералы: DS-строка
+ * не бывает ни подтверждённой (AD-5), ни карантинной (карантинная строка не
+ * сливается — AD-35). Литералы, а не параметры, ещё и потому, что по ним трасса
+ * транзакции отличает шаг `delete-set` от обычной вставки правки.
+ */
+const INSERT_DELETE_SET_ROW_SQL = `
+INSERT INTO yjs_updates (note_id, generation, seq, "update", acked, quarantined)
+VALUES (?, ?, ?, ?, 0, 0)
+`;
+
+/**
+ * Перезапись байтов носителя DS-строки (AC2, AC3).
+ *
+ * Условия `acked = 0 AND quarantined = 0` — часть запроса, а не проверка
+ * вызывающего: переписать подтверждённую строку значило бы изменить то, что уже
+ * впитано снапшотом (AD-5), а карантинную — уничтожить материал решения
+ * пользователя (AD-35). `seq` носителя не меняется: правило «носитель — строка с
+ * наибольшим `seq`» иначе откатывало бы нумерацию пары.
+ */
+const UPDATE_DELETE_SET_ROW_SQL = `
+UPDATE yjs_updates SET "update" = ?
+WHERE note_id = ? AND generation = ? AND seq = ? AND acked = 0 AND quarantined = 0
 `;
 
 interface TailRow {
@@ -313,6 +344,140 @@ export async function deleteAckedInTransaction(
   await tx.run(
     `DELETE FROM yjs_updates
      WHERE note_id = ? AND generation = ? AND acked = 1 AND quarantined = 0
+       AND seq IN (${placeholders(seqs.length)})`,
+    [input.noteId, input.generation, ...seqs],
+  );
+}
+
+/**
+ * Записывает остаток delete set в **одну** pending DS-строку (E5-S1, AC2, AC3).
+ *
+ * Что делает, по шагам:
+ * 1. читает pending пары (`acked = 0 AND quarantined = 0`) — тех же, что читает
+ *    компакция, поэтому карантин и подтверждённое в слияние не попадают;
+ * 2. сводит уже лежащие pending DS-строки к одной: **носитель** — строка с
+ *    наибольшим `seq`, остальные поглощены. Правило по номеру, а не «первая
+ *    попавшаяся»: иначе результат зависел бы от порядка чтения, а номер носителя
+ *    должен быть воспроизводим (в § `E4` это 34 строки → одна);
+ * 3. сливает `Y.mergeUpdates` байты носителя, поглощённых строк и остатка
+ *    (`remainder`, 0 структур + delete set) — ни один байт delete set не теряется
+ *    (AD-5);
+ * 4. переписывает байты носителя, а если его не было — вставляет новую строку с
+ *    номером `max(max(seq) пары, applied_seq) + 1` (`nextSequence`), `acked = 0`,
+ *    `quarantined = 0`.
+ *
+ * Почему `...InTransaction`: компакция обязана выполнить подтверждение, снапшот,
+ * `applied_seq`, запись DS-строки, удаление и бюджет атомарно (AD-25). Своей
+ * транзакции функция не открывает; `appendUpdate` здесь не используется именно
+ * потому, что он открывает свою (вложенный `BEGIN` запрещён).
+ *
+ * `null` — писать нечего: нет ни поглощённых строк, ни остатка (единственная
+ * DS-строка уже содержит всё). Это не ошибка, а истинный no-op: повторный DV без
+ * новых строк не должен трогать базу (AC3).
+ *
+ * Опознание DS-строк по содержимому делает вызывающий (`computeCoverage` →
+ * `carriesOnlyDeleteSet`) и передаёт их списком: единственное правило
+ * «это delete set» живёт в `compaction/durableStateVector.ts`, и второй его копии
+ * в репозитории быть не должно.
+ */
+export async function writeDeleteSetRowInTransaction(
+  tx: SqlDriver,
+  input: WriteDeleteSetRowInput,
+): Promise<DeleteSetRowWrite | null> {
+  const pending = await listPending(tx, { noteId: input.noteId, generation: input.generation });
+  const carried = input.deleteSetRows.length === 0
+    ? []
+    : pending.filter((row) => input.deleteSetRows.some((given) => given.seq === row.seq));
+  const ordered = [...carried].sort((left, right) => left.seq - right.seq);
+  const carrier: TailUpdate | undefined = ordered[ordered.length - 1];
+  const absorbed = ordered.slice(0, -1);
+
+  if (absorbed.length === 0 && input.remainder === null) {
+    // Писать нечего: либо DS-строк нет и остаток пуст, либо ровно одна строка уже
+    // содержит всё. Пустой `UPDATE` теми же байтами был бы записью ради записи.
+    return null;
+  }
+
+  const parts: Uint8Array[] = [];
+
+  if (carrier !== undefined) {
+    parts.push(carrier.update);
+  }
+  for (const row of absorbed) {
+    parts.push(row.update);
+  }
+  if (input.remainder !== null) {
+    parts.push(input.remainder);
+  }
+
+  const update = Y.mergeUpdates(parts);
+  const decoded = Y.decodeUpdate(update);
+
+  // Внутренний инвариант шага: в DS-строке не может оказаться структур и не может
+  // не оказаться delete set. Нарушение — ошибка вызывающего (он передал не тот
+  // остаток), и записать её в базу значило бы испортить пару.
+  if (decoded.structs.length > 0 || decoded.ds.clients.size === 0) {
+    throw new Error('delete set row must carry a delete set and no structs');
+  }
+
+  if (carrier !== undefined) {
+    await tx.run(UPDATE_DELETE_SET_ROW_SQL, [update, input.noteId, input.generation, carrier.seq]);
+
+    return {
+      created: false,
+      carrierSeq: carrier.seq,
+      absorbedSeqs: absorbed.map((row) => row.seq),
+      update,
+      bytes: update.length,
+    };
+  }
+
+  const rows = await tx.getAll<{ max_seq: number | null; applied_seq: number | null }>(
+    NEXT_SEQ_SQL,
+    [input.noteId, input.generation, input.noteId, input.generation],
+  );
+  const seq = nextSequence(
+    Number(rows[0]?.max_seq ?? 0),
+    Number(rows[0]?.applied_seq ?? 0),
+  );
+
+  await tx.run(INSERT_DELETE_SET_ROW_SQL, [input.noteId, input.generation, seq, update]);
+
+  return {
+    created: true,
+    carrierSeq: seq,
+    absorbedSeqs: [],
+    update,
+    bytes: update.length,
+  };
+}
+
+/**
+ * Удаляет поглощённые носителем DS-строки (E5-S1, AC2).
+ *
+ * Отдельно от `deleteAckedInTransaction`, потому что условие обратное: там
+ * удаляется **подтверждённое** (`acked = 1`), здесь — **неподтверждённое**
+ * (`acked = 0`), чьи байты уже вошли в носитель. Условия `acked = 0 AND
+ * quarantined = 0` — часть запроса: удалить подтверждённую строку значило бы
+ * выбросить впитанное, а карантинную — материал решения пользователя (AD-35).
+ *
+ * Порядок в транзакции компакции обязателен: удаление идёт **после** записи
+ * носителя. Иначе падение между удалением и записью оставило бы delete set только
+ * в памяти вызывающего, то есть потеряло бы его (AD-5).
+ */
+export async function deleteAbsorbedInTransaction(
+  tx: SqlDriver,
+  input: TailSeqScope,
+): Promise<void> {
+  const seqs = normalizeSeqs(input.seqs);
+
+  if (seqs.length === 0) {
+    return;
+  }
+
+  await tx.run(
+    `DELETE FROM yjs_updates
+     WHERE note_id = ? AND generation = ? AND acked = 0 AND quarantined = 0
        AND seq IN (${placeholders(seqs.length)})`,
     [input.noteId, input.generation, ...seqs],
   );

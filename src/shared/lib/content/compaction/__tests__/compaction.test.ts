@@ -20,6 +20,8 @@ import * as contentApi from '../../index';
 import { appendUpdate, quarantine } from '../../tail/tailRepository';
 import { isCoveredByDurableStateVector } from '../durableStateVector';
 import {
+  appendIncrements,
+  buildDeleteSetFixture,
   buildDocument,
   buildIncrementAfter,
   emptyStateVector,
@@ -383,6 +385,83 @@ describe('AC4: порядок шагов одной транзакции', () =>
 
     expect(snapshot?.state).toEqual(fixture.base);
     expect(snapshot?.appliedSeq).toBe(0);
+  });
+
+  it('writes the delete set row after applied_seq and before both deletes (E5-S1 AC2)', async () => {
+    const database = await openDatabase();
+    const fixture = buildDeleteSetFixture();
+    const trace: string[] = [];
+
+    // seq 1 — структуры, seq 2 и 3 — чистые удаления: оба шага `delete` обязаны быть.
+    await seedNote(database);
+    await seedSnapshot(database, { state: fixture.base, etag: '"ncb1.trace"' });
+    await appendIncrements(database, [fixture.mixed, fixture.deletion, fixture.deletion2]);
+
+    const result = await runCompaction(database, fixture.afterMixed, {
+      driver: tracingDriver(database.driver, trace),
+    });
+
+    expect(result).toMatchObject({
+      compacted: true,
+      reason: 'COMPACTED',
+      maxSeq: 1,
+      coveredUpdates: 1,
+      deletedRows: 1,
+      appliedSeqAfter: 1,
+      deleteSetRowSeq: 3,
+      absorbedDeleteSetRows: 1,
+    });
+
+    // Ровно одна эксклюзивная транзакция и строгий порядок: acked → state снапшота →
+    // applied_seq → запись DS-строки → удаление поглощённых → удаление
+    // подтверждённых → учёт бюджета.
+    expect(trace).toEqual([
+      'tx:begin',
+      'ack',
+      'snapshot:state',
+      'snapshot:applied',
+      'delete-set',
+      'delete',
+      'delete',
+      'budget',
+    ]);
+
+    // Осталась одна строка — носитель, и в неё вошло delete set обеих поглощённых.
+    const rows = await readTailRows(database);
+
+    expect(rows.map(({ seq, acked, quarantined }) => ({ seq, acked, quarantined }))).toEqual([
+      { seq: 3, acked: 0, quarantined: 0 },
+    ]);
+  });
+
+  it('writes only one delete-set step and one delete when there is nothing to absorb', async () => {
+    const database = await openDatabase();
+    const fixture = buildDeleteSetFixture();
+    const trace: string[] = [];
+
+    // Только структуры и одна DS-строка: поглощать некого, удаление одно.
+    await seedNote(database);
+    await seedSnapshot(database, { state: fixture.base, etag: '"ncb1.trace"' });
+    await appendIncrements(database, [fixture.mixed, fixture.deletion]);
+
+    const result = await runCompaction(database, fixture.afterMixed, {
+      driver: tracingDriver(database.driver, trace),
+    });
+
+    expect(result).toMatchObject({
+      compacted: true,
+      deleteSetRowSeq: 2,
+      absorbedDeleteSetRows: 0,
+    });
+    expect(trace).toEqual([
+      'tx:begin',
+      'ack',
+      'snapshot:state',
+      'snapshot:applied',
+      'delete-set',
+      'delete',
+      'budget',
+    ]);
   });
 });
 

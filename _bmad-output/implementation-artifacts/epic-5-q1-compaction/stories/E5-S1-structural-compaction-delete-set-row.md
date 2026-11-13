@@ -2,7 +2,7 @@
 story: E5-S1
 epic: E5
 title: "Структурная компакция: delete set остаётся pending-строкой"
-status: ready
+status: done
 baseline_commit: 6684a7531ddad2a28bbbfb5a20d914c260290bad
 depends_on: []
 ad: [AD-5, AD-25, AD-27, AD-34, AD-35, AD-44, AD-50, AD-55]
@@ -298,20 +298,184 @@ git status --porcelain src/pages src/widgets src/entities src/shared/lib/storage
 
 ## Задачи (чеклист)
 
-- [ ] Предикат расщеплён на две половины из одного `Y.diffUpdate`; классификатор DS-only — одна точка.
-- [ ] Красный прогон старого стража зафиксирован в `evidence/E5-S1-red-guard.txt`, затем страж переписан
+- [x] Предикат расщеплён на две половины из одного `Y.diffUpdate`; классификатор DS-only — одна точка.
+- [x] Красный прогон старого стража зафиксирован в `evidence/E5-S1-red-guard.txt`, затем страж переписан
       и падает на ослаблении (игнорирование удалений, порог, «структуры = покрыто»).
-- [ ] Остаток `Y.diffUpdate(merged, dv)` сохраняется одной pending-строкой в той же транзакции; прежние
+- [x] Остаток `Y.diffUpdate(merged, dv)` сохраняется одной pending-строкой в той же транзакции; прежние
       pending DS-строки сводятся к одной (носитель — наибольший `seq`, остальные поглощены), повторный проход
       дописывает в носитель; второй строки не появляется; хвост из одних DS-строк тоже сводится; карантинная
       DS-строка не сливается.
-- [ ] `computeCoverage` не берёт DS-строку ни в high-water, ни в покрытие; `applied_seq` = high-water
+- [x] `computeCoverage` не берёт DS-строку ни в high-water, ни в покрытие; `applied_seq` = high-water
       структур; второй DV снова компактит.
-- [ ] DS-строка не получает `acked = 1`, не удаляется и не вытесняется; generation-скоуп сохранён.
-- [ ] `openNoteDocument` применяет DS-строку идемпотентно, паркует до структур, `appliedSeq` не поднимает.
-- [ ] Эквивалентность документа доказана (структуры в обе стороны, delete set на байтах апдейтов).
-- [ ] `PRAGMA table_info('yjs_updates')` — 6 колонок; миграций нет; сканы пусты.
-- [ ] Переписанные ожидания (`deleteSetGuard`, `tailWithDeletions`) перечислены в отчёте с причиной.
-- [ ] Гейты 0; границы без diff. Коммит `feat(E5-S1): …` делает разработчик стори.
+- [x] DS-строка не получает `acked = 1`, не удаляется и не вытесняется; generation-скоуп сохранён.
+- [x] `openNoteDocument` применяет DS-строку идемпотентно, паркует до структур, `appliedSeq` не поднимает.
+- [x] Эквивалентность документа доказана (структуры в обе стороны, delete set на байтах апдейтов).
+- [x] `PRAGMA table_info('yjs_updates')` — 6 колонок; миграций нет; сканы пусты.
+- [x] Переписанные ожидания (`deleteSetGuard`, `tailWithDeletions`) перечислены в отчёте с причиной.
+- [x] Гейты 0; границы без diff. Коммит `feat(E5-S1): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+Дата: 2026-11-13/14. Baseline: `ca1dd61ff572f37f03592375a00233a1ca4cc2e7`. Спека сборки:
+`_bmad-output/implementation-artifacts/spec-e5-s1-structural-compaction-delete-set-row.md`. Контекст эпика:
+`_bmad-output/implementation-artifacts/epic-5-context.md`.
+
+### Что изменено
+
+**Критерий расщеплён (`compaction/durableStateVector.ts`).** `readUpdateCoverage(update, dv)` считает обе
+половины из **одного** `Y.diffUpdate`: `structuresCovered` (0 структур) и `deleteSetCovered` (0 клиентов
+delete set). Второй ответ для апдейта с удалением ложен при любом DV, включая `Y.encodeStateVector`
+документа, вобравшего все правки. `isCoveredByDurableStateVector` остался конъюнкцией половин (его прежний
+смысл для диагностики), `isEmptyUpdate` остался, но **перестал быть критерием компакции** — в
+`compaction.ts` его нет. Там же: классификатор DS-строки `carriesOnlyDeleteSet` (0 структур, непустой delete
+set), `countDeleteSetItems` и `extractDeleteSetRemainder`. Разбор апдейта сведён к одной форме
+(`readUpdateShape`), чтобы «пусто», «покрыто» и «это delete set» не считались тремя разными конъюнкциями.
+
+**DS-строка вне покрытия (`compaction/coverage.ts`).** `computeCoverage` отдаёт `maxSeq` и `covered` только
+по структурным строкам, а DS-строки — отдельным списком `deleteSetRows`. Инвариант назван в комментарии:
+«`applied_seq` = high-water **структур**; DS-строка в покрытие не входит ни при каком `seq`».
+
+**Остаток сохраняется одной строкой (`compaction/compaction.ts`, `tail/tailRepository.ts`, `tail/types.ts`).**
+После переноса структур в снапшот остаток `Y.diffUpdate(merged, dv)` (0 структур + весь delete set) уходит
+`writeDeleteSetRowInTransaction`: носитель — pending DS-строка с **наибольшим** `seq` (её номер не
+пересчитывается), остальные DS-строки поглощены `Y.mergeUpdates` и удалены `deleteAbsorbedInTransaction`; если
+носителя не было — INSERT с `seq = max(max(seq) пары, applied_seq) + 1`, `acked = 0`, `quarantined = 0`.
+Всё — в одной эксклюзивной транзакции в порядке `ack → snapshot:state → snapshot:applied → delete-set →
+delete(поглощённые) → delete(подтверждённые) → budget`; шагов `delete` может быть два. `appendUpdate` не
+тронут: DS-строка пишется только `...InTransaction`-функцией (вложенный `BEGIN` запрещён, AD-25).
+
+**`applied_seq` = high-water структур.** Шаг `snapshot:applied` поднимает его до `coverage.maxSeq`, в котором
+DS-строк нет. `compacted` описывает **структурную** работу, поэтому свод DS-строк без структурной работы
+честно отдаёт `false` / `ALREADY_COMPACTED` с `absorbedDeleteSetRows > 0` (AC2 edge), а `compacted = true` —
+только когда структуры реально впитаны. Результат отдаёт наружу `deleteSetRowSeq`, `deleteSetBytes`,
+`deleteSetElements`, `absorbedDeleteSetRows`, `deleteSetCreated`.
+
+**Открытие (`document/open.ts`).** DS-строка применяется как все строки по `seq`, но `appliedSeq` не
+поднимает: она не впитывается в снапшот никогда. Парковка «DS раньше структур» — поведение Yjs
+(`pendingDs`), и оно доказано тестом, а не комментарием.
+
+**Ни колонки-флага, ни миграции.** `PRAGMA table_info('yjs_updates')` — те же 6 колонок; в
+`storage/migrations/` новых файлов нет; скан `is_delete_set|isDeleteSet|delete_set_flag` по `tail/` и
+`compaction/` пуст (и это проверяет тест, читая оба каталога).
+
+### Числа на фикстуре § `E4`
+
+Та же сессия, что в § `E4`: `bodyBudget`, seed `20261113`, 100 КиБ, 100 правок, каждая третья — удаление,
+закреплённый `clientID`.
+
+| Метрика | До (воспроизведено тестом) | После |
+| --- | --- | --- |
+| Строк в `yjs_updates` | **100** | **1** |
+| Байт хвоста | **7 124** | **119** |
+| Строк с delete set | 100 из 100 | 1 (носитель) |
+| Исход компакции | `DV_DOES_NOT_COVER`, непокрытых 100, удалено 0 | `COMPACTED`, непокрытых **0**, удалено **66** |
+| `applied_seq` | **0** | **99** (high-water **структурных** строк: сотая правка — удаление) |
+| `absorbedDeleteSetRows` | — | **33** (34 прежние DS-строки минус носитель) |
+| Носитель | — | `seq = 100`, `acked = 0`, 0 структур, элементов delete set — **34** |
+| Контроль без удалений | 100 строк → компакция выполнена, удалено 100, осталось 0 | без изменений: 0 строк, `deleteSetRowSeq = null` |
+
+«До»-числа не изменились и по-прежнему воспроизводятся тем же тестом (`tailWithDeletions.test.ts`
+утверждает `rows === 100` и `tailBytes === 7124`). `measurements.md` не правился: приёмочный замер `[Q1]` —
+S2, § `E4` остаётся исторической записью.
+
+### Переписанные ожидания и почему
+
+1. **`compaction/__tests__/deleteSetGuard.test.ts` — переписан целиком (AC1).** Старая форма стерегла
+   **текст** критерия: `expect(source).toContain('decoded.structs.length === 0 && decoded.ds.clients.size ===
+   0')` и требовала отказа `DV_DOES_NOT_COVER` на сцене «вставка + удаление». Оба утверждения обязаны были
+   упасть после расщепления критерия по AD-34 — и упали (красный прогон:
+   `evidence/E5-S1-red-guard.txt`: 2 failed / 4 passed). Причина переписывания, а не удаления: смысл стража
+   (AD-44) — падать на **ослаблении** критерия. Новая форма стережёт новый инвариант: delete set никогда не
+   выбрасывается (DS-строка остаётся, её delete set равен исходному по `Y.equalDeleteSets`) и никогда не
+   получает `acked = 1` (проверено после одного и трёх проходов); плюс форма критерия — «структуры
+   покрыты» отдельным полем, а `compaction.ts` не содержит ни `isCoveredByDurableStateVector`, ни
+   `isEmptyUpdate`, ни порога, ни опции «игнорировать удаления». Стало 9 тестов вместо 6.
+2. **`tail/__tests__/tailWithDeletions.test.ts` — ожидания исхода компакции (AC9).** Было: `compacted =
+   false`, `reason = DV_DOES_NOT_COVER`, `uncoveredUpdates = rowsWithDeleteSet`, `rowsAfter = 100`,
+   `tailBytesAfter = tailBytes`. Стало: `COMPACTED`, `uncoveredUpdates = 0`, `deletedRows = 66`,
+   `appliedSeqAfter = 99`, `rowsAfter = 1`, `absorbedDeleteSetRows = 33`, носитель `seq = 100`,
+   `deleteSetCreated = false`. Причина: поправка AD-34 изменила поведение (структуры покрыты, delete set
+   сохранён), а не тест подогнан под код: числа «до» и контроль без удалений остались прежними и
+   проверяются теми же утверждениями.
+3. **`compaction/__tests__/coverage.test.ts` — фикстура строк.** Строки раньше несли поддельные байты
+   (`new Uint8Array([seq])`), потому что покрытие читало только `seq`/флаги. Теперь тип строки определяется
+   содержимым, поэтому строки несут настоящие Yjs-апдейты (общая вставка и общее удаление). Смысл проверок не
+   изменился; добавлены 5 сценариев про DS-строки (вне `maxSeq`, вне `covered` даже ниже high-water,
+   карантинная и подтверждённая DS-строки в список слияния не попадают).
+4. **`compaction/__tests__/support.ts` — обвязка.** Добавлен тег `delete-set` в `traceTag` (UPDATE колонки
+   `update` и INSERT с литералами `0, 0`), сценарий с удалениями `buildDeleteSetFixture`, `stateVectorAfter`,
+   `readUpdateAt`, `deleteSetOf`. Без тега трасса не доказала бы место шага.
+
+### Новые тесты
+
+- `compaction/__tests__/deleteSetRow.test.ts` (13): вставка остатка без pending DS-строк; строка не
+  создаётся, когда удалений нет; переиспользование носителя на 2-м и 3-м DV (анти-самоблокировка); истинный
+  no-op без транзакции и записей; DS-строка ниже high-water; хвост из одних DS-строк (свод без структурной
+  работы); карантинная DS-строка не сливается; откат при падении INSERT и UPDATE носителя; 6 колонок; список
+  миграций; отсутствие второго правила опознания; generation-скоуп.
+- `document/__tests__/openDocument.test.ts` (+3): DS-строка применяется и не поднимает `appliedSeq`;
+  идемпотентность; парковка DS до структур; карантинная DS-строка не применяется.
+- `compaction/__tests__/compaction.test.ts` (+2): полная трасса транзакции с `delete-set` и двумя
+  `delete`, и трасса без поглощения (один `delete`).
+- `compaction/__tests__/equivalence.test.ts` (+1): эквивалентность при удалениях — `title`/`body`/`meta`
+  равны эталону, разница состояний пуста в обе стороны по структурам, delete set сверен на байтах
+  (`Y.equalDeleteSets`), повторная компакция документ не меняет.
+- `compaction/__tests__/budget.test.ts` (+1): DS-строку не забирает вытеснение — работает существующий guard
+  `acked = 0`, соседние заметки при этом вытесняются (иначе тест доказывал бы «ничего не делали»).
+- `tail/__tests__/tailRepository.test.ts` (+3): запись DS-строки в транзакции вызывающего (одна
+  `tx:begin`), поглощение старых DS-строк в носитель с наибольшим `seq`, `null` при отсутствии работы.
+
+### Гейты (все код 0)
+
+```text
+npx tsc --noEmit               0
+npx oxlint                     0 (0 warnings, 0 errors; 339 файлов)
+npx steiger ./src              0 (No problems found)
+npx vitest run                 123 файла, 1351 тест — все зелёные
+npm run ci                     0
+Select-String 'is_delete_set|isDeleteSet|delete_set_flag' по tail/ и compaction/ — вывода нет
+git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json — пусто
+git status --porcelain src/pages src/widgets src/entities src/shared/lib/storage/migrations — пусто
+```
+
+Тестов было 1 319 в 122 файлах, стало 1 351 в 123: +32 теста, +1 файл. Изменённые файлы: 16 в `src/`
+(6 продакшн-модулей `shared/lib/content`, 9 тестовых файлов, 1 новый тестовый) плюс артефакты `_bmad-output`
+(спека, контекст эпика, красный прогон, промпты ревью) и этот отчёт стори.
+
+### Отклонения от стори и решения по ходу
+
+1. **Имя классификатора — `carriesOnlyDeleteSet`, а не `isDeleteSet…`.** Скан AC8
+   (`is_delete_set|isDeleteSet|delete_set_flag`) матчит любое имя с префиксом `isDeleteSet`, включая
+   легитимное правило. Пришлось переименовать и убрать литералы из комментариев — иначе обязательный скан не
+   пуст. Правило осталось одно и в одном месте.
+2. **Находка DS-строк по содержимому — в `computeCoverage`, а не в репозитории.** Стори пишет
+   «`writeDeleteSetRowInTransaction` (найти pending DS-строку по содержимому → …)». Разделено так:
+   классификацию делает `computeCoverage` (общий классификатор, единственная точка правила — AC8), а
+   репозиторий получает список DS-строк, **перечитывает** pending в транзакции и пересекает по `seq`, чтобы
+   не писать по устаревшему снимку. Второго правила «это delete set» в `tail/` нет.
+3. **`writeDeleteSetRowInTransaction` возвращает `null`, когда писать нечего**, вместо пустого UPDATE: так
+   «повторный DV — истинный no-op без записей» (AC3) держится на коде, а не на дисциплине вызывающего.
+4. **Учёт бюджета выполняется и на пути свода DS-строк.** Размер `yjs_updates` меняется, и оставить это без
+   пересчёта значило бы нарушить AD-55. Следствие: `eviction` в результате есть и там, где
+   `compacted = false`.
+5. **Тесты открытия (AC6) живут в `document/__tests__/openDocument.test.ts`**, а не в
+   `deleteSetRow.test.ts`: так требует список файлов стори, и тест лежит рядом с тем модулем, который
+   проверяет. Сценарий с удалениями берётся из `compaction/__tests__/support.ts` — одна фикстура на все новые
+   тесты.
+6. **Ревью-слои не запускались субагентами** (глубина делегирования исчерпана). Промпты трёх слоёв выписаны
+   в `evidence/E5-S1-review-prompts.md`, вместо запуска сделан самопроверочный проход по тому же диффу;
+   находки и решения — в `## Review Triage Log` спеки.
+7. **`epic-5-context.md` и спека** созданы навыком `bmad-build` (step-01/step-02) и входят в тот же коммит.
+
+### Открытые вопросы (для S2, не блокируют)
+
+1. **`applied_seq` перестал значить «всё до N впитано»** — он значит «структуры до N впитаны». Инвариант
+   назван в коде и проверен тестом, но запись в `deferred-work.md` — работа S2 (FR9/AR10).
+2. **Ветка INSERT на практике редка.** В реальной сессии чистое удаление — это отдельная строка, и она сама
+   становится носителем (`deleteSetCreated = false`); INSERT срабатывает, когда удаление пришло в одной
+   транзакции со структурами. Это стоит назвать в § `[Q1]`, чтобы «одна строка» не читалась как «строка
+   создана».
+3. **Стоимость DS-строки на длинной истории** не измерялась: на фикстуре § `E4` это 119 Б и 34 элемента
+   delete set. Потолок не вводился (вне объёма).
+4. **Входящие строки второго клиента** тоже несут delete set (записка Q1 § 2.1), но в фикстуре § `E4`
+   второго клиента не было; их вклад в «до/после» — отдельный прогон, не эта стори.

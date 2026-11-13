@@ -165,6 +165,134 @@ export function emptyStateVector(): Uint8Array {
   return new Uint8Array([0]);
 }
 
+/**
+ * DV по основе и апдейтам: ровно то, что сервер пришлёт после их приёма (E5-S1).
+ *
+ * Отдельная функция, а не «взять `stateVector` фикстуры»: сценарии с удалениями
+ * добавляют строки по одной, и DV обязан покрывать ровно те структуры, что уже
+ * лежат в tail'е, иначе тест проверял бы отказ вместо компакции.
+ */
+export function stateVectorAfter(
+  base: Uint8Array,
+  updates: readonly Uint8Array[],
+): Uint8Array {
+  const doc = new Y.Doc();
+
+  try {
+    Y.applyUpdate(doc, base);
+    for (const update of updates) {
+      Y.applyUpdate(doc, update);
+    }
+
+    return Y.encodeStateVector(doc);
+  } finally {
+    doc.destroy();
+  }
+}
+
+/**
+ * Документ с удалениями, разрезанный на строки того вида, что даёт редактор
+ * (E5-S1, AC2, AC3, AC7).
+ *
+ * `base` — снапшот-основа. `mixed` — одна обычная правка: вставка и удаление
+ * одной транзакцией, то есть структуры **и** delete set. `deletion`/`deletion2` —
+ * чистые удаления (0 структур): так выглядит нажатие «удалить», когда структур не
+ * добавляется. `structural1/2` — последующие вставки: после первого удаления
+ * **любой** апдейт Yjs несёт накопленный delete set целиком, поэтому они тоже
+ * приносят delete set, но уже вместе со структурами.
+ */
+export interface DeleteSetFixture {
+  readonly base: Uint8Array;
+  readonly mixed: Uint8Array;
+  readonly deletion: Uint8Array;
+  readonly deletion2: Uint8Array;
+  readonly structural1: Uint8Array;
+  readonly structural2: Uint8Array;
+  /** DV, покрывающий структуры `base` + `mixed`. */
+  readonly afterMixed: Uint8Array;
+  /** DV, покрывающий структуры всего документа. */
+  readonly full: Uint8Array;
+}
+
+/** Собирает сценарий с удалениями на настоящем Yjs (clientID не 1, AD-43). */
+export function buildDeleteSetFixture(): DeleteSetFixture {
+  const origin = new Y.Doc();
+
+  origin.getText('title').insert(0, 'abcdefghij');
+  // Контрольный блок в `body`: эквивалентность проверяется и на нём (AC7).
+  const block = new Y.XmlElement('paragraph');
+  block.insert(0, [new Y.XmlText('Первый абзац')]);
+  origin.getXmlFragment('body').insert(0, [block]);
+
+  const base = Y.encodeStateAsUpdate(origin);
+  origin.destroy();
+
+  const client = new Y.Doc();
+
+  Y.applyUpdate(client, base);
+
+  const title = client.getText('title');
+  const start = Y.encodeStateVector(client);
+
+  // Обычная правка: вставка и удаление одной транзакцией.
+  client.transact(() => {
+    title.insert(title.length, 'klm');
+    title.delete(0, 3);
+  });
+
+  const mixed = Y.encodeStateAsUpdate(client, start);
+  const afterMixed = Y.encodeStateVector(client);
+
+  // Чистые удаления: структур не добавляется, поэтому апдейт — только delete set.
+  title.delete(0, 2);
+  const deletion = Y.encodeStateAsUpdate(client, afterMixed);
+
+  const afterDeletion = Y.encodeStateVector(client);
+
+  title.delete(0, 1);
+  const deletion2 = Y.encodeStateAsUpdate(client, afterDeletion);
+
+  const afterDeletion2 = Y.encodeStateVector(client);
+
+  title.insert(title.length, 'X');
+  const structural1 = Y.encodeStateAsUpdate(client, afterDeletion2);
+
+  const afterStructural1 = Y.encodeStateVector(client);
+
+  title.insert(title.length, 'Y');
+  const structural2 = Y.encodeStateAsUpdate(client, afterStructural1);
+
+  const full = Y.encodeStateVector(client);
+
+  client.destroy();
+
+  return { base, mixed, deletion, deletion2, structural1, structural2, afterMixed, full };
+}
+
+/** Байты строки tail'а по `seq` — проверка содержимого DS-строки. */
+export async function readUpdateAt(
+  database: Db,
+  seq: number,
+  options: { readonly noteId?: string; readonly generation?: number } = {},
+): Promise<Uint8Array> {
+  const rows = await database.driver.getAll<{ update: unknown }>(
+    'SELECT "update" FROM yjs_updates WHERE note_id = ? AND generation = ? AND seq = ?',
+    [options.noteId ?? NOTE_ID, options.generation ?? GENERATION, seq],
+  );
+  const value = rows[0]?.update;
+
+  if (!(value instanceof Uint8Array)) {
+    throw new Error('yjs_updates.update is not a BLOB');
+  }
+
+  return value;
+}
+
+/** Delete set апдейта в виде, пригодном для `Y.equalDeleteSets` (сравнение на байтах). */
+export function deleteSetOf(update: Uint8Array): ReturnType<typeof Y.decodeUpdate>['ds'] {
+  return Y.decodeUpdate(update).ds;
+}
+
 /** Кладёт снапшот с явными `applied_seq` и `etag` — стартовое состояние сценария. */
 export async function seedSnapshot(
   database: Db,
@@ -360,6 +488,17 @@ function traceTag(sql: string): string | null {
 
   if (/UPDATE yjs_snapshot/.test(sql) && /SET applied_seq/.test(sql)) {
     return 'snapshot:applied';
+  }
+
+  // Шаг `delete-set` (E5-S1, AC2): перезапись байтов носителя DS-строки и вставка
+  // новой DS-строки. Оба отличаются от обычных записями tail'а: `UPDATE` трогает
+  // только колонку `update`, а `INSERT` ставит оба флага литералами (0, 0).
+  if (/UPDATE yjs_updates\s+SET "update" = \?/.test(sql)) {
+    return 'delete-set';
+  }
+
+  if (/INSERT INTO yjs_updates[\s\S]*VALUES \(\?, \?, \?, \?, 0, 0\)/.test(sql)) {
+    return 'delete-set';
   }
 
   if (/DELETE FROM yjs_updates/.test(sql)) {

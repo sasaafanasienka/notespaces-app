@@ -1,11 +1,16 @@
 /**
- * Сборка документа из снапшота и tail'а (AC6; AD-27, AD-35).
+ * Сборка документа из снапшота и tail'а (AC6; AD-27, AD-35; E5-S1, AC6).
  *
  * Проверяются четыре источника истины и их отсутствие:
- * - снапшот + tail — оба применяются, `appliedSeq` = максимум `seq`;
+ * - снапшот + tail — оба применяются, `appliedSeq` = максимум `seq` структурных строк;
  * - только снапшот — документ из него, tailCount 0;
  * - только tail — документ из tail'а, снапшота нет и он не появляется;
  * - ничего — пустой документ v1 in-memory, без записи «пустого снапшота».
+ *
+ * Плюс случай E5-S1: **DS-строка** (0 структур, непустой delete set) применяется
+ * как обычная строка, но `appliedSeq` не поднимает — она не впитывается в снапшот
+ * никогда. Пришедшая раньше структур паркуется (это делает Yjs), поэтому документ
+ * сходится с эталоном «снапшот + все апдейты в порядке `seq`».
  */
 
 import * as Y from 'yjs';
@@ -14,6 +19,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Db } from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
 
+import { carriesOnlyDeleteSet } from '../../compaction/durableStateVector';
+import { buildDeleteSetFixture } from '../../compaction/__tests__/support';
 import { openNoteDocument } from '../open';
 import { writeSnapshot } from '../../snapshot/snapshotRepository';
 import { appendUpdate } from '../../tail/tailRepository';
@@ -244,6 +251,152 @@ describe('openNoteDocument: снапшот и tail (AC6)', () => {
     expect(opened.doc.getText('title').toString()).toBe('');
     expect(opened.snapshotStateBytes).toBe(0);
     expect(opened.appliedSeq).toBe(0);
+
+    opened.doc.destroy();
+  });
+});
+
+describe('E5-S1 AC6: DS-строка при открытии заметки', () => {
+  /** Нормализованное представление документа: без байтов и без порядка операций. */
+  function normalized(doc: Y.Doc): unknown {
+    return {
+      title: doc.getText('title').toString(),
+      body: doc.getXmlFragment('body').toString(),
+      meta: doc.getMap('meta').toJSON(),
+    };
+  }
+
+  it('applies the delete set row but does not raise appliedSeq from it', async () => {
+    const database = await openDatabase();
+    const fixture = buildDeleteSetFixture();
+
+    // Снапшот уже впитал структуры до seq 2: DS-строка получает seq 3.
+    await writeSnapshot(database.driver, {
+      noteId: NOTE_ID,
+      generation: GENERATION,
+      state: fixture.base,
+      etag: '"ncb1.ds"',
+      lastUsedAt: 1,
+      appliedSeq: 2,
+    });
+    const seq = await appendUpdate(database.driver, {
+      noteId: NOTE_ID,
+      generation: GENERATION,
+      update: fixture.deletion,
+    });
+
+    expect(seq).toBe(3);
+    expect(Y.decodeUpdate(fixture.deletion).structs).toHaveLength(0);
+    expect(carriesOnlyDeleteSet(fixture.deletion)).toBe(true);
+
+    const opened = await openNote(database);
+    const reference = new Y.Doc();
+
+    Y.applyUpdate(reference, fixture.base);
+    Y.applyUpdate(reference, fixture.deletion);
+
+    // Документ тот же, что «снапшот + все апдейты по seq», а граница — 2.
+    expect(normalized(opened.doc)).toEqual(normalized(reference));
+    expect(opened.tailCount).toBe(1);
+    expect(opened.appliedSeq).toBe(2);
+
+    // Повторное применение тех же байтов не меняет ни один корень.
+    const before = normalized(opened.doc);
+
+    Y.applyUpdate(opened.doc, fixture.deletion);
+    expect(normalized(opened.doc)).toEqual(before);
+
+    const again = await openNote(database);
+
+    expect(normalized(again.doc)).toEqual(before);
+    expect(again.appliedSeq).toBe(2);
+
+    opened.doc.destroy();
+    again.doc.destroy();
+    reference.destroy();
+  });
+
+  it('parks a delete set row that arrives before the structures it deletes', async () => {
+    // Источник: клиент, который знает текст и удаляет его часть.
+    const source = new Y.Doc();
+
+    source.clientID = 777;
+    const sourceTitle = source.getText('title');
+
+    sourceTitle.insert(0, 'abcdef');
+    const structureUpdate = Y.encodeStateAsUpdate(source);
+    const knownVector = Y.encodeStateVector(source);
+
+    sourceTitle.delete(0, 3);
+    // 0 структур и delete set: удаление приходит раньше структур, которых касается.
+    const deleteSetUpdate = Y.encodeStateAsUpdate(source, knownVector);
+
+    expect(Y.decodeUpdate(deleteSetUpdate).structs).toHaveLength(0);
+    expect(carriesOnlyDeleteSet(deleteSetUpdate)).toBe(true);
+
+    // Приёмник: снапшот без текста, DS-строка раньше (seq 1), структуры позже (seq 2).
+    const empty = new Y.Doc();
+
+    empty.getMap('meta').set('schemaVersion', 1);
+    empty.getMap('meta').set('noteType', 'TEXT');
+    const emptyState = Y.encodeStateAsUpdate(empty);
+    empty.destroy();
+
+    const database = await openDatabase();
+
+    await writeSnapshot(database.driver, {
+      noteId: NOTE_ID,
+      generation: GENERATION,
+      state: emptyState,
+      etag: null,
+      lastUsedAt: 1,
+      appliedSeq: 0,
+    });
+
+    for (const update of [deleteSetUpdate, structureUpdate]) {
+      await appendUpdate(database.driver, {
+        noteId: NOTE_ID,
+        generation: GENERATION,
+        update,
+      });
+    }
+
+    const opened = await openNote(database);
+
+    expect(opened.doc.getText('title').toString()).toBe('def');
+    expect(opened.tailCount).toBe(2);
+    // Структура — seq 2; DS-строка seq 1 границу не поднимает.
+    expect(opened.appliedSeq).toBe(2);
+
+    const reference = new Y.Doc();
+
+    Y.applyUpdate(reference, emptyState);
+    Y.applyUpdate(reference, structureUpdate);
+    Y.applyUpdate(reference, deleteSetUpdate);
+
+    expect(normalized(opened.doc)).toEqual(normalized(reference));
+
+    opened.doc.destroy();
+    reference.destroy();
+    source.destroy();
+  });
+
+  it('does not apply a quarantined delete set row and does not count it', async () => {
+    const database = await openDatabase();
+    const fixture = buildDeleteSetFixture();
+
+    await appendUpdate(database.driver, {
+      noteId: NOTE_ID,
+      generation: GENERATION,
+      update: fixture.deletion,
+      quarantined: true,
+    });
+
+    const opened = await openNote(database);
+
+    expect(opened.tailCount).toBe(0);
+    expect(opened.appliedSeq).toBe(0);
+    expect(opened.doc.getText('title').toString()).toBe('');
 
     opened.doc.destroy();
   });

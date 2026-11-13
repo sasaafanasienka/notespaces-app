@@ -18,9 +18,11 @@ import { openTestDatabase } from '@/test/database';
 import { writeSnapshot } from '../../snapshot/snapshotRepository';
 
 import { contentBytes } from '../../budget/accounting';
-import { resetContentBudgetState } from '../../budget/eviction';
+import { enforceContentBudget, resetContentBudgetState } from '../../budget/eviction';
 import { appendUpdate } from '../../tail/tailRepository';
 import {
+  appendIncrements,
+  buildDeleteSetFixture,
   buildIncrementAfter,
   failingDriver,
   insertingAfterPendingDriver,
@@ -29,6 +31,7 @@ import {
   runCompaction,
   seedCompactionScenario,
   seedNote,
+  seedSnapshot,
   NOW,
   GENERATION,
   NOTE_ID,
@@ -201,5 +204,47 @@ describe('AC8: учёт бюджета в той же транзакции', () 
 
     expect(snapshot?.state).toEqual(fixture.base);
     expect(snapshot?.appliedSeq).toBe(0);
+  });
+});
+
+describe('E5-S1 AC5: DS-строку не забирает вытеснение (AD-55)', () => {
+  it('keeps the note with a delete set row and evicts the neighbours instead', async () => {
+    const database = await openDatabase();
+    const fixture = buildDeleteSetFixture();
+
+    // Заметка после компакции: снапшот + ровно одна pending DS-строка `acked = 0`.
+    await seedNote(database);
+    await seedSnapshot(database, { state: fixture.base, lastUsedAt: NOW - 100_000 });
+    await appendIncrements(database, [fixture.mixed]);
+    await runCompaction(database, fixture.afterMixed);
+
+    expect((await readTailRows(database)).map(({ seq, acked }) => ({ seq, acked }))).toEqual([
+      { seq: 2, acked: 0 },
+    ]);
+
+    // Соседние старые заметки — материал для вытеснения.
+    await seedStaleNotes(database, ['note-2', 'note-3']);
+
+    // Бюджет меньше объёма пары: вытеснение запускается честно.
+    const outcome = await enforceContentBudget(database.driver, {
+      budgetBytes: 1,
+      now: NOW,
+      openNoteId: null,
+      prefetchBatchActive: false,
+    });
+
+    expect(outcome.skipped).toBe(false);
+    expect(outcome.reason).toBe('evicted');
+    expect(outcome.evictedNotes).toBeGreaterThan(0);
+
+    // DS-строка и снапшот на месте: работает существующий guard `acked = 0`,
+    // второго guard'а под DS-строку не заведено.
+    expect((await readTailRows(database)).map(({ seq, acked }) => ({ seq, acked }))).toEqual([
+      { seq: 2, acked: 0 },
+    ]);
+    expect((await readSnapshotRow(database))?.appliedSeq).toBe(1);
+    expect(await snapshotNoteIds(database)).toContain(NOTE_ID);
+    // Соседей действительно вытеснили — иначе тест доказывал бы «ничего не делали».
+    expect(await snapshotNoteIds(database)).not.toContain('note-2');
   });
 });

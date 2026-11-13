@@ -16,14 +16,18 @@
  * и запись сделала бы строку, которую `readNoteContentState` считала бы
  * `loaded` (E2-S4).
  *
- * `appliedSeq` — максимальный применённый `seq`: `max(snapshot.applied_seq,
- * tail.seq)`. Для пустого документа — 0. Число нужно компакции S5: всё, что
- * ≤ `appliedSeq` и подтверждено, можно впитать в снапшот и удалить.
+ * `appliedSeq` — максимальный применённый `seq` **структурной** строки:
+ * `max(snapshot.applied_seq, tail.seq)`. Для пустого документа — 0. DS-строка
+ * (0 структур, непустой delete set) применяется, но границу не поднимает: она не
+ * впитывается в снапшот никогда, и `applied_seq` для неё — величина другого
+ * смысла (E5-S1, AC6; AD-34). Число нужно компакции S5: всё, что ≤ `appliedSeq` и
+ * подтверждено, можно впитать в снапшот и удалить.
  */
 
 import * as Y from 'yjs';
 
 import { openAppDatabase, type Db } from '../../storage';
+import { carriesOnlyDeleteSet } from '../compaction/durableStateVector';
 import { ensureNonReservedClientId } from '../bridge/clientId';
 import { readSnapshot } from '../snapshot/snapshotRepository';
 import { readTail } from '../tail/tailRepository';
@@ -93,8 +97,18 @@ export async function openNoteDocument(
     }
 
     for (const row of tail) {
+      // Классификация — до применения: DS-строка применяется как все строки, но
+      // границу `appliedSeq` не поднимает (E5-S1, AC6). Она не впитывается в
+      // снапшот никогда, поэтому её номер не означает «впитанное»; подними он
+      // границу — следующая структурная строка с меньшим `seq` выглядела бы уже
+      // впитанной, а `diffUpdate` снова дал бы delete set.
+      const deleteSetOnly = carriesOnlyDeleteSet(row.update);
+
       Y.applyUpdate(doc, row.update);
-      appliedSeq = Math.max(appliedSeq, row.seq);
+
+      if (!deleteSetOnly) {
+        appliedSeq = Math.max(appliedSeq, row.seq);
+      }
     }
   } catch (error) {
     // Нечитаемый снапшот/строка — не «пустой документ»: вернуть частично

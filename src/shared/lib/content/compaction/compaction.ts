@@ -1,9 +1,25 @@
 /**
- * Компакция tail'а по `DURABLE_STATE_VECTOR` (E3-S5, AC1–AC8; AD-5, AD-25,
- * AD-27, AD-34, AD-35, AD-55).
+ * Компакция tail'а по `DURABLE_STATE_VECTOR` (E3-S5, AC1–AC8; E5-S1, AC1–AC5;
+ * AD-5, AD-25, AD-27, AD-34, AD-35, AD-55).
  *
  * Смысл в одном предложении: «подтверждено сервером» становится «сохранено в
  * снапшоте» — и только здесь, и только тогда, когда сервер прислал DV.
+ *
+ * **Критерий расщеплён (поправка AD-34, E5-S1).** Полнота покрытия проверяется по
+ * **структурам**: `readUpdateCoverage(merged, dv).structuresCovered`. Второй
+ * предикат — «delete set подтверждён» — существует, но не выполняется никогда
+ * (state vector не несёт delete set ни одним полем), поэтому он не может быть
+ * условием переноса. Иначе строка с любым удалением не проходила бы критерий ни
+ * при каком DV — это и был измеренный дефект § `E4` (100 строк из 100,
+ * `DV_DOES_NOT_COVER`, снапшот не обновлялся никогда).
+ *
+ * Отсюда — **удаление не выбрасывается**: остаток `Y.diffUpdate(merged, dv)` (0
+ * структур + весь delete set) сохраняется одной pending-строкой `(note_id,
+ * generation)` с `acked = 0` в той же транзакции, а прежние pending DS-строки
+ * сводятся к ней же (носитель — наибольший `seq`). Ни один байт delete set не
+ * получает `acked = 1` (AD-5): удаление остаётся неподтверждённым до появления
+ * носителя доказательства (вариант B, контракт 1.2.0), и это названная цена, а не
+ * недоделка.
  *
  * Порядок и границы, которые нельзя переставить местами:
  *
@@ -16,15 +32,27 @@
  *    транзакции, high-water `maxSeq` фиксируется здесь же, и покрыто ровно
  *    `seq ≤ maxSeq` (AC2). Строка, вставленная после этого чтения, получает
  *    `maxSeq + 1` (нумерация монотонна, см. `sequence.ts`) и не попадает ни в
- *    `acked`, ни в удаление — даже если она «про тот же документ».
- * 3. **Полнота покрытия доказывается, а не предполагается.** `Y.mergeUpdates`
- *    покрытых строк и `Y.diffUpdate(merged, dv)`: если в разнице осталась хоть
- *    одна структура или удаление — `DV_DOES_NOT_COVER`, и тогда нет ни `acked`,
- *    ни снапшота, ни удаления (AC3). Счётчик непокрытых строк уходит в результат.
+ *    `acked`, ни в удаление — даже если она «про тот же документ». DS-строка в
+ *    `maxSeq` не входит вовсе (E5-S1, AC4).
+ * 3. **Полнота покрытия по структурам доказывается, а не предполагается.**
+ *    `Y.mergeUpdates` покрытых строк и `Y.diffUpdate(merged, dv)`: если в разнице
+ *    осталась хоть одна структура — `DV_DOES_NOT_COVER`, и тогда нет ни `acked`,
+ *    ни снапшота, ни удаления, ни DS-строки (AC3). Счётчик непокрытых строк
+ *    уходит в результат.
  * 4. **Всё остальное — одна эксклюзивная транзакция в строгом порядке** (AC4,
- *    AD-25): `acked = 1` → `state` снапшота → `applied_seq`/`last_used_at` →
- *    удаление покрытых и подтверждённых → учёт бюджета (AD-55). Падение на любом
+ *    E5-S1 AC2; AD-25): `acked = 1` → `state` снапшота → `applied_seq`/
+ *    `last_used_at` → запись DS-строки (`delete-set`) → удаление поглощённых
+ *    DS-строк → удаление подтверждённого → учёт бюджета (AD-55). Шагов удаления
+ *    может быть два, и оба идут после `delete-set`: сначала снимаются строки, чьи
+ *    байты уже в носителе, потом — подтверждённые структурные. Падение на любом
  *    шаге откатывает всё: состояние «до» остаётся состоянием «до».
+ *
+ * `applied_seq` — high-water **структурных** строк, а не «максимальный seq пары»:
+ * DS-строка не впитывается в снапшот, поэтому её номер не имеет права задавать
+ * границу. Иначе следующая структурная строка с меньшим `seq` выглядела бы уже
+ * впитанной, а `diffUpdate` снова дал бы delete set — компакция заблокировала бы
+ * себя навсегда. Следствие честно названо: `applied_seq` больше не значит «всё до
+ * N впитано», он значит «структуры до N впитаны» (E5-S1 AC4).
  *
  * Чего здесь нет и почему:
  * - **таймера**. Компакция не «по возрасту», не по расписанию и не по факту
@@ -35,6 +63,9 @@
  *   а `send` вернуть успех — сервер всё равно ничего не закоммитил (AD-5).
  *   Единственное доказательство — DV, поэтому в схеме нет `sent`, а в коде нет
  *   ветки «если отправлено — подтвердить»;
+ * - **второго вида строки**. DS-строка — обычная строка `yjs_updates`, опознаваемая
+ *   по содержимому (0 структур, непустой delete set): ни колонки-флага, ни
+ *   миграции (AC8);
  * - **импорта движка соединений** (AD-27): движок отдаёт байты DV и не решает,
  *   что с ними делать. Контентный слой не открывает соединений и не знает, как
  *   называется кадр, из которого пришли байты.
@@ -59,16 +90,21 @@ import {
   writeSnapshotStateInTransaction,
 } from '../snapshot/snapshotRepository';
 import {
+  deleteAbsorbedInTransaction,
   deleteAckedInTransaction,
   listPending,
   markAckedInTransaction,
+  writeDeleteSetRowInTransaction,
 } from '../tail/tailRepository';
+import type { TailUpdate } from '../tail/types';
 import { computeCoverage, coveredSeqs } from './coverage';
 import {
+  countDeleteSetItems,
   countUncoveredUpdates,
   decodeDurableStateVector,
-  isCoveredByDurableStateVector,
+  extractDeleteSetRemainder,
   mergeTailUpdates,
+  readUpdateCoverage,
 } from './durableStateVector';
 
 /**
@@ -115,13 +151,13 @@ WHERE note_id = ? AND generation = ? AND acked = 1 AND quarantined = 0
 
 /** Почему компакция выполнилась или не выполнилась (AC1–AC6). */
 export type CompactionReason =
-  /** Покрытые апдейты перенесены в снапшот, `applied_seq` поднят (AC4). */
+  /** Покрытые по структурам апдейты перенесены в снапшот, `applied_seq` поднят (AC4). */
   | 'COMPACTED'
   /** DV пришёл с generation, отличной от `notes.note_generation` (AC1). */
   | 'GENERATION_MISMATCH'
-  /** Делать нечего: нет pending или `maxSeq ≤ applied_seq` (AC6). */
+  /** Делать нечего: нет pending, `maxSeq ≤ applied_seq` и сводить DS-строки нечего (AC6). */
   | 'ALREADY_COMPACTED'
-  /** DV не покрывает покрытые строки: ни `acked`, ни снапшота, ни удаления (AC3). */
+  /** DV не покрывает структуры покрытых строк: ни `acked`, ни снапшота, ни записи (AC3). */
   | 'DV_DOES_NOT_COVER'
   /** Байты DV не разбираются: это отказ, а не «сервер ничего не закоммитил» (AC1). */
   | 'INVALID_DURABLE_STATE_VECTOR';
@@ -134,15 +170,15 @@ export type CompactionReason =
  * отказа, где числа нули, потому что база не читалась.
  *
  * `uncoveredUpdates` — не «сколько строк осталось» (это `coveredUpdates`),
- * а ответ на вопрос AC3: сколько строк tail'а DV не покрыл. На успешном пути
- * он 0 по построению.
+ * а ответ на вопрос AC3: сколько строк tail'а DV не покрыл **по структурам**. На
+ * успешном пути он 0 по построению.
  */
 export interface CompactionResult {
   readonly compacted: boolean;
   readonly reason: CompactionReason;
   /** Generation, с которой пришёл DV (эхо аргумента, для трассы и логов). */
   readonly generation: number;
-  /** High-water `max(seq)` покрытых строк; `0` — pending не было. */
+  /** High-water `max(seq)` покрытых **структурных** строк; `0` — их не было. */
   readonly maxSeq: number;
   /**
    * Сколько строк покрытие считает покрытыми: на пути `COMPACTED` — подтверждено
@@ -150,7 +186,7 @@ export interface CompactionResult {
    * было бы покрыто, если бы работу не остановила граница `applied_seq`.
    */
   readonly coveredUpdates: number;
-  /** Сколько строк DV не покрывает (AC3); на успешном пути — 0. */
+  /** Сколько строк DV не покрывает **по структурам** (AC3); на успешном пути — 0. */
   readonly uncoveredUpdates: number;
   /** Сколько строк реально удалено на шаге 4 (AC9). */
   readonly deletedRows: number;
@@ -166,6 +202,21 @@ export interface CompactionResult {
   readonly snapshotBytesBefore: number;
   /** `length(state)` после слияния и бюджетного шага (AC9). */
   readonly snapshotBytesAfter: number;
+  /**
+   * `seq` носителя DS-строки (E5-S1, AC2); `null` — DS-строк нет и остатка нет.
+   *
+   * Носитель — либо прежняя pending DS-строка с наибольшим `seq`, либо (если их
+   * не было и остаток непуст) вновь вставленная строка.
+   */
+  readonly deleteSetRowSeq: number | null;
+  /** `length(update)` носителя после слияния — цена строки (AC2). */
+  readonly deleteSetBytes: number;
+  /** Сколько элементов delete set лежит в носителе (AC2). */
+  readonly deleteSetElements: number;
+  /** Сколько pending DS-строк поглощено носителем в этом проходе (AC2). */
+  readonly absorbedDeleteSetRows: number;
+  /** `true` — носителя не было и он вставлен; `false` — байты перезаписаны (AC2). */
+  readonly deleteSetCreated: boolean;
   /** Длительность вызова, мс (AC9). */
   readonly durationMs: number;
   /** Итог бюджетного шага (AC8); `null` — компакция не выполнялась. */
@@ -201,6 +252,13 @@ export interface CompactWithDurableStateVectorOptions {
   readonly budget?: ContentBudgetOptions;
 }
 
+/** Номер, байты и элементы носителя DS-строки без записи (AC2). */
+interface DeleteSetNumbers {
+  readonly seq: number;
+  readonly bytes: number;
+  readonly elements: number;
+}
+
 /** Отказ: компакция не выполнялась, чисел нет, база не менялась. */
 function refusal(
   reason: CompactionReason,
@@ -221,9 +279,47 @@ function refusal(
     tailBytesAfter: 0,
     snapshotBytesBefore: 0,
     snapshotBytesAfter: 0,
+    deleteSetRowSeq: null,
+    deleteSetBytes: 0,
+    deleteSetElements: 0,
+    absorbedDeleteSetRows: 0,
+    deleteSetCreated: false,
     durationMs: 0,
     eviction: null,
     ...patch,
+  };
+}
+
+/**
+ * Носитель среди прочитанных pending DS-строк: наибольший `seq` (AC2).
+ *
+ * Правило выбора — номер, а не порядок чтения: иначе результат зависел бы от того,
+ * как драйвер вернул строки, и «одна строка» означала бы «какая-то одна».
+ */
+function carrierOf(rows: readonly TailUpdate[]): TailUpdate | null {
+  let carrier: TailUpdate | null = null;
+
+  for (const row of rows) {
+    if (carrier === null || row.seq > carrier.seq) {
+      carrier = row;
+    }
+  }
+
+  return carrier;
+}
+
+/** Числа носителя без записи: их отдаёт путь «делать нечего» (AC2, AC3). */
+function deleteSetNumbersOf(rows: readonly TailUpdate[]): DeleteSetNumbers | null {
+  const carrier = carrierOf(rows);
+
+  if (carrier === null) {
+    return null;
+  }
+
+  return {
+    seq: carrier.seq,
+    bytes: carrier.update.length,
+    elements: countDeleteSetItems(carrier.update),
   };
 }
 
@@ -313,12 +409,16 @@ async function countDeletable(
 }
 
 /**
- * Компакция по durable state vector (E3-S5).
+ * Компакция по durable state vector (E3-S5, E5-S1).
  *
  * Возвращает результат, а не бросает на «нормальных» отказах: несовпадение
- * generation, отсутствие работы, неполное покрытие и нечитаемый DV — это
- * состояния вызова, а не сбои. Исключение остаётся для настоящих поломок (база,
- * нечитаемый снапшот), и в этом случае транзакция откатывается целиком.
+ * generation, отсутствие работы, неполное покрытие по структурам и нечитаемый
+ * DV — это состояния вызова, а не сбои. Исключение остаётся для настоящих поломок
+ * (база, нечитаемый снапшот), и в этом случае транзакция откатывается целиком.
+ *
+ * Хвост, состоящий только из DS-строк, тоже сводится (E5-S1, AC2 edge): это
+ * единственный путь, где запись есть, а `compacted` остаётся `false` —
+ * структурной работы не было, снапшот и `applied_seq` не менялись.
  */
 export async function compactWithDurableStateVector(
   input: CompactWithDurableStateVectorInput,
@@ -358,47 +458,67 @@ export async function compactWithDurableStateVector(
   // поэтому всё, что вставится позже, останется непокрытым.
   const coverage = computeCoverage(await listPending(db.driver, scope));
 
-  if (coverage.maxSeq === 0) {
-    // AC6: pending нет — либо всё уже скомпактировано, либо tail пуст.
-    return refusal('ALREADY_COMPACTED', input.generation, {
-      appliedSeqBefore: await appliedSeqOf(db.driver, scope.noteId, scope.generation),
-      durationMs: Date.now() - startedAt,
-    });
-  }
-
   // Быстрый путь для повторного/устаревшего DV: граница уже не ниже покрытия.
   // Проверка до транзакции — не ради экономии чтения, а ради блокировки: каждый
   // DV приходит на каждый апдейт, и открывать пишущую транзакцию ради ответа
   // «делать нечего» значило бы ставить в очередь писателя чужую работу. Внутри
   // транзакции та же проверка повторяется — уже по актуальному состоянию.
   const appliedSeqBeforeFastPath = await appliedSeqOf(db.driver, scope.noteId, scope.generation);
+  const structuralWork = coverage.maxSeq > appliedSeqBeforeFastPath;
+  // Сводить есть что, если pending DS-строк больше одной. Остаток структурных
+  // строк — часть структурной работы, и он тоже потребует записи.
+  const deleteSetCollapse = coverage.deleteSetRows.length > 1;
 
-  if (coverage.maxSeq <= appliedSeqBeforeFastPath) {
+  if (!structuralWork && !deleteSetCollapse) {
+    // AC6/E5-S1 AC3: ни структурной работы, ни повода свести DS-строки. Одна
+    // DS-строка уже содержит весь delete set пары — это истинный no-op без единой
+    // записи, и именно его проверяет «повторный DV без изменений».
+    const numbers = deleteSetNumbersOf(coverage.deleteSetRows);
+
     return refusal('ALREADY_COMPACTED', input.generation, {
       maxSeq: coverage.maxSeq,
       coveredUpdates: coverage.covered.length,
       appliedSeqBefore: appliedSeqBeforeFastPath,
       appliedSeqAfter: appliedSeqBeforeFastPath,
+      deleteSetRowSeq: numbers?.seq ?? null,
+      deleteSetBytes: numbers?.bytes ?? 0,
+      deleteSetElements: numbers?.elements ?? 0,
       durationMs: Date.now() - startedAt,
     });
   }
 
   const covered = coveredSeqs(coverage);
-  const merged = mergeTailUpdates(coverage.covered.map((row) => row.update));
+  let merged: Uint8Array | null = null;
+  let remainder: Uint8Array | null = null;
 
-  // AC3: полнота покрытия — доказательство, а не надежда. Неполный DV не
-  // оставляет побочных эффектов: до транзакции ничего не писалось.
-  if (!isCoveredByDurableStateVector(merged, input.durableStateVector)) {
-    return refusal('DV_DOES_NOT_COVER', input.generation, {
-      maxSeq: coverage.maxSeq,
-      coveredUpdates: coverage.covered.length,
-      uncoveredUpdates: countUncoveredUpdates(
-        coverage.covered.map((row) => row.update),
-        input.durableStateVector,
-      ),
-      appliedSeqBefore: await appliedSeqOf(db.driver, scope.noteId, scope.generation),
-      durationMs: Date.now() - startedAt,
-    });
+  if (structuralWork) {
+    merged = mergeTailUpdates(coverage.covered.map((row) => row.update));
+
+    // AC3: полнота покрытия **по структурам** — доказательство, а не надежда.
+    // Неполный DV не оставляет побочных эффектов: до транзакции ничего не
+    // писалось. Delete set в остатке — законный результат, а не причина отказа.
+    if (!readUpdateCoverage(merged, input.durableStateVector).structuresCovered) {
+      const numbers = deleteSetNumbersOf(coverage.deleteSetRows);
+
+      return refusal('DV_DOES_NOT_COVER', input.generation, {
+        maxSeq: coverage.maxSeq,
+        coveredUpdates: coverage.covered.length,
+        uncoveredUpdates: countUncoveredUpdates(
+          coverage.covered.map((row) => row.update),
+          input.durableStateVector,
+        ),
+        appliedSeqBefore: appliedSeqBeforeFastPath,
+        appliedSeqAfter: appliedSeqBeforeFastPath,
+        deleteSetRowSeq: numbers?.seq ?? null,
+        deleteSetBytes: numbers?.bytes ?? 0,
+        deleteSetElements: numbers?.elements ?? 0,
+        durationMs: Date.now() - startedAt,
+      });
+    }
+
+    // AC2: остаток «0 структур + весь delete set». `null` — удалений не было
+    // вовсе, и тогда DS-строке взяться не из чего.
+    remainder = extractDeleteSetRemainder(merged, input.durableStateVector);
   }
 
   return db.driver.withExclusiveTransaction(async (tx) => {
@@ -406,15 +526,22 @@ export async function compactWithDurableStateVector(
     // обычное дело (сервер присылает его на каждый апдейт), и читать полмегабайта
     // снапшота ради ответа «делать нечего» незачем.
     const appliedSeqBefore = await appliedSeqOf(tx, scope.noteId, scope.generation);
+    const structural = coverage.maxSeq > appliedSeqBefore;
+    const needsDeleteSetWrite = coverage.deleteSetRows.length > 1 || remainder !== null;
 
     // AC6: устаревший или повторный DV. `applied_seq` не уменьшаем и снапшот не
     // перезаписываем теми же байтами — возвращаем «делать нечего».
-    if (coverage.maxSeq <= appliedSeqBefore) {
+    if (!structural && !needsDeleteSetWrite) {
+      const numbers = deleteSetNumbersOf(coverage.deleteSetRows);
+
       return refusal('ALREADY_COMPACTED', input.generation, {
         maxSeq: coverage.maxSeq,
         coveredUpdates: coverage.covered.length,
         appliedSeqBefore,
         appliedSeqAfter: appliedSeqBefore,
+        deleteSetRowSeq: numbers?.seq ?? null,
+        deleteSetBytes: numbers?.bytes ?? 0,
+        deleteSetElements: numbers?.elements ?? 0,
         durationMs: Date.now() - startedAt,
       });
     }
@@ -423,33 +550,69 @@ export async function compactWithDurableStateVector(
     const tailBytesBefore = await tailBytes(tx, scope.noteId, scope.generation);
     const snapshotBytesBefore = snapshot?.state.length ?? 0;
 
-    // Шаг 1 (AC4): подтверждение покрытых. Строка, пришедшая после DV, сюда не
-    // попадает: её `seq` больше `maxSeq` и в списке отсутствует.
-    await markAckedInTransaction(tx, { ...scope, seqs: covered });
+    if (structural) {
+      if (merged === null) {
+        // Покрытие прочитано до транзакции; сюда попасть можно только если
+        // `merged` не собрали, а граница успела подрасти. Это ошибка вызывающего
+        // кода, а не состояние базы, и молча продолжать нельзя.
+        throw new Error('compaction: covered rows were not merged');
+      }
 
-    // Шаг 2 (AC4): слияние в снапшот. `etag` этим запросом не трогается —
-    // валидатор последнего bootstrap-ответа сохраняется (AD-54).
-    const nextState =
-      snapshot === null
-        ? merged
-        : mergeIntoSnapshotState(snapshot.state, merged);
+      // Шаг 1 (AC4): подтверждение покрытых структур. Строка, пришедшая после DV,
+      // сюда не попадает: её `seq` больше `maxSeq` и в списке отсутствует.
+      await markAckedInTransaction(tx, { ...scope, seqs: covered });
 
-    await writeSnapshotStateInTransaction(tx, { ...scope, state: nextState, lastUsedAt: now });
+      // Шаг 2 (AC4): слияние в снапшот. `etag` этим запросом не трогается —
+      // валидатор последнего bootstrap-ответа сохраняется (AD-54).
+      const nextState =
+        snapshot === null
+          ? merged
+          : mergeIntoSnapshotState(snapshot.state, merged);
 
-    // Шаг 3 (AC4): граница покрытия и «использованность» — до удаления. Падение
-    // здесь оставляет и строки, и старый снапшот (откат), а не «снапшот без
-    // материала».
-    await markSnapshotAppliedInTransaction(tx, {
-      ...scope,
-      appliedSeq: coverage.maxSeq,
-      lastUsedAt: now,
-    });
+      await writeSnapshotStateInTransaction(tx, { ...scope, state: nextState, lastUsedAt: now });
 
-    // Шаг 4 (AC4): только покрытые и подтверждённые. Условия `acked = 1 AND
+      // Шаг 3 (AC4): граница покрытия и «использованность» — до записи DS-строки и
+      // до удаления. Падение здесь оставляет и строки, и старый снапшот (откат), а
+      // не «снапшот без материала». `appliedSeq` — high-water **структур**:
+      // DS-строки в `coverage.maxSeq` не входят (E5-S1, AC4).
+      await markSnapshotAppliedInTransaction(tx, {
+        ...scope,
+        appliedSeq: coverage.maxSeq,
+        lastUsedAt: now,
+      });
+    }
+
+    // Шаг 4 (E5-S1, AC2): delete set не выбрасывается. Остаток и прежние pending
+    // DS-строки сливаются в одну строку — в той же транзакции, между снапшотом и
+    // удалением: `Y.diffUpdate` уже отработал на шаге проверки структур, поэтому
+    // здесь только запись. Носитель — наибольший `seq`, его номер не
+    // пересчитывается; если носителя не было, строка вставляется с
+    // `nextSequence(max(seq) пары, applied_seq)`.
+    const deleteSetWrite = needsDeleteSetWrite
+      ? await writeDeleteSetRowInTransaction(tx, {
+          ...scope,
+          remainder,
+          deleteSetRows: coverage.deleteSetRows,
+        })
+      : null;
+
+    // Шаг 5 (E5-S1, AC2): удаление поглощённых. Строго после записи носителя —
+    // иначе падение между шагами потеряло бы delete set, который уже «в носителе»
+    // только по мнению вызывающего (AD-5).
+    if (deleteSetWrite !== null) {
+      await deleteAbsorbedInTransaction(tx, { ...scope, seqs: deleteSetWrite.absorbedSeqs });
+    }
+
+    // Шаг 6 (AC4): только покрытые и подтверждённые. Условия `acked = 1 AND
     // quarantined = 0` продублированы в SQL репозитория, поэтому даже ошибка в
-    // списке не удалит неотправленное.
-    const deletedRows = await countDeletable(tx, scope, covered);
-    await deleteAckedInTransaction(tx, { ...scope, seqs: covered });
+    // списке не удалит неотправленное. DS-строка сюда попасть не может: она не
+    // получает `acked` (AD-5), и `coverage.covered` её не содержит.
+    let deletedRows = 0;
+
+    if (structural) {
+      deletedRows = await countDeletable(tx, scope, covered);
+      await deleteAckedInTransaction(tx, { ...scope, seqs: covered });
+    }
 
     const tailBytesAfter = await tailBytes(tx, scope.noteId, scope.generation);
     // Читается до бюджетного шага: `applied_seq` — результат компакции, а не
@@ -457,12 +620,13 @@ export async function compactWithDurableStateVector(
     // ответом на «до какого seq снапшот впитал tail» на момент компакции.
     const appliedSeqAfter = await appliedSeqOf(tx, scope.noteId, scope.generation);
 
-    // Шаг 5 (AC8): учёт объёма в той же транзакции. Заметка, которую только что
+    // Шаг 7 (AC8): учёт объёма в той же транзакции. Заметка, которую только что
     // скомпактили, добавляется в защищённые на этот проход: вытеснять её сейчас
     // значило бы сразу после подтверждения убрать единственную локальную копию
     // контента — «заметка пропала» (AD-55). `last_used_at = now` делает её самой
     // свежей и без этого, но защита не должна зависеть от порядка LRU. Открытая
-    // заметка и строки `acked = 0` защищены guard'ами E2-S6.
+    // заметка и строки `acked = 0` защищены guard'ами E2-S6 — и DS-строка тоже:
+    // она `acked = 0`, второго guard'а не заводится (E5-S1, AC5).
     const eviction = await enforceContentBudgetInTransaction(tx, {
       now,
       ...options.budget,
@@ -472,9 +636,19 @@ export async function compactWithDurableStateVector(
       ],
     });
 
+    const deleteSetNumbers = deleteSetWrite === null
+      ? deleteSetNumbersOf(coverage.deleteSetRows)
+      : {
+          seq: deleteSetWrite.carrierSeq,
+          bytes: deleteSetWrite.bytes,
+          elements: countDeleteSetItems(deleteSetWrite.update),
+        };
+
     return {
-      compacted: true,
-      reason: 'COMPACTED' as const,
+      // `compacted` — про структурную работу: свод DS-строк без структурной
+      // работы честно отвечает `false` и `ALREADY_COMPACTED` (E5-S1, AC2 edge).
+      compacted: structural,
+      reason: structural ? ('COMPACTED' as const) : ('ALREADY_COMPACTED' as const),
       generation: input.generation,
       maxSeq: coverage.maxSeq,
       coveredUpdates: coverage.covered.length,
@@ -486,6 +660,11 @@ export async function compactWithDurableStateVector(
       tailBytesAfter,
       snapshotBytesBefore,
       snapshotBytesAfter: await snapshotBytes(tx, scope.noteId, scope.generation),
+      deleteSetRowSeq: deleteSetNumbers?.seq ?? null,
+      deleteSetBytes: deleteSetNumbers?.bytes ?? 0,
+      deleteSetElements: deleteSetNumbers?.elements ?? 0,
+      absorbedDeleteSetRows: deleteSetWrite?.absorbedSeqs.length ?? 0,
+      deleteSetCreated: deleteSetWrite?.created === true,
       durationMs: Date.now() - startedAt,
       eviction,
     };

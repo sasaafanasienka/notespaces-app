@@ -21,14 +21,20 @@ import { openTestDatabase } from '@/test/database';
 import { openNoteDocument } from '../../document/open';
 import { appendUpdate } from '../../tail/tailRepository';
 import { createTitleWriter } from '../../title/titleWriter';
-import { isCoveredByDurableStateVector } from '../durableStateVector';
+import { isCoveredByDurableStateVector, readUpdateCoverage } from '../durableStateVector';
 import {
+  appendIncrements,
+  buildDeleteSetFixture,
   buildIncrementAfter,
+  deleteSetOf,
   insertingAfterPendingDriver,
   openFrom,
   readNoteTitle,
+  readUpdateAt,
   runCompaction,
   seedCompactionScenario,
+  seedNote,
+  seedSnapshot,
   GENERATION,
   NOTE_ID,
 } from './support';
@@ -178,5 +184,93 @@ describe('AC7: заголовок после компакции пересчит
 
     writer.dispose();
     opened.doc.destroy();
+  });
+});
+
+describe('E5-S1 AC7: эквивалентность «снапшот + DS-строка» ≡ «снапшот + исходные строки»', () => {
+  it('keeps the document and the delete set identical after a compaction with deletions', async () => {
+    const database = await openDatabase();
+    const fixture = buildDeleteSetFixture();
+    const order = [
+      fixture.mixed,
+      fixture.deletion,
+      fixture.deletion2,
+      fixture.structural1,
+      fixture.structural2,
+    ];
+
+    await seedNote(database);
+    await seedSnapshot(database, { state: fixture.base });
+    await appendIncrements(database, order);
+
+    // Эталон: основа и все исходные строки в порядке `seq`.
+    const reference = new Y.Doc();
+
+    Y.applyUpdate(reference, fixture.base);
+    for (const update of order) {
+      Y.applyUpdate(reference, update);
+    }
+
+    // Исходный delete set — объединение delete set'ов всех строк, на байтах.
+    const expectedDeleteSet = Y.mergeDeleteSets(order.map((update) => deleteSetOf(update)));
+
+    const before = await readDocument(database);
+    const result = await runCompaction(database, fixture.full);
+
+    expect(result).toMatchObject({
+      compacted: true,
+      reason: 'COMPACTED',
+      maxSeq: 5,
+      coveredUpdates: 3,
+      uncoveredUpdates: 0,
+      deletedRows: 3,
+      appliedSeqAfter: 5,
+    });
+
+    const after = await readDocument(database);
+
+    // Документ тот же: `title`, `body` и `meta`.
+    expect(normalized(after.doc)).toEqual(normalized(before.doc));
+    expect(normalized(after.doc)).toEqual(normalized(reference));
+
+    // Разница состояний пуста в обе стороны **по структурам**: delete set в
+    // сравнение состояний не входит (он не часть state vector).
+    const afterState = Y.encodeStateAsUpdate(after.doc);
+    const referenceState = Y.encodeStateAsUpdate(reference);
+
+    expect(
+      readUpdateCoverage(afterState, Y.encodeStateVector(reference)).structuresCovered,
+    ).toBe(true);
+    expect(
+      readUpdateCoverage(referenceState, Y.encodeStateVector(after.doc)).structuresCovered,
+    ).toBe(true);
+
+    // Delete set не потерян и не выдуман: он сверяется на байтах апдейтов, а не на
+    // документах — GC документа укорачивает delete set и сделал бы проверку ложной.
+    expect(after.tailCount).toBe(1);
+
+    const carrierSeq = result.deleteSetRowSeq;
+
+    expect(carrierSeq).not.toBeNull();
+
+    const carrier = await readUpdateAt(database, carrierSeq ?? 0);
+
+    expect(Y.equalDeleteSets(deleteSetOf(carrier), expectedDeleteSet)).toBe(true);
+    expect(Y.decodeUpdate(carrier).structs).toHaveLength(0);
+
+    // Повторная компакция с тем же DV документ не меняет.
+    const again = await runCompaction(database, fixture.full);
+
+    expect(again.compacted).toBe(false);
+    expect(again.reason).toBe('ALREADY_COMPACTED');
+
+    const afterAgain = await readDocument(database);
+
+    expect(normalized(afterAgain.doc)).toEqual(normalized(after.doc));
+
+    before.doc.destroy();
+    after.doc.destroy();
+    afterAgain.doc.destroy();
+    reference.destroy();
   });
 });

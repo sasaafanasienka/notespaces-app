@@ -62,3 +62,37 @@ export interface ReadTailInput extends TailScope {
 export interface QuarantineTailInput extends TailSeqScope {
   readonly reason: TailQuarantineReason;
 }
+
+/**
+ * Вход записи pending DS-строки (E5-S1, AC2).
+ *
+ * `remainder` — `Y.diffUpdate(merged, dv)` структурных строк, когда он не пуст:
+ * 0 структур и весь delete set (`null` — остатка нет). `deleteSetRows` — pending
+ * DS-строки пары, отобранные общим классификатором по содержимому: репозиторий не
+ * заводит второго правила «это delete set», он только сливает и пишет.
+ */
+export interface WriteDeleteSetRowInput extends TailScope {
+  /** Остаток delete set структурных строк; `null` — подтверждать нечего. */
+  readonly remainder: Uint8Array | null;
+  /** Pending DS-строки пары (носитель и поглощаемые), порядок не важен. */
+  readonly deleteSetRows: readonly TailUpdate[];
+}
+
+/**
+ * Результат записи DS-строки (E5-S1, AC2).
+ *
+ * Числа отдаются наружу, чтобы отчёт и замер `[Q1]` не угадывали: номер носителя,
+ * его байты, сколько строк поглощено и создана ли строка или переписана.
+ */
+export interface DeleteSetRowWrite {
+  /** `true` — строка вставлена (носителя не было), `false` — байты перезаписаны. */
+  readonly created: boolean;
+  /** `seq` носителя: вставленного или прежнего (не пересчитывается). */
+  readonly carrierSeq: number;
+  /** `seq` поглощённых строк — вход их удаления в той же транзакции. */
+  readonly absorbedSeqs: readonly number[];
+  /** Итоговые байты носителя (после `Y.mergeUpdates`). */
+  readonly update: Uint8Array;
+  /** `length(update)` — то, что учитывает бюджет (AD-55). */
+  readonly bytes: number;
+}
