@@ -16,6 +16,16 @@
  * как «неотправленная правка навсегда». Кадр при этом кодируется кодеком S1
  * (`encodeSyncUpdate` + `encodeClientFrame`), а не считается «на глазок», и в
  * сокет не уходит ни байта.
+ *
+ * Предел документа (E4-S5, AC2). Локальная правка обязана упираться в тот же
+ * предел, что и входящая: правка, после которой документ стал бы больше
+ * `PROTOCOL_LIMITS.maxEncodedDocumentBytes`, не применяется и не пишется, иначе
+ * `Y.Doc` разошёлся бы с лимитом, а пользователь не узнал бы причину. Проверка
+ * стоит **до** `Y.applyUpdate` и до `appendUpdate` — поэтому она не внутри
+ * `commitLocalUpdate`: к моменту его вызова документ уже изменён, а откат
+ * означал бы «применили и передумали». Один вызов `readLocalDocumentLimit` перед
+ * применением закрывает это требование; измерение — общее
+ * (`document/measure.ts`), второго нет.
  */
 
 import type * as Y from 'yjs';
@@ -26,6 +36,7 @@ import { encodeClientFrame } from '../../../../protocol/frames';
 import { encodeSyncUpdate } from '../../../../protocol/sync';
 import { openAppDatabase, type Db } from '../../storage';
 import { ContentError } from '../bootstrap';
+import { measureDocumentWithUpdate } from '../document/measure';
 import { getTitleWriter, type TitleWriter } from '../title/titleWriter';
 import { appendUpdate } from './tailRepository';
 
@@ -61,6 +72,42 @@ export interface CommitLocalUpdateResult {
   readonly seq: number;
   /** `true` — кадр принят сокетом; `false` — строка ждёт следующего соединения. */
   readonly sent: boolean;
+}
+
+/**
+ * Чем кончилась проверка предела для ещё не применённой локальной правки (AC2).
+ *
+ * `documentBytes === null` — байты не применяются (испорченный апдейт): это не
+ * отказ по размеру, и решение остаётся за вызывающим (на пути моста апдейт
+ * просто не применится). `exceeded` — документ после апдейта стал бы больше
+ * `limitBytes`, и правку нельзя ни применять, ни писать.
+ */
+export interface LocalDocumentLimit {
+  /** Размер документа после апдейта; `null` — байты не применяются. */
+  readonly documentBytes: number | null;
+  /** Предел контракта: `PROTOCOL_LIMITS.maxEncodedDocumentBytes`, второй константы нет. */
+  readonly limitBytes: number;
+  /** `true` — апдейт вывел бы документ за предел. */
+  readonly exceeded: boolean;
+}
+
+/**
+ * Проверяет предел документа для локальной правки **до** её применения (AC2).
+ *
+ * Это единственное измерение размера: функция общая с входящим путём
+ * (`document/measure.ts`), а не вторая реализация. Сравнение с лимитом живёт
+ * здесь, а не в `entities`: лимит — понятие контентного слоя, и число берётся из
+ * `PROTOCOL_LIMITS`, а не подставляется вызывающим.
+ */
+export function readLocalDocumentLimit(doc: Y.Doc, update: Uint8Array): LocalDocumentLimit {
+  const documentBytes = measureDocumentWithUpdate(doc, update);
+  const limitBytes = PROTOCOL_LIMITS.maxEncodedDocumentBytes;
+
+  return {
+    documentBytes,
+    limitBytes,
+    exceeded: documentBytes !== null && documentBytes > limitBytes,
+  };
 }
 
 /**

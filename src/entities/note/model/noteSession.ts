@@ -44,6 +44,7 @@ import {
   EDITOR_MIRROR_ORIGIN,
   isTerminalUnavailableReason,
   readDocumentSchemaVersion,
+  readLocalDocumentLimit,
   resolveNoteEditability,
   type NoteContentLoadResult,
   type NoteContentState,
@@ -103,30 +104,45 @@ export interface NoteSessionDocumentLimit {
 }
 
 /**
- * Почему апдейт зеркала не применён (E4-S4, AC2; AD-38).
+ * Почему апдейт зеркала не применён (E4-S4, E4-S5, AC2; AD-38).
  *
  * Код, а не строка: мост и тест различают исход по значению, а не разбирают
  * текст. `SCHEMA_UNSUPPORTED` — документ не по схеме этой сборки (главный случай
- * AC2); `NOTE_TYPE_UNSUPPORTED` — заметка не `TEXT` (порт моста для неё не
+ * AC2 S4); `NOTE_TYPE_UNSUPPORTED` — заметка не `TEXT` (порт моста для неё не
  * создаётся, отказ — вторая линия); `SESSION_CLOSED` — сессия уже закрыта, и
- * строка хвоста пережила бы документ, к которому относится.
+ * строка хвоста пережила бы документ, к которому относится;
+ * `DOCUMENT_TOO_LARGE` — правка вывела бы документ за
+ * `PROTOCOL_LIMITS.maxEncodedDocumentBytes` (E4-S5, AC2), и `limitBytes` несёт
+ * ровно предел контракта, а не вторую константу.
  */
 export type NoteMirrorRefusalCode =
   | 'SCHEMA_UNSUPPORTED'
   | 'NOTE_TYPE_UNSUPPORTED'
-  | 'SESSION_CLOSED';
+  | 'SESSION_CLOSED'
+  | 'DOCUMENT_TOO_LARGE';
 
 /**
- * Исход применения апдейта зеркала (E4-S4, AC2).
+ * Исход применения апдейта зеркала (E4-S4, E4-S5, AC2).
  *
  * Отказ — не исключение: путь правки вызывается из обработчика сообщения
  * WebView, и бросать оттуда значило бы менять исход на «что-то сломалось».
  * `applied: false` означает, что документ не тронут: ни структур Yjs, ни строки
- * в `yjs_updates`, ни кадра в сокете.
+ * в `yjs_updates`, ни кадра в сокете. `limitBytes` есть **только** у отказа по
+ * пределу документа — это число экран показывает в существующей полоске, и
+ * различать причины обязательно: у схемы и у закрытой сессии предела нет.
  */
 export type NoteMirrorUpdateResult =
   | { readonly applied: true }
-  | { readonly applied: false; readonly code: NoteMirrorRefusalCode };
+  | {
+      readonly applied: false;
+      readonly code: 'DOCUMENT_TOO_LARGE';
+      /** Предел контракта из `PROTOCOL_LIMITS`, а не вторая константа (E4-S5, AC2). */
+      readonly limitBytes: number;
+    }
+  | {
+      readonly applied: false;
+      readonly code: Exclude<NoteMirrorRefusalCode, 'DOCUMENT_TOO_LARGE'>;
+    };
 
 /**
  * Документ глазами моста WebView (E4-S2; AD-27, AD-43, AD-50).
@@ -158,6 +174,11 @@ export interface NoteSessionEditorDocument {
    * Отказ по схеме стоит **до** применения (E4-S4, AC2; AD-43): неизвестная
    * `meta.schemaVersion` или документ вне v1 возвращают код, а `Y.Doc` остаётся
    * байт-в-байт прежним — правка не «применена и не сохранена», а не применена.
+   * Сразу за ним, тоже до применения, стоит предел документа (E4-S5, AC2):
+   * правка, после которой документ стал бы больше
+   * `PROTOCOL_LIMITS.maxEncodedDocumentBytes`, возвращает `DOCUMENT_TOO_LARGE` с
+   * `limitBytes` и не оставляет ни строки в `yjs_updates`, ни кадра. Порядок
+   * «схема → предел → запись» — часть контракта, а не стиль.
    */
   applyMirrorUpdate(update: Uint8Array): NoteMirrorUpdateResult;
   /** Подписка на живые обновления нативного документа; результат — отписка. */
@@ -998,10 +1019,39 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
             return { applied: false, code: editability.reason };
           }
 
+          // Предел документа (E4-S5, AC2; AD-5, AD-34): та же проверка, что у
+          // входящего апдейта, и то же единственное измерение. Стоит **до**
+          // `Y.applyUpdate` и до `commitLocalUpdate`, поэтому отказ не оставляет
+          // ни строки в `yjs_updates`, ни кадра, а документ остаётся
+          // байт-в-байт прежним — правка не «применена и не сохранена».
+          const limit = readLocalDocumentLimit(doc, update);
+
+          if (limit.exceeded) {
+            const documentLimit: NoteSessionDocumentLimit = {
+              reason: 'DOCUMENT_TOO_LARGE',
+              limitBytes: limit.limitBytes,
+            };
+
+            // Причина — эфемерное состояние экрана (AD-41): существующая
+            // полоска `note-view-document-too-large` рисует её число, второй
+            // полоски и второго текста не заводится (UX-DR2).
+            publishFor(session, { documentLimit });
+
+            return {
+              applied: false,
+              code: 'DOCUMENT_TOO_LARGE',
+              limitBytes: limit.limitBytes,
+            };
+          }
+
           // Владелец контента — нативный документ (AD-27): апдейт зеркала
           // применяется как любая транзакция, но с меткой, чтобы наблюдатель не
           // вернул его зеркалу тем же путём.
           Y.applyUpdate(doc, update, EDITOR_MIRROR_ORIGIN);
+
+          // Успешное применение снимает причину — как и у входящего апдейта:
+          // полоска живёт, пока документ не принял ни одной правки.
+          publishFor(session, { documentLimit: null });
 
           // Правка персистится и уходит в сокет тем же путём, что входящая
           // (AD-5, AD-34): `commitLocalUpdate` пишет строку в `yjs_updates` и

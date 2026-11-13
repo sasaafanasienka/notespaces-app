@@ -18,6 +18,14 @@ export {
   type NoteEditabilityInput,
   type NoteEditabilityReason,
 } from './editability';
+/*
+ * Измерение размера документа после ещё не применённого апдейта (E4-S5, AC1, AC2).
+ *
+ * Одна реализация на два пути — входящий (`receiveRemoteUpdate`) и локальный
+ * (`readLocalDocumentLimit`): две копии разошлись бы молча, а предел документа
+ * один. Поведение перенесённой функции не менялось.
+ */
+export { measureDocumentWithUpdate } from './measure';
 export {
   CHECKLIST_ROOT,
   DOCUMENT_NOTE_TYPES,

@@ -31,7 +31,9 @@
  *
  * Лимит документа (`maxEncodedDocumentBytes`, 512 KiB) проверяется **до записи**
  * и до применения к настоящему документу (E3-S7, AC3; AD-5): апдейт применяется
- * к клону, и `Y.encodeStateAsUpdate(clone).length` сравнивается с лимитом.
+ * к клону, и `Y.encodeStateAsUpdate(clone).length` сравнивается с лимитом. Само
+ * измерение с E4-S5 живёт в `document/measure.ts`: его же зовёт локальный путь
+ * (`tail/outgoing.ts`), второй реализации измерения нет.
  * Поэтому документ сверх лимита не оставляет ни строки в `yjs_updates`, ни
  * изменения в `Y.Doc`: отказ типизирован (`DOCUMENT_TOO_LARGE` с `limitBytes`), а
  * не «применили и не сохранили».
@@ -54,6 +56,7 @@ import { PROTOCOL_LIMITS } from '../../../../protocol/limits';
 import { ProtocolFrameError } from '../../../../protocol/protocolError';
 import { openAppDatabase, type Db } from '../../storage';
 import { ContentError } from '../bootstrap';
+import { measureDocumentWithUpdate } from '../document/measure';
 import { getTitleWriter, type TitleWriter } from '../title/titleWriter';
 import { appendUpdate, quarantine } from './tailRepository';
 import type { TailQuarantineReason } from './types';
@@ -267,40 +270,6 @@ export async function receiveRemoteUpdate(
   (options.titleWriter ?? getTitleWriter()).schedule(input.noteId, input.doc);
 
   return { applied: true, seq };
-}
-
-/**
- * Размер документа, каким он станет после применения `update` (E3-S7, AC3).
- *
- * Апдейт применяется к **клону**: `Y.Doc` контентного слоя — состояние экрана, и
- * проверка лимита не имеет права его изменить. `null` — байты не применяются
- * (испорченный апдейт): это отдельный исход, карантин, а не «слишком большой
- * документ».
- *
- * Клон собирается из `Y.encodeStateAsUpdate(doc)`, а не из снапшота: в
- * документе могут быть уже применённые, но ещё не скомпактированные апдейты, и
- * размер обязан считаться по фактическому состоянию.
- *
- * Цена проверки: каждый входящий апдейт кодирует текущий документ целиком
- * (O(размер документа)), а не только дельту. Публичного API «сколько байт
- * добавит апдейт» у Yjs нет, поэтому более дешёвой честной проверки не
- * существует; для документа в сотни килобайт это заметная работа на JS-потоке.
- * Если замеры на устройстве покажут проблему, следующий шаг — вести размер
- * документа инкрементально в контентном слое, а не ослаблять guard.
- */
-function measureDocumentWithUpdate(doc: Y.Doc, update: Uint8Array): number | null {
-  const candidate = new Y.Doc();
-
-  try {
-    Y.applyUpdate(candidate, Y.encodeStateAsUpdate(doc));
-    Y.applyUpdate(candidate, update);
-
-    return Y.encodeStateAsUpdate(candidate).length;
-  } catch {
-    return null;
-  } finally {
-    candidate.destroy();
-  }
 }
 
 async function appendQuarantined(

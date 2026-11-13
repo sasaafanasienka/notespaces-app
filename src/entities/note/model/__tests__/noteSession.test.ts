@@ -35,6 +35,11 @@ import {
 } from '@/shared/lib/realtime';
 import type { Db, SqlDriver, SqlValue } from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
+import {
+  BODY_BUDGET_SEED,
+  buildBodyBudgetBlocks,
+  createBodyBudgetDocument,
+} from '@/test/fixtures/bodyBudget';
 
 import { FakeWebSocket } from '../../../../test/webSocket';
 import { PROTOCOL_LIMITS } from '../../../../protocol/limits';
@@ -1358,7 +1363,7 @@ describe('createNoteSession: правка из зеркала без сокет�
 });
 
 describe('createNoteSession: лимиты кадра и апдейта (E4-S3, AC3)', () => {
-  it('апдейт сверх 921 600 Б не пишет строки и не отправляет байта', async () => {
+  it('апдейт сверх 921 600 Б отвергается пределом документа раньше лимита кадра', async () => {
     const { harness, database, trace } = await createLocalEditHarness();
     harness.realtime.setSendResult(() => true);
 
@@ -1370,15 +1375,25 @@ describe('createNoteSession: лимиты кадра и апдейта (E4-S3, A
     });
 
     expect(huge.length).toBeGreaterThan(PROTOCOL_LIMITS.maxEncodedUpdateBytes);
+    const before = Y.encodeStateAsUpdate(doc);
 
-    harness.controller.readEditorDocument()?.applyMirrorUpdate(huge);
+    const result = harness.controller.readEditorDocument()?.applyMirrorUpdate(huge);
     await harness.controller.settle();
 
+    // С E4-S5 документный предел (524 288) строже лимита апдейта (921 600), поэтому
+    // отказ приходит от него: порядок «схема → предел → запись» — часть контракта.
+    // Сам лимит кадра не ослаблен: прямой `commitLocalUpdate` по-прежнему отвечает
+    // `MESSAGE_TOO_LARGE` (ordering.test.ts, limits.test.ts).
+    expect(result).toEqual({
+      applied: false,
+      code: 'DOCUMENT_TOO_LARGE',
+      limitBytes: PROTOCOL_LIMITS.maxEncodedDocumentBytes,
+    });
     expect(trace).toEqual([]);
     expect(harness.realtime.sends).toEqual([]);
     expect(await readRows(database)).toEqual([]);
-    // Отказ типизирован кодом контентного слоя, а не строкой на глаз (AD-38).
-    expect(harness.controller.getView().error).toContain('MESSAGE_TOO_LARGE');
+    expect(Array.from(Y.encodeStateAsUpdate(doc))).toEqual(Array.from(before));
+    expect(harness.controller.getView().error).toBeNull();
   });
 
   it('лимиты берутся из PROTOCOL_LIMITS: 921 600 проходит, 921 601 — нет', async () => {
@@ -1712,5 +1727,137 @@ describe('createNoteSession: read-only по схеме не блокирует �
       ?.applyMirrorUpdate(mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '!')));
     expect(result).toEqual({ applied: false, code: 'SCHEMA_UNSUPPORTED' });
     expect(harness.commits).toEqual([]);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* E4-S5: предел документа на локальном пути                           */
+/* ------------------------------------------------------------------ */
+
+/** Документ с 100 КиБ текста § G.1 и схемой v1: ровно то, что AC1 называет «документом». */
+function bodyBudgetTextDocument(): Y.Doc {
+  const doc = createBodyBudgetDocument(buildBodyBudgetBlocks(100 * 1024, BODY_BUDGET_SEED + 100));
+  const meta = doc.getMap('meta');
+  meta.set('schemaVersion', DOCUMENT_SCHEMA_VERSION);
+  meta.set('noteType', 'TEXT');
+
+  return doc;
+}
+
+describe('createNoteSession: предел документа на локальном пути (E4-S5, AC1, AC2)', () => {
+  it('100 КиБ текста: правка принимается, строка и кадр есть, документ далёк от предела', async () => {
+    const doc = bodyBudgetTextDocument();
+    const { harness, database } = await createLocalEditHarness({ doc });
+    harness.realtime.setSendResult(() => true);
+
+    const before = Y.encodeStateAsUpdate(doc).length;
+    const update = mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '!'));
+
+    const result = harness.controller.readEditorDocument()?.applyMirrorUpdate(update);
+    await harness.controller.settle();
+
+    expect(result).toEqual({ applied: true });
+    expect(await readRows(database)).toEqual([{ seq: 1, acked: false }]);
+    expect(harness.realtime.sends).toHaveLength(1);
+
+    const after = Y.encodeStateAsUpdate(doc).length;
+
+    // Правка в документе есть, лимит не близко, вид не изменился (AC1).
+    expect(after).toBeGreaterThan(before);
+    expect(after).toBeLessThan(PROTOCOL_LIMITS.maxEncodedDocumentBytes);
+    // Коэффициент § G.1 для 100 КиБ — 1 350–1 485 Б снапшота на 1 КиБ текста.
+    expect(after / 100).toBeGreaterThanOrEqual(1_350);
+    expect(after / 100).toBeLessThanOrEqual(1_485);
+    expect(harness.controller.getView().documentLimit).toBeNull();
+    expect(harness.controller.getView().editable).toBe(true);
+  });
+
+  it('правка сверх предела: DOCUMENT_TOO_LARGE, 0 строк, 0 кадров, документ прежний', async () => {
+    const limit = PROTOCOL_LIMITS.maxEncodedDocumentBytes;
+    // Документ уже почти у предела; правка добавляет больше, чем осталось.
+    const doc = makeDocument('Заголовок', ['x'.repeat(limit - 100_000)]);
+    const { harness, database, trace } = await createLocalEditHarness({ doc });
+    harness.realtime.setSendResult(() => true);
+
+    const before = Y.encodeStateAsUpdate(doc);
+    expect(before.length).toBeLessThan(limit);
+
+    const extra = limit - before.length + 1_024;
+    const update = mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, 'x'.repeat(extra)));
+
+    // Апдейт сам по себе в лимит кадра влезает: отказ обязан прийти от предела документа.
+    expect(update.length).toBeLessThan(PROTOCOL_LIMITS.maxEncodedUpdateBytes);
+
+    const result = harness.controller.readEditorDocument()?.applyMirrorUpdate(update);
+    await harness.controller.settle();
+
+    // AC2: отказ типизирован и несёт ровно предел контракта.
+    expect(result).toEqual({
+      applied: false,
+      code: 'DOCUMENT_TOO_LARGE',
+      limitBytes: limit,
+    });
+    // Ни строки, ни кадра: проверка стоит до записи и до применения.
+    expect(trace).toEqual([]);
+    expect(await readRows(database)).toEqual([]);
+    expect(harness.realtime.sends).toEqual([]);
+    // Документ байт-в-байт прежний: правка не «применена и не сохранена».
+    expect(Array.from(Y.encodeStateAsUpdate(doc))).toEqual(Array.from(before));
+
+    // Причина дошла до снимка экрана: существующая полоска рисует это число.
+    const view = harness.controller.getView();
+    expect(view.documentLimit).toEqual({ reason: 'DOCUMENT_TOO_LARGE', limitBytes: limit });
+    expect(view.phase).toBe('ready');
+    expect(view.editable).toBe(true);
+    expect(view.blocks.length).toBeGreaterThan(0);
+    expect(view.error).toBeNull();
+  });
+
+  it('следующая правка в пределах проходит и снимает причину', async () => {
+    const limit = PROTOCOL_LIMITS.maxEncodedDocumentBytes;
+    const doc = makeDocument('Заголовок', ['x'.repeat(limit - 100_000)]);
+    const { harness, database } = await createLocalEditHarness({ doc });
+    harness.realtime.setSendResult(() => true);
+
+    harness.controller.readEditorDocument()?.applyMirrorUpdate(
+      mirrorEdit(doc, (mirror) => {
+        appendToFirstParagraph(mirror, 'x'.repeat(limit));
+      }),
+    );
+    await harness.controller.settle();
+    expect(harness.controller.getView().documentLimit).not.toBeNull();
+    expect(await readRows(database)).toEqual([]);
+
+    const small = mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '?'));
+    const result = harness.controller.readEditorDocument()?.applyMirrorUpdate(small);
+    await harness.controller.settle();
+
+    expect(result).toEqual({ applied: true });
+    expect(await readRows(database)).toEqual([{ seq: 1, acked: false }]);
+    expect(harness.controller.getView().documentLimit).toBeNull();
+  });
+
+  it('схема проверяется раньше предела: чужой документ отвергается кодом схемы', async () => {
+    const limit = PROTOCOL_LIMITS.maxEncodedDocumentBytes;
+    const doc = makeSchemaDocument(2, 'Заголовок', ['x'.repeat(limit - 100_000)]);
+    const { harness, database } = await createLocalEditHarness({ doc });
+    harness.realtime.setSendResult(() => true);
+
+    const before = Y.encodeStateAsUpdate(doc);
+    // Правка заведомо вывела бы документ за предел — и всё равно отказ по схеме.
+    const update = mirrorEdit(doc, (mirror) => {
+      appendToFirstParagraph(mirror, 'x'.repeat(limit));
+    });
+
+    const result = harness.controller.readEditorDocument()?.applyMirrorUpdate(update);
+    await harness.controller.settle();
+
+    expect(result).toEqual({ applied: false, code: 'SCHEMA_UNSUPPORTED' });
+    expect(await readRows(database)).toEqual([]);
+    expect(harness.realtime.sends).toEqual([]);
+    expect(Array.from(Y.encodeStateAsUpdate(doc))).toEqual(Array.from(before));
+    // Предел при этом не «занимает» полоску: причина схемы — своя.
+    expect(harness.controller.getView().documentLimit).toBeNull();
+    expect(harness.controller.getView().readOnlyReason).toBe('SCHEMA_UNSUPPORTED');
   });
 });

@@ -189,9 +189,11 @@ export {
 } from './bridge';
 export {
   commitLocalUpdate,
+  readLocalDocumentLimit,
   type CommitLocalUpdateInput,
   type CommitLocalUpdateOptions,
   type CommitLocalUpdateResult,
+  type LocalDocumentLimit,
 } from './tail/outgoing';
 export {
   receiveRemoteUpdate,
