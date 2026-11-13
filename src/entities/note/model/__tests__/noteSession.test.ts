@@ -263,6 +263,23 @@ describe('createNoteSession: локальные данные раньше сет
     expect(harness.controller.getView().connection).toBe('connected');
   });
 
+  it('без userId не открывает сокет и зовёт повтор сессии, а с userId доходит до соединения', async () => {
+    const recoverPrincipal = vi.fn(async () => undefined);
+    const harness = createHarness({ overrides: { recoverPrincipal } });
+
+    await harness.controller.activate(activation({ userId: null }));
+
+    expect(harness.realtime.opens).toEqual([]);
+    expect(recoverPrincipal).toHaveBeenCalledTimes(1);
+    expect(harness.controller.getView().connection).toBe('offline');
+
+    await harness.controller.activate(activation({ userId: 'u1' }));
+
+    expect(harness.realtime.opens).toEqual([
+      { userId: 'u1', noteId: 'n1', enabled: true, sessionState: 'AUTHENTICATED' },
+    ]);
+  });
+
   it('живой апдейт документа меняет заголовок и тело без перезагрузки (AC3)', async () => {
     const doc = makeDocument('до', ['абзац']);
     const harness = createHarness({ doc });

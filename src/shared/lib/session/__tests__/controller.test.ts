@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createApiClient, type HttpTransport } from '@/shared/api';
+import { createApiClient, type HttpResponse, type HttpTransport } from '@/shared/api';
 import { FakeTransport, type FakeStep } from '@/shared/api/__tests__/fakeTransport';
 import { openTestDatabase } from '@/test/database';
 import type { Db } from '@/shared/lib/storage';
@@ -8,7 +8,9 @@ import { count, insertMany } from '@/shared/lib/storage';
 import { createSessionApi } from '../api';
 import {
   createSessionController,
+  type SessionAppState,
   type SessionController,
+  type SessionRetryTimers,
 } from '../controller';
 import type { SessionTokenPair } from '../api';
 import { TOKEN_KEYS, type TokenKey, type TokenVault } from '../vault/types';
@@ -105,11 +107,48 @@ interface Harness {
 
 let clock = 1_700_000_000_000;
 
+const idleTimers: SessionRetryTimers = {
+  setInterval: () => 0,
+  clearInterval: () => undefined,
+};
+
+function createManualTimers(): {
+  readonly timers: SessionRetryTimers;
+  delay: () => number | null;
+  fire: () => void;
+} {
+  let scheduled: { ms: number; fn: () => void } | null = null;
+
+  return {
+    timers: {
+      setInterval(fn, ms) {
+        scheduled = { ms, fn };
+        return 1;
+      },
+      clearInterval() {
+        scheduled = null;
+      },
+    },
+    delay: () => scheduled?.ms ?? null,
+    fire() {
+      scheduled?.fn();
+    },
+  };
+}
+
+async function settle(): Promise<void> {
+  for (let step = 0; step < 8; step += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
 function createHarness(options: {
   steps?: readonly FakeStep[];
   vault?: MemoryVault;
   openDatabase?: () => Promise<Db>;
   requestIds?: string[];
+  timers?: SessionRetryTimers;
+  appState?: SessionAppState;
 } = {}): Harness {
   const transport = new FakeTransport(options.steps ?? []);
   const vault = options.vault ?? createMemoryVault();
@@ -137,6 +176,9 @@ function createHarness(options: {
       }),
     now: () => clock,
     createRequestId: () => requestIds.shift() ?? 'request-fallback',
+    // Без этого `DEGRADED` оставляет живой `setInterval`, и vitest не выходит.
+    timers: options.timers ?? idleTimers,
+    appState: options.appState,
   });
 
   holder.controller = controller;
@@ -444,6 +486,168 @@ describe('session controller: single-flight refresh (AC3)', () => {
   });
 });
 
+describe('session controller: повтор, пока userId пуст (E3H-S1)', () => {
+  it('repeats refresh on a 5000 ms timer and keeps requestId inside the window', async () => {
+    const manual = createManualTimers();
+    const { controller, transport } = createHarness({
+      steps: [{ fail: 'network' }, { fail: 'network' }, { fail: 'network' }],
+      vault: createMemoryVault(storedTokens()),
+      requestIds: ['request-1', 'request-2'],
+      timers: manual.timers,
+    });
+
+    await controller.bootstrap();
+    expect(controller.getSnapshot()).toMatchObject({ state: 'DEGRADED', userId: null });
+    expect(manual.delay()).toBe(5000);
+
+    clock += 10_000;
+    manual.fire();
+    await settle();
+
+    clock += 21_000;
+    manual.fire();
+    await settle();
+
+    const requestIds = transport.requests.map(
+      (request) => (JSON.parse(request.body ?? '{}') as { requestId?: string }).requestId,
+    );
+
+    expect(requestIds).toEqual(['request-1', 'request-1', 'request-2']);
+  });
+
+  it('retries GET /me after the one-shot restore fails and does not rotate the pair', async () => {
+    const manual = createManualTimers();
+    const { controller, transport } = createHarness({
+      steps: [
+        { fail: 'network' },
+        jsonStep(200, pair('rotated')),
+        problemStep(500, 'INTERNAL'),
+        jsonStep(200, USER),
+      ],
+      vault: createMemoryVault(storedTokens()),
+      timers: manual.timers,
+    });
+
+    await controller.bootstrap();
+    expect(controller.getSnapshot()).toMatchObject({ state: 'DEGRADED', userId: null });
+
+    manual.fire();
+    await settle();
+
+    expect(controller.getSnapshot()).toMatchObject({
+      state: 'AUTHENTICATED',
+      userId: null,
+    });
+
+    manual.fire();
+    await settle();
+
+    expect(controller.getSnapshot()).toMatchObject({
+      state: 'AUTHENTICATED',
+      userId: USER_ID,
+    });
+    expect(transport.requests.map((request) => requestPath(request.url))).toEqual([
+      '/v1/auth/refresh',
+      '/v1/auth/refresh',
+      '/v1/me',
+      '/v1/me',
+    ]);
+  });
+
+  it('runs the same retry immediately when the app becomes active', async () => {
+    const manual = createManualTimers();
+    const sink: { emit: ((state: string) => void) | null } = { emit: null };
+    const appState: SessionAppState = {
+      currentState: 'background',
+      addEventListener(_type, listener) {
+        sink.emit = listener;
+        return {
+          remove() {
+            sink.emit = null;
+          },
+        };
+      },
+    };
+    const { controller, transport } = createHarness({
+      steps: [{ fail: 'network' }, jsonStep(200, pair('back')), jsonStep(200, USER)],
+      vault: createMemoryVault(storedTokens()),
+      timers: manual.timers,
+      appState,
+    });
+
+    await controller.bootstrap();
+    expect(transport.requests).toHaveLength(1);
+    expect(manual.delay()).toBe(5000);
+
+    sink.emit?.('background');
+    await settle();
+    expect(transport.requests).toHaveLength(1);
+
+    sink.emit?.('active');
+    await settle();
+
+    expect(controller.getSnapshot()).toMatchObject({
+      state: 'AUTHENTICATED',
+      userId: USER_ID,
+    });
+    expect(transport.requests.map((request) => requestPath(request.url))).toEqual([
+      '/v1/auth/refresh',
+      '/v1/auth/refresh',
+      '/v1/me',
+    ]);
+  });
+
+  it('retries refresh while DEGRADED even when userId is already known', async () => {
+    const manual = createManualTimers();
+    const { controller, transport } = createHarness({
+      steps: [
+        jsonStep(200, pair('login')),
+        jsonStep(200, USER),
+        { fail: 'network' },
+        { fail: 'network' },
+      ],
+      timers: manual.timers,
+    });
+
+    await controller.bootstrap();
+    await controller.signIn({ email: 'user@example.com', password: 'secret' });
+    expect(controller.getSnapshot()).toMatchObject({
+      state: 'AUTHENTICATED',
+      userId: USER_ID,
+    });
+
+    await expect(controller.refreshAccess()).rejects.toBeDefined();
+    expect(controller.getSnapshot()).toMatchObject({ state: 'DEGRADED', userId: USER_ID });
+    expect(manual.delay()).toBe(5000);
+
+    const before = transport.requests.length;
+    manual.fire();
+    await settle();
+
+    expect(transport.requests.length).toBe(before + 1);
+    expect(requestPath(transport.requests.at(-1)?.url ?? '')).toBe('/v1/auth/refresh');
+  });
+
+  it('does not schedule a retry after the server rejects the refresh', async () => {
+    const manual = createManualTimers();
+    const { controller, transport } = createHarness({
+      steps: [problemStep(401, 'UNAUTHORIZED')],
+      vault: createMemoryVault(storedTokens()),
+      timers: manual.timers,
+    });
+
+    await controller.bootstrap();
+
+    expect(controller.getSnapshot().state).toBe('REJECTED');
+    expect(manual.delay()).toBeNull();
+
+    manual.fire();
+    await settle();
+
+    expect(transport.requests).toHaveLength(1);
+  });
+});
+
 describe('session controller: epoch and wipe (AC5, AC6)', () => {
   let db: Db | null = null;
 
@@ -658,6 +862,80 @@ describe('session controller: epoch and wipe (AC5, AC6)', () => {
     expect(result).toEqual({ applied: false });
     expect(task).not.toHaveBeenCalled();
     expect((await tableCounts(database)).notes).toBe(0);
+  });
+
+  it('drops a late refresh and /me after signOut without restoring tokens', async () => {
+    const consoleSpies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    const marker = 'me-body-E3H-S1-marker';
+    const gate: { release: ((response: HttpResponse) => void) | null } = { release: null };
+    const transport: HttpTransport = {
+      request(request) {
+        if (request.url.includes('/auth/refresh')) {
+          return new Promise<HttpResponse>((resolve) => {
+            gate.release = resolve;
+          });
+        }
+
+        if (request.url.includes('/me')) {
+          return Promise.resolve({
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            text: JSON.stringify({ ...USER, email: marker }),
+          });
+        }
+
+        return Promise.resolve({ status: 204, headers: {}, text: '' });
+      },
+    };
+    const vault = createMemoryVault(storedTokens());
+    const holder: { controller: SessionController | null } = { controller: null };
+    const api = createSessionApi({
+      transport,
+      apiOrigin: ORIGIN,
+      getAccessToken: () => holder.controller?.getAccessToken() ?? null,
+      onUnauthorized: () => holder.controller?.refreshAccess() ?? Promise.resolve(),
+    });
+    const controller = createSessionController({
+      api,
+      vault,
+      openDatabase,
+      now: () => clock,
+      createRequestId: () => 'request-late',
+      timers: idleTimers,
+    });
+    holder.controller = controller;
+
+    const bootstrap = controller.bootstrap();
+
+    for (let step = 0; step < 8 && gate.release === null; step += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+
+    expect(gate.release).not.toBeNull();
+
+    await controller.signOut();
+    gate.release?.({
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      text: JSON.stringify(pair('late-E3H')),
+    });
+    await bootstrap;
+    await settle();
+
+    expect(controller.getSnapshot()).toMatchObject({ state: 'LOGGED_OUT', userId: null });
+    expect(controller.getAccessToken()).toBeNull();
+    expect(vault.store.size).toBe(0);
+
+    const logged = consoleSpies
+      .flatMap((spy) => spy.mock.calls.flat())
+      .map((argument) => (typeof argument === 'string' ? argument : JSON.stringify(argument)))
+      .join('\n');
+
+    expect(logged).not.toContain('access-late-E3H');
+    expect(logged).not.toContain('refresh-late-E3H');
+    expect(logged).not.toContain(marker);
   });
 });
 

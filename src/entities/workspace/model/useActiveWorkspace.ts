@@ -46,14 +46,6 @@ import type {
   UseActiveWorkspaceOptions,
 } from './types';
 
-/**
- * Период повтора refresh в `DEGRADED`, мс.
- *
- * Пять секунд — компромисс: сеть после авиарежима обычно возвращается сразу, а
- * редкие попытки не создают нагрузки и не мешают окну `requestId` (AD-36).
- */
-const DEGRADED_REFRESH_RETRY_MS = 5000;
-
 export function useActiveWorkspace(
   options: UseActiveWorkspaceOptions,
 ): ActiveWorkspaceResult {
@@ -119,26 +111,11 @@ export function useActiveWorkspace(
 
   // Возврат из background: `active` запускает тот же проход с теми же входами
   // (AC6). Отписка — на размонтирование или смену входов.
-  useEffect(() => refresher.start(() => input), [refresher, input]);
-
-  // Восстановление сессии из `DEGRADED`.
   //
-  // Пока сессия `DEGRADED`, сетевых запросов нет вовсе (AC6), поэтому и `401`,
-  // который обычно запускает refresh, не появляется: без явного повтора сессия
-  // осталась бы деградированной и после возврата сети. `refreshAccess`
-  // single-flight и переиспользует `requestId` в окне повтора (AD-36), поэтому
-  // частые попытки не отзывают семейство токенов.
-  useEffect(() => {
-    if (sessionState !== 'DEGRADED') {
-      return;
-    }
-
-    const timer = setInterval(() => {
-      void auth.refreshAccess().catch(() => undefined);
-    }, DEGRADED_REFRESH_RETRY_MS);
-
-    return () => clearInterval(timer);
-  }, [sessionState, auth]);
+  // Повтор сессии (5000 мс, пока `DEGRADED` или `userId` пуст) здесь больше не
+  // живёт: второй таймер сдвинулся бы чаще пяти секунд, а размонтирование
+  // списка останавливало бы восстановление. Владелец — контроллер сессии.
+  useEffect(() => refresher.start(() => input), [refresher, input]);
 
   const view = useMemo(
     () => toActiveWorkspaceView(snapshot, { sessionState }),

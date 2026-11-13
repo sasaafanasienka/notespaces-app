@@ -1102,3 +1102,21 @@ npx vitest run src/protocol/__tests__/limits.test.ts --reporter=verbose
 Скриншот: `evidence/E3-S8-reconnect-1006-fixed.png`. Числа S3.4 выше (663 мс, «нет reconnecting»)
 не переписаны: они верны для кода **до** пост-фикса и оставлены как исходное измерение.
 
+## E3H.1 — сессия после офлайн-старта (2026-11-13)
+
+Release x86_64, `emulator-5554`, процесс не убивался после снятия авиарежима. Заметка
+`01M76023N0PS90WDD974X8DS0A` уже имела локальный снимок (заголовок на экране, длина 12).
+`userId` на диске не хранится: холодный старт в авиарежиме остался `DEGRADED` (баннер
+«Нет связи — доступно только прочитанное»), сокет не открылся.
+
+| Шаг | Наблюдение |
+| --- | --- |
+| авиарежим → force-stop → старт | список на месте, `session-notice-degraded` |
+| открыть заметку со снимком | `note-connection-offline`, заголовок на экране; logcat `[S3.1] connection=offline` `sinceMountMs=123` |
+| снять авиарежим, процесс жив | тот же экран дошёл до `note-connection-connected` («Подключено») |
+| logcat | `connection=connected` `sinceMountMs=112437`, затем короткий `reconnecting` и снова `connected` `sinceMountMs=145891` |
+
+`userId` к моменту `connected` уже был: ранний выход `openRealtime` без `userId` сохранён, отдельного
+дефекта «userId есть, заметка offline» нет. Скриншот:
+`evidence/E3H-S1-offline-start-connected.png`. Числа § S3.1–S3.4 не переписывались.
+

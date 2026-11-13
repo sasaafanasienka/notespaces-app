@@ -20,6 +20,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 
 import { isSessionLocked, isSessionUsable, session } from '@/shared/lib/session';
+import { deviceAppState } from './deviceAppState';
 import type { SessionView } from './types';
 
 /** Текущий снимок сессии с производными флагами для UI. */
@@ -48,6 +49,8 @@ export function useSessionStatus(): SessionView['state'] {
 /** Запускает холодный старт (refresh на старте) один раз. */
 export function useSessionBootstrap(): void {
   useEffect(() => {
+    // Подписка живёт в контроллере: эффект только отдаёт порт `AppState`.
+    session.attachAppState(deviceAppState);
     void session.bootstrap();
   }, []);
 }

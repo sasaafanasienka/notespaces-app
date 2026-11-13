@@ -200,6 +200,12 @@ export interface NoteSessionDeps {
   readonly getEpoch: () => number;
   /** Guard бюджета: открытая заметка не вытесняется (AD-55). */
   readonly setOpenNoteId: (noteId: string | null) => void;
+  /**
+   * Тот же повтор сессии, пока `userId` пуст.
+   *
+   * Своего интервала у заметки нет: таймер один и живёт в контроллере сессии.
+   */
+  readonly recoverPrincipal?: () => Promise<void>;
 }
 
 /** Публичный контроллер открытой заметки (AC8). */
@@ -361,6 +367,13 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
   function openRealtime(session: ActiveSession): void {
     if (session.userId === null) {
       publishFor(session, { connection: connectionForSession(session.sessionState) });
+      // Сокет без `userId` не открывается (AD-33). Повтор — тот же, что у
+      // сессии, не второй интервал.
+      void Promise.resolve()
+        .then(() => deps.recoverPrincipal?.())
+        .catch(() => {
+          // Отказ повтора не логируется: в нём может быть тело ответа (AD-39).
+        });
 
       return;
     }

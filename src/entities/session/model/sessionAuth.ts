@@ -17,4 +17,5 @@ export const sessionAuth: SessionAuth = {
   getAccessToken: () => session.getAccessToken(),
   refreshAccess: () => session.refreshAccess(),
   getEpoch: () => session.getEpoch(),
+  ensurePrincipal: () => session.ensurePrincipal(),
 };

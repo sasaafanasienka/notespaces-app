@@ -68,6 +68,13 @@ export interface OpenNoteAuth {
   refreshAccess(): Promise<void>;
   /** Поколение сессии: его смена закрывает прошлый сокет (AD-36). */
   getEpoch(): number;
+  /**
+   * Повтор сессии, пока `userId` пуст.
+   *
+   * Необязателен: тесты и старые вызывающие открывают заметку без него.
+   * Своего интервала хук не заводит.
+   */
+  ensurePrincipal?(): Promise<void>;
 }
 
 /** Параметры хука (AC6, AC7). */
@@ -193,6 +200,10 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
         appState,
         getEpoch: () => auth.getEpoch(),
         setOpenNoteId,
+        recoverPrincipal:
+          auth.ensurePrincipal === undefined
+            ? undefined
+            : () => auth.ensurePrincipal?.() ?? Promise.resolve(),
       }),
     [client, auth, openDatabase, appState],
   );

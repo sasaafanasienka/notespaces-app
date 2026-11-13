@@ -34,4 +34,6 @@ export interface SessionAuth {
   refreshAccess(): Promise<void>;
   /** Поколение сессии: при смене ответы прошлой сессии не применяются. */
   getEpoch(): number;
+  /** Повтор, пока `userId` пуст. Интервал принадлежит контроллеру сессии. */
+  ensurePrincipal(): Promise<void>;
 }

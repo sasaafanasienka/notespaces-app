@@ -12,6 +12,7 @@
  * два single-flight — то есть ровно тот дефект, от которого защищает AD-36.
  */
 
+import { closeAllRealtime } from '../realtime';
 import { openAppDatabase } from '../storage';
 import { createWiredSessionController, type SessionController } from './controller';
 import { createSecureStoreVault } from './vault/secureStoreVault';
@@ -21,9 +22,11 @@ export {
   createWiredSessionController,
   SessionUnavailableError,
   type EpochWriteResult,
+  type SessionAppState,
   type SessionController,
   type SessionControllerOptions,
   type SessionFailureReason,
+  type SessionRetryTimers,
 } from './controller';
 export {
   INITIAL_SESSION_SNAPSHOT,
@@ -51,4 +54,6 @@ export { SESSION_SCOPED_TABLES, wipeSessionData } from './wipe';
 export const session: SessionController = createWiredSessionController({
   vault: createSecureStoreVault(),
   openDatabase: openAppDatabase,
+  // Сокеты гаснут в шаге `signOut`, до wipe. `wipe.ts` этот импорт не видит.
+  closeSockets: closeAllRealtime,
 });

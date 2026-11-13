@@ -92,6 +92,42 @@ class StaleEpochError extends Error {
   }
 }
 
+/**
+ * Повтор, пока сессия не может открыть сокет.
+ *
+ * Пять секунд — не меньше: второго, более частого таймера нет (E3H-S1, AD-36).
+ * Список этот интервал не держит: размонтирование экрана не должно останавливать
+ * восстановление `userId`.
+ */
+const PRINCIPAL_RETRY_MS = 5000;
+
+/** Планировщик повтора. В приложении — глобальные таймеры, в тестах — ручные. */
+export interface SessionRetryTimers {
+  setInterval(callback: () => void, ms: number): unknown;
+  clearInterval(id: unknown): void;
+}
+
+/**
+ * Минимальный `AppState`.
+ *
+ * Движок не импортирует `react-native`: адаптер живёт в `entities/session`,
+ * тест подставляет объект с этими двумя членами (AD-50).
+ */
+export interface SessionAppState {
+  readonly currentState: string | null;
+  addEventListener(
+    type: 'change',
+    listener: (state: string) => void,
+  ): { remove?: () => void } | undefined;
+}
+
+const defaultRetryTimers: SessionRetryTimers = {
+  setInterval: (callback, ms) => setInterval(callback, ms),
+  clearInterval: (id) => {
+    clearInterval(id as ReturnType<typeof setInterval>);
+  },
+};
+
 export interface SessionControllerOptions {
   readonly api: SessionApi;
   readonly vault: TokenVault;
@@ -102,6 +138,17 @@ export interface SessionControllerOptions {
   readonly createRequestId?: () => string;
   /** Окно повтора refresh; по умолчанию `REFRESH_RETRY_WINDOW_MS` (30 с). */
   readonly retryWindowMs?: number;
+  /**
+   * Закрытие всех сокетов в шаге `signOut`.
+   *
+   * Прямой импорт realtime из этого файла не нужен: синглтон передаёт
+   * `closeAllRealtime` (AD-50). `wipe.ts` realtime не видит.
+   */
+  readonly closeSockets?: () => void;
+  /** `active` запускает тот же повтор, не дожидаясь интервала. */
+  readonly appState?: SessionAppState;
+  /** Таймер повтора; по умолчанию — `setInterval` процесса. */
+  readonly timers?: SessionRetryTimers;
 }
 
 export interface SessionController {
@@ -122,6 +169,13 @@ export interface SessionController {
   signOut(): Promise<void>;
   /** Один заход в single-flight refresh; вызывается и клиентом на `401`. */
   refreshAccess(): Promise<void>;
+  /**
+   * Тот же повтор, пока сокет открыть нельзя: refresh в `DEGRADED`,
+   * `/me` — если пара уже есть, а `userId` ещё нет. Интервала у вызывающего нет.
+   */
+  ensurePrincipal(): Promise<void>;
+  /** Подписка на возврат на экран. Повторный вызов заменяет прошлую. */
+  attachAppState(appState: SessionAppState): void;
   /** Access-токен для заголовка `Authorization`; не сохраняется наружу. */
   getAccessToken(): string | null;
   /** Текущее поколение: каждая исходящая операция запоминает его (AC5). */
@@ -148,6 +202,7 @@ export function createSessionController(
   const now = options.now ?? Date.now;
   const createRequestId = options.createRequestId ?? createUlid;
   const retryWindowMs = options.retryWindowMs ?? REFRESH_RETRY_WINDOW_MS;
+  const timers = options.timers ?? defaultRetryTimers;
 
   let snapshot: SessionSnapshot = INITIAL_SESSION_SNAPSHOT;
   let tokens: StoredTokens | null = null;
@@ -156,10 +211,49 @@ export function createSessionController(
   let lastAttempt: RefreshAttempt | null = null;
   /** Восстановление принципала после DEGRADED → AUTHENTICATED (AD-2, AD-36). */
   let principalRestore: Promise<void> | null = null;
+  /** Один повтор на все входы: интервал, `active`, открытая заметка. */
+  let recoveryInFlight: Promise<void> | null = null;
+  let recoveryTimer: unknown = null;
+  /** `signOut` выключает повтор до `signed-out`, чтобы тик не воскресил токены. */
+  let acceptRecovery = true;
+  let detachAppState: (() => void) | null = null;
 
   const listeners = new Set<() => void>();
 
+  function clearRecoveryTimer(): void {
+    if (recoveryTimer === null) return;
+    timers.clearInterval(recoveryTimer);
+    recoveryTimer = null;
+  }
+
+  /**
+   * Повтор нужен, пока сокет открыть нельзя или refresh так и не прошёл.
+   *
+   * `DEGRADED` с уже известным `userId` тоже: иначе снятие интервала со списка
+   * оставило бы сессию деградированной после возврата сети (E2-S3). `REJECTED`
+   * не повторяется — семейство отозвано (AD-36).
+   */
+  function needsSessionRecovery(): boolean {
+    if (!acceptRecovery) return false;
+    if (snapshot.state === 'DEGRADED') return true;
+    return snapshot.state === 'AUTHENTICATED' && snapshot.userId === null;
+  }
+
+  function syncRecoveryTimer(): void {
+    if (!needsSessionRecovery()) {
+      clearRecoveryTimer();
+      return;
+    }
+
+    if (recoveryTimer !== null) return;
+
+    recoveryTimer = timers.setInterval(() => {
+      void ensurePrincipal();
+    }, PRINCIPAL_RETRY_MS);
+  }
+
   function notify(): void {
+    syncRecoveryTimer();
     // Снимок подписчиков: обработчик может отписаться во время уведомления, и
     // изменение Set прямо в цикле сделало бы набор обхода непредсказуемым.
     for (const listener of Array.from(listeners)) {
@@ -228,9 +322,11 @@ export function createSessionController(
   }
 
   async function performRefresh(): Promise<void> {
+    const epoch = snapshot.epoch;
     const refreshToken = tokens?.refresh ?? null;
 
     if (refreshToken === null || refreshToken.length === 0) {
+      if (epoch !== snapshot.epoch) return;
       dispatch({ type: 'no-session' });
       throw new SessionUnavailableError('no-refresh-token');
     }
@@ -241,7 +337,25 @@ export function createSessionController(
 
     try {
       const pair = await api.refresh({ refreshToken, requestId });
+
+      // Ответ пришёл после logout: токены не возвращаются в vault (AD-36).
+      if (epoch !== snapshot.epoch) return;
+
       await persistTokens(pair);
+
+      if (epoch !== snapshot.epoch) {
+        // Стираем только свою пару. Безусловный clear задел бы вход, который
+        // успел начаться, пока `vault.set` ещё висел.
+        if (
+          tokens?.access === pair.accessToken &&
+          tokens.refresh === pair.refreshToken
+        ) {
+          await clearTokens();
+        }
+
+        return;
+      }
+
       // Успешная ротация закрывает окно: следующий refresh получит новый id.
       lastAttempt = null;
       // `DEGRADED` → `AUTHENTICATED` на первом успешном refresh (AC1):
@@ -253,10 +367,12 @@ export function createSessionController(
       if (wasDegraded && snapshot.userId === null) {
         // Вне single-flight: 401 на `/me` не должен ждать сам себя. Микрозадача,
         // а не таймер: тесты и Hermes одинаково её исполняют.
-        const epoch = snapshot.epoch;
-        void Promise.resolve().then(() => restorePrincipal(epoch));
+        const restoredEpoch = snapshot.epoch;
+        void Promise.resolve().then(() => restorePrincipal(restoredEpoch));
       }
     } catch (error) {
+      if (epoch !== snapshot.epoch) return;
+
       if (isOfflineFailure(error)) {
         // Сеть не ответила: токены и данные остаются, приложение работает
         // локально (AD-36). Повтор внутри окна переиспользует requestId.
@@ -324,6 +440,57 @@ export function createSessionController(
       });
 
     return principalRestore;
+  }
+
+  /**
+   * Один повтор на интервал, возврат на экран и открытую заметку.
+   *
+   * `DEGRADED` идёт в refresh (он сам позовёт `/me`, если принципала нет).
+   * Уже `AUTHENTICATED` без `userId` не ротирует пару каждые 5 с: дыра — в
+   * одноразовом `/me`, и повторяется именно он.
+   */
+  function ensurePrincipal(): Promise<void> {
+    if (!needsSessionRecovery()) return Promise.resolve();
+    if (recoveryInFlight !== null) return recoveryInFlight;
+
+    const epoch = snapshot.epoch;
+
+    recoveryInFlight = runRecovery(epoch).finally(() => {
+      recoveryInFlight = null;
+    });
+
+    return recoveryInFlight;
+  }
+
+  async function runRecovery(epoch: number): Promise<void> {
+    if (epoch !== snapshot.epoch || !needsSessionRecovery()) return;
+
+    if (snapshot.state === 'DEGRADED') {
+      try {
+        await refreshAccess();
+      } catch {
+        // Сеть всё ещё молчит или сервер отказал: состояние уже выставлено.
+      }
+
+      return;
+    }
+
+    if (snapshot.state === 'AUTHENTICATED' && snapshot.userId === null) {
+      await restorePrincipal(epoch);
+    }
+  }
+
+  function attachAppState(appState: SessionAppState): void {
+    detachAppState?.();
+
+    const subscription = appState.addEventListener('change', (state) => {
+      if (state !== 'active') return;
+      void ensurePrincipal();
+    });
+
+    detachAppState = () => {
+      subscription?.remove?.();
+    };
   }
 
   async function establishSession(): Promise<void> {
@@ -443,24 +610,35 @@ export function createSessionController(
 
   async function signOut(): Promise<void> {
     // Поколение инкрементируется ровно один раз и до сети: всё начатое раньше
-    // становится недействительным до применения (AC5, AD-36).
+    // становится недействительным до применения (AC5, AD-36). Сокеты закрываются
+    // в этом же шаге и строго до wipe, иначе кадр пишет в уже стёртую базу.
+    acceptRecovery = false;
+    clearRecoveryTimer();
     setSnapshot({ ...snapshot, epoch: snapshot.epoch + 1 });
 
     try {
-      // Best-effort: отказ сети, `401` или `5xx` не мешают локальному выходу.
-      await api.signOut();
-    } catch {
-      // Отзыв семейства не удался — данные всё равно чистим: logout явный.
-    }
+      try {
+        options.closeSockets?.();
+      } catch {
+        // Сбой закрытия не отменяет локальный выход.
+      }
 
-    await clearTokens();
-    lastAttempt = null;
+      try {
+        // Best-effort: отказ сети, `401` или `5xx` не мешают локальному выходу.
+        await api.signOut();
+      } catch {
+        // Отзыв семейства не удался — данные всё равно чистим: logout явный.
+      }
 
-    try {
+      await clearTokens();
+      lastAttempt = null;
+
       const db = await openDatabase();
       await wipeSessionData(db);
     } finally {
       dispatch({ type: 'signed-out' });
+      acceptRecovery = true;
+      syncRecoveryTimer();
     }
   }
 
@@ -517,6 +695,10 @@ export function createSessionController(
     }
   }
 
+  if (options.appState !== undefined) {
+    attachAppState(options.appState);
+  }
+
   return {
     subscribe(listener: () => void): () => void {
       listeners.add(listener);
@@ -531,6 +713,8 @@ export function createSessionController(
     register,
     signOut,
     refreshAccess,
+    ensurePrincipal,
+    attachAppState,
     getAccessToken: () => tokens?.access ?? null,
     getEpoch: () => snapshot.epoch,
     applyInEpoch,
@@ -569,6 +753,9 @@ export function createWiredSessionController(
     now: options.now,
     createRequestId: options.createRequestId,
     retryWindowMs: options.retryWindowMs,
+    closeSockets: options.closeSockets,
+    appState: options.appState,
+    timers: options.timers,
   });
 
   return controller;
