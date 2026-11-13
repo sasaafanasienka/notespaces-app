@@ -45,6 +45,17 @@ export async function openDatabase(handle: DbHandle): Promise<Db> {
 
 let appDatabase: Promise<Db> | undefined;
 
+/**
+ * Запомненное открытие уже отвергнуто (E3H-S4, AC1).
+ *
+ * `Promise` не отдаёт своё состояние синхронно, поэтому «забыть отказ» не может
+ * решить, отвергнут ли промис, только по переменной: очистка на живом
+ * соединении означала бы вторую базу в том же процессе (AD-25). Признак
+ * ставится обработчиком отказа и снимается обработчиком успеха — ровно в тех же
+ * двух местах, где промис получает исход.
+ */
+let appDatabaseRejected = false;
+
 async function openApplicationDatabase(): Promise<Db> {
   // Импорт нативной привязки ленивый: модуль среза импортируют и тесты, а
   // `expo-sqlite` в Node не загружается вовсе. Приложению это не мешает —
@@ -60,8 +71,42 @@ async function openApplicationDatabase(): Promise<Db> {
  * промис и, следовательно, тот же экземпляр `Db`. Отказ открытия тоже
  * кэшируется: повторять половину миграций на том же процессе не нужно, а
  * перезапуск приложения начинается с чистого модуля.
+ *
+ * Кэшированный отказ — не приговор навсегда (E3H-S4, AC1): временную ошибку
+ * снимает `forgetRejectedAppDatabase`, и следующее обращение открывает базу
+ * заново. Успешное соединение при этом остаётся единственным: сброс не трогает
+ * разрешённый промис.
  */
 export function openAppDatabase(): Promise<Db> {
-  appDatabase ??= openApplicationDatabase();
+  appDatabase ??= openApplicationDatabase().then(
+    (db) => {
+      appDatabaseRejected = false;
+      return db;
+    },
+    (error: unknown) => {
+      appDatabaseRejected = true;
+      throw error;
+    },
+  );
+
   return appDatabase;
+}
+
+/**
+ * Забывает запомненный отказ открытия (E3H-S4, AC1).
+ *
+ * Возвращает `true`, только если очищен **отвергнутый** промис: незавершённое
+ * открытие и живая база не трогаются, иначе одно соединение на процесс
+ * перестало бы быть одним. Вызывается действием повтора списка — через дверь
+ * `entities/note`, а не из страницы (AD-50).
+ */
+export function forgetRejectedAppDatabase(): boolean {
+  if (appDatabase === undefined || !appDatabaseRejected) {
+    return false;
+  }
+
+  appDatabase = undefined;
+  appDatabaseRejected = false;
+
+  return true;
 }

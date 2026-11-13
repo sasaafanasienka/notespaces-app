@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import type { NoteProjection } from '@/shared/lib/storage';
+import { SchemaNewerThanAppError, type NoteProjection } from '@/shared/lib/storage';
 import {
   appendUniqueRows,
   createInitialNotesListState,
   describeLoadError,
   notesListReducer,
+  readFailureKind,
 } from '../notesListState';
 
 function makeNote(id: string, overrides: Partial<NoteProjection> = {}): NoteProjection {
@@ -34,6 +35,7 @@ describe('notesListReducer', () => {
       hasMore: false,
       loadingMore: false,
       error: null,
+      failureKind: null,
       total: null,
     });
   });
@@ -201,6 +203,40 @@ describe('notesListReducer', () => {
     expect(retried.rows).toEqual([]);
     expect(retried.cursor).toBeNull();
     expect(retried.error).toBeNull();
+    expect(retried.failureKind).toBeNull();
+  });
+
+  it('marks a failure as retryable unless the cause says otherwise (E3H-S4, AC1)', () => {
+    const retryable = notesListReducer(createInitialNotesListState(), {
+      type: 'failed',
+      message: 'disk I/O error',
+    });
+    const terminal = notesListReducer(createInitialNotesListState(), {
+      type: 'failed',
+      message: 'schema is newer',
+      failureKind: 'restart-required',
+    });
+
+    expect(retryable.failureKind).toBe('retry');
+    expect(terminal.failureKind).toBe('restart-required');
+    // Текст отказа остаётся в состоянии: страница решает, показывать ли его.
+    expect(terminal.error).toBe('schema is newer');
+  });
+
+  it('clears the failure kind when a page finally loads (E3H-S4, AC1)', () => {
+    const failed = notesListReducer(createInitialNotesListState(), {
+      type: 'failed',
+      message: 'disk I/O error',
+    });
+    const loaded = notesListReducer(failed, {
+      type: 'pageLoaded',
+      rows: [makeNote('a')],
+      nextCursor: null,
+    });
+
+    expect(loaded.status).toBe('ready');
+    expect(loaded.error).toBeNull();
+    expect(loaded.failureKind).toBeNull();
   });
 });
 
@@ -228,5 +264,25 @@ describe('describeLoadError', () => {
     expect(describeLoadError(undefined)).not.toBe('');
     expect(describeLoadError('   ')).not.toBe('');
     expect(describeLoadError(new Error('  '))).not.toBe('');
+  });
+});
+
+describe('readFailureKind (E3H-S4, AC2)', () => {
+  it('treats a database newer than the app as terminal', () => {
+    expect(readFailureKind(new SchemaNewerThanAppError(4, 3))).toBe('restart-required');
+
+    // Тот же класс из другого экземпляра модуля: проверка по имени, а не только
+    // по прототипу, иначе отказ стал бы «повторяемым» и кнопка звала бы открытие.
+    const byName = Object.assign(new Error('schema is newer'), {
+      name: 'SchemaNewerThanAppError',
+    });
+
+    expect(readFailureKind(byName)).toBe('restart-required');
+  });
+
+  it('keeps every other failure retryable', () => {
+    expect(readFailureKind(new Error('disk I/O error'))).toBe('retry');
+    expect(readFailureKind(undefined)).toBe('retry');
+    expect(readFailureKind('boom')).toBe('retry');
   });
 });

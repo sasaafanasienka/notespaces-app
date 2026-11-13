@@ -37,7 +37,7 @@ export type {
   NoteContentUnavailableReason,
 } from '@/shared/lib/content';
 export type { NotesListResult, UseNotesListOptions } from './model/types';
-export type { NotesListStatus } from './model/types';
+export type { NotesListFailureKind, NotesListStatus } from './model/types';
 export {
   NOTE_ROW_CONTENT_NOTICES,
   formatNoteContentNotice,

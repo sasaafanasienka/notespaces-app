@@ -2,7 +2,7 @@
 story: E3H-S4
 epic: E3H
 title: "Честный повтор открытия базы и счётчики хвоста открытой заметки"
-status: ready
+status: done
 baseline_commit: ee4204a
 depends_on: [E3H-S1, E3H-S2, E3H-S3]
 ad: [AD-25, AD-39, AD-45, AD-50]
@@ -123,14 +123,98 @@ delete set (S5). Редактор, sync, purge, новые зависимост�
 
 ## Задачи (чеклист)
 
-- [ ] Временный отказ открывается со второй попытки. Успешный синглтон не сбрасывается.
-- [ ] `SchemaNewerThanAppError`: текст про перезапуск, кнопка не зовёт открытие снова.
-- [ ] На `dev-content` — число строк и сумма байт открытой заметки, без содержимого и без note id.
-- [ ] Release без флага маршрут прячет. Флаг не закоммичен включённым.
-- [ ] Числа с `emulator-5554` в `E3H.4` и скриншот.
-- [ ] `transport.ts` и зависимости без diff. Гейты 0.
-- [ ] Коммит `feat(E3H-S4): …` делает разработчик стори.
+- [x] Временный отказ открывается со второй попытки. Успешный синглтон не сбрасывается.
+- [x] `SchemaNewerThanAppError`: текст про перезапуск, кнопка не зовёт открытие снова.
+- [x] На `dev-content` — число строк и сумма байт открытой заметки, без содержимого и без note id.
+- [x] Release без флага маршрут прячет. Флаг не закоммичен включённым.
+- [x] Числа с `emulator-5554` в `E3H.4` и скриншот.
+- [x] `transport.ts` и зависимости без diff. Гейты 0.
+- [x] Коммит `feat(E3H-S4): …` делает разработчик стори.
 
 ## Отчёт по сборке
 
-Заполняется после реализации. В нарезке пуст.
+**Что изменено.** Повтор списка перестал биться в запомненный отказ открытия базы, терминальный
+отказ «схема новее приложения» получил честный экран про перезапуск без кнопки, а служебный маршрут
+на release показывает два числа хвоста открытой заметки без чтения содержимого.
+
+- `src/shared/lib/storage/db/openDatabase.ts` — признак `appDatabaseRejected`; `openAppDatabase`
+  запоминает исход через `then(ok, fail)`; новая `forgetRejectedAppDatabase()` очищает **только**
+  отвергнутый промис (`pending` и живое соединение не трогает) и возвращает, был ли сброс. Ленивый
+  импорт `expoDriver` и путь `openDatabase` не тронуты.
+- `src/shared/lib/storage/db/driver.ts` — `isSchemaNewerThanAppError`: `instanceof` **или**
+  `name === 'SchemaNewerThanAppError'` (класс переживает пересоздание модуля и границу чанка).
+- `src/shared/lib/storage/index.ts` — два новых экспорта среза.
+- `src/entities/note/model/types.ts` — `NotesListFailureKind = 'retry' | 'restart-required'`, поле
+  `failureKind` в состоянии, пустое состояние; тип в публичном API среза.
+- `src/entities/note/model/notesListState.ts` — `readFailureKind(error)`; действие `failed` несёт вид
+  отказа; `firstRequested`/`pageLoaded` его снимают; `retry` на `restart-required` выходит рано (не
+  зовёт ни сброс, ни открытие), а на первом отказе сначала забывает отказ и потом читает; новая
+  `createWorkspaceNotesList(workspaceId)` — сборка списка с настоящими точками чтения и портом
+  сброса.
+- `src/entities/note/model/useNotesList.ts` — стал тонкой привязкой: мемоизирует
+  `createWorkspaceNotesList`, своих обращений к хранилищу больше не держит.
+- `src/pages/notes-list/model/screenState.ts` — вход `listFailureKind`, вид `restart-required`
+  (`canRetry: false`), тексты `NOTES_LIST_RESTART_TITLE`/`NOTES_LIST_RESTART_MESSAGE` («Нужен
+  перезапуск процесса… Повтор не поможет, данные в базе останутся»).
+- `src/pages/notes-list/ui/NotesListPage.tsx` — ветка `restart-required`: `NotesListError` без
+  `onRetry`, `testID="notes-list-restart-required"`; баннер обновления проекции на этом виде скрыт.
+- `src/shared/lib/content/tail/tailCounters.ts` — `readTailCounters(driver, noteId)` одним
+  `SELECT COUNT(*), COALESCE(SUM(length("update")), 0)` (BLOB'ы в JS не выбираются) и
+  `resolveTailCountersView` (`no-open-note` | `counters` — две строки ровно из чисел | `error`).
+- `src/shared/lib/content/index.ts` — экспорт счётчиков и их представления.
+- `app/dev-content.tsx` — секция «Хвост открытой заметки»: опрос раз в секунду, `openNoteId` из
+  `getContentBudgetState()`, `openAppDatabase()` + `readTailCounters`, два `Text` с `testID`
+  `dev-content-tail-rows` и `dev-content-tail-bytes`; без открытой заметки — «Открытой заметки нет —
+  считать нечего» (`dev-content-tail-empty`), без чисел; `console` не используется. Экран получил
+  `ScrollView`, секция хвоста стоит первой.
+- Тесты: `openAppDatabase.test.ts` переписан (7 тестов, свежий модуль на тест); новый
+  `notesListRetry.test.ts` (2) — список собирается той же `createWorkspaceNotesList`, что в
+  приложении; `notesListState.test.ts` (+4); `useNotesList.test.ts` (+3); `screenState.test.ts` (+3,
+  перебор 384 комбинаций); новый `tailCounters.test.ts` (8); новый `devContentRoute.test.ts` (7);
+  `notesRepository.test.ts` (список экспортов среза); новый helper `src/test/fakeExpoSqlite.ts`.
+- Evidence: `measurements.md` § `E3H.4`, `evidence/E3H-S4-tail-counters.png`,
+  `evidence/E3H-S4-dev-route-hidden.png`; одна запись в `deferred-work.md`.
+
+**Старые ожидания.** (1) `openAppDatabase.test.ts` переписан по форме, но не по смыслу: каждый тест
+теперь грузит срез заново (`vi.resetModules()`), иначе модульный синглтон общий на файл и сценарий
+«отказ → сброс → успех» невоспроизводим; прежние утверждения сохранены (тот же экземпляр,
+`schemaVersion = 3`, node-драйвера нет в публичном API). (2) `notesRepository.test.ts` — в списке
+экспортов storage появились `forgetRejectedAppDatabase` и `isSchemaNewerThanAppError`. (3)
+`notesListState.test.ts` — начальное состояние теперь с `failureKind: null`. (4)
+`screenState.test.ts` — комбинаций стало 384 вместо 128 (добавлен вид отказа), в набор видов вошёл
+`restart-required`, проверка «повтор только у двух видов» уточнена, добавлен инвариант «вид
+`restart-required` только при `error` + этом виде отказа». (5) `useNotesList.test.ts` — `failures`
+фейкового репозитория расширены до `unknown` (чтобы бросить настоящий `SchemaNewerThanAppError`),
+`createController` принимает порт сброса. (6) `useNotesList.ts` — два локальных загрузчика переехали
+в `createWorkspaceNotesList`, поведение хука прежнее.
+
+**Числа гейтов.** `npx tsc --noEmit` — 0; `npx oxlint` — 0 (293 файла); `npx steiger ./src` — 0;
+`npx vitest run` — 0, `Test Files 99 passed (99)`, `Tests 1134 passed (1134)`; `npm run ci` — 0;
+точечный `npx vitest run src/shared/lib/storage/db/__tests__/openAppDatabase.test.ts` — 0 (7/7).
+`contracts/`, spine, `src/shared/api/transport.ts`, `package.json` и `app.json` без diff; миграций
+и новых таблиц нет; backoff 250…30 000 и ping 25 000 не менялись.
+
+**Evidence.** Release x86_64 с `EXPO_PUBLIC_DEV_CONTENT_ROUTE=1` только в командной строке сборки,
+установка на `emulator-5554`. На экране `/dev-content` при открытой заметке: **31** строка и
+**3594** байта (`uiautomator dump`: `resource-id=dev-content-tail-rows` / `dev-content-tail-bytes`);
+без флага отдельная сборка уводит маршрут на главный экран. Скриншоты:
+`evidence/E3H-S4-tail-counters.png`, `evidence/E3H-S4-dev-route-hidden.png`; команды, числа и
+оговорка про кэш бандла — в `measurements.md` § `E3H.4`.
+
+**Отклонения.** (1) Ревью этого прохода выполнено тремя линзами в самой сессии: подагентов на этой
+глубине нет, поэтому `blind-hunter`, `edge-case-hunter` и `verification-gap` применены вручную к diff
+от `baseline_commit`; триаж — в спеке. По итогам два патча (проводка списка вынесена в
+`createWorkspaceNotesList`, чтобы её проверял тест; исправлен абзац в `measurements.md`, где
+смешивались два прогона) и одна запись в `deferred-work.md` (разметка `restart-required` в странице
+без рендерера). (2) `dev-content` получил `ScrollView`, а секция хвоста поставлена первой: на первой
+сборке приёмки второе число уходило за нижний край экрана (строка `dev-content-tail-rows` была на
+y=2410). (3) Проверка «release без флага» с первого раза была недействительной: Gradle переиспользовал
+бандл, собранный с флагом (`EXPO_PUBLIC_DEV_CONTENT_ROUTE` не вход задачи бандла). После удаления
+`index.android.bundle` и повторной сборки без переменной маршрут действительно уводит на главный
+экран; это записано в `measurements.md`. (4) Счётчики на устройстве ненулевые (31/3594), потому что
+компакция по DV удаляет только подтверждённые строки; значения живые и меняются между прогонами
+(29 → 31), что и зафиксировано.
+
+**Открытые вопросы.** Нет. Закрыт пункт, висевший в `deferred-work.md` с E1-S6 («Повторить» не
+помогает, если упало открытие базы).
+

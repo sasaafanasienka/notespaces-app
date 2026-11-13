@@ -14,7 +14,11 @@ import { useActiveWorkspace } from '@/entities/workspace';
 import { SignOutButton } from '@/features/auth';
 import { Box, Button, Screen, Text } from '@/shared/ui';
 
-import { resolveNotesListScreen } from '../model/screenState';
+import {
+  NOTES_LIST_RESTART_MESSAGE,
+  NOTES_LIST_RESTART_TITLE,
+  resolveNotesListScreen,
+} from '../model/screenState';
 import { NotesListEmpty } from './NotesListEmpty';
 import { NotesListError } from './NotesListError';
 
@@ -163,12 +167,13 @@ export function NotesListPage() {
     revision: workspace.revision,
   });
 
-  const { rows, status, hasMore, loadingMore, error, total, loadMore, retry } = useNotesList({
-    workspaceId: workspace.workspaceId,
-    // Рост версии проекции перезапускает чтение: после входа строки появляются
-    // уже после того, как список прочитал пустую базу (AC6, AC7).
-    revision: workspace.revision,
-  });
+  const { rows, status, hasMore, loadingMore, error, failureKind, total, loadMore, retry } =
+    useNotesList({
+      workspaceId: workspace.workspaceId,
+      // Рост версии проекции перезапускает чтение: после входа строки появляются
+      // уже после того, как список прочитал пустую базу (AC6, AC7).
+      revision: workspace.revision,
+    });
 
   /** Решение «какой экран показать» — чистое ядро (AC3). */
   const screen = useMemo(
@@ -178,8 +183,10 @@ export function NotesListPage() {
         sessionState: session.state,
         workspaceStatus: workspace.status,
         listStatus: status,
+        // Вид отказа решает, есть ли у экрана повтор (E3H-S4, AC2).
+        listFailureKind: failureKind,
       }),
-    [session.restoring, session.state, workspace.status, status],
+    [session.restoring, session.state, workspace.status, status, failureKind],
   );
 
   /**
@@ -259,7 +266,11 @@ export function NotesListPage() {
       return null;
     }
 
-    if (screen.kind === 'error' || screen.kind === 'workspace-error') {
+    if (
+      screen.kind === 'error' ||
+      screen.kind === 'restart-required' ||
+      screen.kind === 'workspace-error'
+    ) {
       return null;
     }
 
@@ -322,6 +333,14 @@ export function NotesListPage() {
         />
       ) : screen.kind === 'empty' ? (
         <NotesListEmpty />
+      ) : screen.kind === 'restart-required' ? (
+        // База новее приложения (E3H-S4, AC2): прямо про перезапуск, без кнопки —
+        // повторять нечего, и `retry` контроллера открытие снова не зовёт.
+        <NotesListError
+          testID="notes-list-restart-required"
+          title={NOTES_LIST_RESTART_TITLE}
+          message={NOTES_LIST_RESTART_MESSAGE}
+        />
       ) : screen.kind === 'error' ? (
         <NotesListError
           testID="notes-list-error"

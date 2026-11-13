@@ -8,9 +8,10 @@
  * первой страницы при монтировании и при росте версии проекции.
  *
  * Чтение идёт только из локальной базы (`shared/lib/storage`): ни одного
- * сетевого вызова в этом срезе нет (NFR5, AC7, AC10). Это единственный модуль
- * среза, которому разрешено обращаться к движку хранилища напрямую (AD-41,
- * AD-50).
+ * сетевого вызова в этом срезе нет (NFR5, AC7, AC10). Обращения к движку
+ * хранилища собраны в `createWorkspaceNotesList` (`notesListState.ts`) — это
+ * единственное место среза, которому разрешено звать движок напрямую (AD-41,
+ * AD-50); хук только держит контроллер и подписку.
  *
  * `workspaceId: null` (E2-S3, AC5) — workspace ещё не найден: хука контроллера
  * нет, к базе не уходит ни одного запроса, состояние — пустое.
@@ -29,38 +30,13 @@
 
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 
-import { count, listByWorkspace, openAppDatabase } from '@/shared/lib/storage';
-
-import { createNotesListController } from './notesListState';
+import { createWorkspaceNotesList } from './notesListState';
 import {
   EMPTY_NOTES_LIST_STATE,
-  NOTES_PAGE_SIZE,
   type NotesListResult,
   type NotesListState,
-  type NotesPageRequest,
-  type NoteProjection,
   type UseNotesListOptions,
 } from './types';
-
-/** Страница списка из локальной базы (Story 1.5: `listByWorkspace`). */
-async function loadNotesPage(request: NotesPageRequest): Promise<{
-  rows: readonly NoteProjection[];
-  nextCursor: string | null;
-}> {
-  const db = await openAppDatabase();
-
-  return listByWorkspace(db.driver, request.workspaceId, {
-    limit: request.limit,
-    cursor: request.cursor,
-  });
-}
-
-/** Число строк workspace для подписи «Всего» (AC3 из Story 1.5). */
-async function loadNotesTotal(workspaceId: string): Promise<number> {
-  const db = await openAppDatabase();
-
-  return count(db.driver, workspaceId);
-}
 
 /** Подписка-заглушка для состояния «workspace неизвестен» (AC5). */
 const noSubscription = (): void => undefined;
@@ -90,16 +66,13 @@ export function useNotesList(options: UseNotesListOptions): NotesListResult {
   // отдельный эффект ниже. `revision` здесь ключом быть не может: React
   // Compiler выводит ключи `useMemo` из значения и выбрасывает всё, что в него
   // не входит (см. комментарий в шапке файла).
+  //
+  // Сборка контроллера вместе с точками чтения живёт в `notesListState.ts`
+  // (`createWorkspaceNotesList`): так проводку «повтор забывает запомненный
+  // отказ открытия базы» проверяет тест, который зовёт ту же функцию, а не её
+  // копию в тесте (E3H-S4, AC1).
   const controller = useMemo(
-    () =>
-      workspaceId === null
-        ? null
-        : createNotesListController({
-            workspaceId,
-            loadPage: loadNotesPage,
-            loadTotal: loadNotesTotal,
-            pageSize: NOTES_PAGE_SIZE,
-          }),
+    () => (workspaceId === null ? null : createWorkspaceNotesList(workspaceId)),
     [workspaceId],
   );
 

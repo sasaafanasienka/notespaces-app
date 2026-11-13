@@ -84,3 +84,27 @@ export class SchemaNewerThanAppError extends Error {
     this.supportedVersion = supportedVersion;
   }
 }
+
+/**
+ * Отличает отказ «схема новее приложения» от любого другого (E3H-S4, AC2).
+ *
+ * Проверка двойная намеренно. `instanceof` — точная и достаточная проверка
+ * внутри одного бандла, но ошибка может прийти из другого экземпляра модуля
+ * (пересоздание реестра в тестах, отдельный чанк): тогда прототип не совпадёт, а
+ * `name` переживёт границу, потому что класс задаёт его сам. Без этой проверки
+ * терминальный отказ попал бы в общий экран с кнопкой повтора, которая зовёт
+ * открытие снова и снова (E3H-S4, AC2).
+ */
+export function isSchemaNewerThanAppError(
+  value: unknown,
+): value is SchemaNewerThanAppError {
+  if (value instanceof SchemaNewerThanAppError) {
+    return true;
+  }
+
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as { readonly name?: unknown }).name === 'SchemaNewerThanAppError'
+  );
+}

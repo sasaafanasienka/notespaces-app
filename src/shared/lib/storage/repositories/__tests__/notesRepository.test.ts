@@ -654,7 +654,9 @@ describe('storage public API', () => {
     expect(Object.keys(storageApi).sort()).toEqual([
       'SchemaNewerThanAppError',
       'count',
+      'forgetRejectedAppDatabase',
       'insertMany',
+      'isSchemaNewerThanAppError',
       'listAfter',
       'listByIds',
       'listByWorkspace',

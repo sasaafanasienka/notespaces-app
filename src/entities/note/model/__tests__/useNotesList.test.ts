@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { NoteProjection, NotesPage } from '@/shared/lib/storage';
+import { SchemaNewerThanAppError, type NoteProjection, type NotesPage } from '@/shared/lib/storage';
 import { createNotesListController } from '../notesListState';
 import { NOTES_PAGE_SIZE, type NotesPageRequest } from '../types';
 
@@ -47,7 +47,7 @@ interface FakeRepositoryOptions {
   readonly pages: Readonly<Record<string, NotesPage>>;
   readonly total?: number | null;
   /** Номера вызовов `loadPage` (с нуля), которые завершаются отказом. */
-  readonly failures?: Readonly<Record<number, string>>;
+  readonly failures?: Readonly<Record<number, unknown>>;
 }
 
 /**
@@ -68,7 +68,7 @@ function createFakeRepository(options: FakeRepositoryOptions) {
 
     const failure = options.failures?.[callIndex];
     if (failure !== undefined) {
-      throw new Error(failure);
+      throw typeof failure === 'string' ? new Error(failure) : failure;
     }
 
     const page = pages[request.cursor ?? 'first'];
@@ -102,12 +102,16 @@ function createFakeRepository(options: FakeRepositoryOptions) {
   };
 }
 
-function createController(repository: ReturnType<typeof createFakeRepository>) {
+function createController(
+  repository: ReturnType<typeof createFakeRepository>,
+  forgetRejectedDatabase?: () => void,
+) {
   return createNotesListController({
     workspaceId: WORKSPACE_ID,
     loadPage: repository.loadPage,
     loadTotal: repository.loadTotal,
     pageSize: NOTES_PAGE_SIZE,
+    forgetRejectedDatabase,
   });
 }
 
@@ -456,5 +460,77 @@ describe('revision bump re-reads the list (E2-S3, AC6; дефект E2-S5)', () 
     expect(state.status).toBe('ready');
     expect(state.rows).toHaveLength(25);
     expect(state.total).toBe(25);
+  });
+});
+
+describe('retry after a database open failure (E3H-S4, AC1, AC2)', () => {
+  it('forgets the remembered rejection before reading the first page again (AC1)', async () => {
+    const repository = createFakeRepository({
+      pages: { first: makePage(['a'], null) },
+      total: 1,
+      failures: { 0: 'disk I/O error' },
+    });
+    const forget = vi.fn();
+    const controller = createController(repository, forget);
+
+    await controller.loadFirst();
+
+    expect(controller.getState().status).toBe('error');
+    expect(controller.getState().failureKind).toBe('retry');
+    // Сброс не делается на первой попытке: запоминать ещё нечего.
+    expect(forget).not.toHaveBeenCalled();
+
+    await controller.retry();
+
+    const state = controller.getState();
+    expect(state.status).toBe('ready');
+    expect(state.error).toBeNull();
+    expect(state.rows.map((row) => row.id)).toEqual(['a']);
+    expect(forget).toHaveBeenCalledTimes(1);
+    expect(repository.calls).toHaveLength(2);
+  });
+
+  it('does not forget anything when only the next page failed (AC1)', async () => {
+    const repository = createFakeRepository({
+      pages: {
+        first: makePage(['a'], 'cursor-2'),
+        'cursor-2': makePage(['b'], null),
+      },
+      total: 2,
+      failures: { 1: 'timeout' },
+    });
+    const forget = vi.fn();
+    const controller = createController(repository, forget);
+
+    await controller.loadFirst();
+    await controller.loadMore();
+    await controller.retry();
+
+    expect(controller.getState().rows.map((row) => row.id)).toEqual(['a', 'b']);
+    // Соединение уже живое: сбрасывать нечего, и повтор догрузки его не трогает.
+    expect(forget).not.toHaveBeenCalled();
+  });
+
+  it('refuses to retry "database is newer than the app" (AC2)', async () => {
+    const repository = createFakeRepository({
+      pages: { first: makePage(['a'], null) },
+      total: 1,
+      failures: { 0: new SchemaNewerThanAppError(4, 3) },
+    });
+    const forget = vi.fn();
+    const controller = createController(repository, forget);
+
+    await controller.loadFirst();
+
+    expect(controller.getState().status).toBe('error');
+    expect(controller.getState().failureKind).toBe('restart-required');
+
+    await controller.retry();
+
+    // Повтор терминального отказа не притворяется повтором: ни чтения, ни сброса.
+    expect(forget).not.toHaveBeenCalled();
+    expect(repository.calls).toHaveLength(1);
+    expect(controller.getState().status).toBe('error');
+    expect(controller.getState().failureKind).toBe('restart-required');
   });
 });

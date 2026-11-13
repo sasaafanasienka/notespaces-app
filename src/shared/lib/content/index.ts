@@ -22,6 +22,9 @@
  *   входящего апдейта (E3-S4, AC4, AC5);
  * - `readQuarantined` — карантинные строки для диагностики и решения
  *   пользователя (E3-S4, AC5; AD-35);
+ * - `readTailCounters` — два числа хвоста открытой заметки: `COUNT(*)` строк
+ *   `yjs_updates` и `SUM(length(update))`, без выбора BLOB'ов и без id в
+ *   подписи (E3H-S4, AC3; AD-39);
  * - `compactWithDurableStateVector` — компакция tail'а в снапшот по
  *   `DURABLE_STATE_VECTOR`: покрытие на момент DV, `acked = 1` до переноса,
  *   одна транзакция, без таймера (E3-S5, AC1–AC8; AD-34).
@@ -144,6 +147,13 @@ export {
   TAIL_QUARANTINE_REASONS,
   type ReadQuarantinedOptions,
 } from './tail/quarantine';
+export {
+  readTailCounters,
+  resolveTailCountersView,
+  type TailCounters,
+  type TailCountersView,
+  type TailCountersViewInput,
+} from './tail/tailCounters';
 export {
   compactWithDurableStateVector,
   type CompactWithDurableStateVectorInput,

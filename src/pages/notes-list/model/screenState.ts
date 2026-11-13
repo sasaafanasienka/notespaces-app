@@ -22,7 +22,7 @@
  *   нового аккаунта (AC3), у него нет кнопки повтора.
  */
 
-import type { NotesListStatus } from '@/entities/note';
+import type { NotesListFailureKind, NotesListStatus } from '@/entities/note';
 import type { SessionState } from '@/entities/session';
 import type { ActiveWorkspaceStatus } from '@/entities/workspace';
 
@@ -34,6 +34,27 @@ import type { ActiveWorkspaceStatus } from '@/entities/workspace';
  * кадр нельзя было принять за «заметок нет».
  */
 export const NOTES_LIST_MIN_SKELETONS = 8;
+
+/**
+ * Заголовок экрана «нужен перезапуск» (E3H-S4, AC2).
+ *
+ * Имя файла базы новее этой сборки: файл не трогаем и не откатываем, а просим
+ * перезапустить процесс — только он начнёт с чистого модуля.
+ */
+export const NOTES_LIST_RESTART_TITLE = 'Нужен перезапуск приложения';
+
+/**
+ * Текст экрана «нужен перезапуск» (E3H-S4, AC2).
+ *
+ * Прямо говорит, что нужен перезапуск процесса, и не оставляет иллюзии повтора:
+ * кнопки повтора у этого вида нет. Технические `schemaVersion`/`supportedVersion`
+ * в текст не попадают — пользователю они ничего не дают, а диагностику на экран
+ * не выносим (AD-39).
+ */
+export const NOTES_LIST_RESTART_MESSAGE =
+  'База на устройстве новее этой сборки — открыть её этой версией приложения нельзя. ' +
+  'Нужен перезапуск процесса: закройте приложение полностью и запустите его снова. ' +
+  'Повтор не поможет, данные в базе останутся.';
 
 /** Что именно видит пользователь (AC3). */
 export type NotesListScreenKind =
@@ -51,6 +72,13 @@ export type NotesListScreenKind =
   | 'empty'
   /** Первая страница не прочиталась: сообщение и повтор. */
   | 'error'
+  /**
+   * База новее приложения: нужен перезапуск, повтора нет (E3H-S4, AC2).
+   *
+   * Отдельный вид, а не `error` с другим текстом: у `error` есть рабочая кнопка
+   * повтора, и оставить её здесь значило бы обещать то, чего не будет.
+   */
+  | 'restart-required'
   /** Данные на экране. */
   | 'list';
 
@@ -64,6 +92,13 @@ export interface NotesListScreenInput {
   readonly workspaceStatus: ActiveWorkspaceStatus;
   /** Состояние чтения списка (AC6 из E1-S6). */
   readonly listStatus: NotesListStatus;
+  /**
+   * Вид отказа чтения (E3H-S4, AC2); `null`/отсутствие — повторяемый.
+   *
+   * Смотрится только при `listStatus === 'error'`: у успешного чтения вида
+   * отказа нет, и подставлять его туда незачем.
+   */
+  readonly listFailureKind?: NotesListFailureKind | null;
 }
 
 /** Решение экрана: что рисовать и что из этого следует (AC3, AC4). */
@@ -99,7 +134,8 @@ function isSessionUsable(state: SessionState): boolean {
  * 3. workspace: `missing` → без повтора, `error` → с повтором, остальное —
  *    загрузка;
  * 4. список: `loading` → скелетоны, `empty` → пустое состояние, `error` →
- *    сообщение и повтор, `ready` → список.
+ *    сообщение и повтор (а при виде отказа `restart-required` — текст про
+ *    перезапуск без повтора, E3H-S4 AC2), `ready` → список.
  *
  * Неизвестное состояние сессии трактуется как «нужен вход»: типизированный
  * `Unsupported` (AD-38) не должен превращаться в показ данных без сессии.
@@ -150,6 +186,11 @@ export function resolveNotesListScreen(input: NotesListScreenInput): NotesListSc
   }
 
   if (input.listStatus === 'error') {
+    // Терминальный отказ: текст про перезапуск и никакого повтора (E3H-S4, AC2).
+    if (input.listFailureKind === 'restart-required') {
+      return { ...base, kind: 'restart-required', canRetry: false };
+    }
+
     return { ...base, kind: 'error', canRetry: true };
   }
 

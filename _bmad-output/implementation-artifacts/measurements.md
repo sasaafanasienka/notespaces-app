@@ -1120,3 +1120,81 @@ Release x86_64, `emulator-5554`, процесс не убивался после
 дефекта «userId есть, заметка offline» нет. Скриншот:
 `evidence/E3H-S1-offline-start-connected.png`. Числа § S3.1–S3.4 не переписывались.
 
+## E3H.4 — счётчики хвоста открытой заметки на release (2026-11-13)
+
+Раздел добавлен вместе с E3H-S4. Числа § S3.1–S3.4 и § E3H.1 не переписаны: рядом лежит только новое
+измерение — сколько хвоста `yjs_updates` осталось у открытой заметки на сборке, где файл базы снаружи
+не прочитать.
+
+### Стенд и сборка
+
+| Параметр | Значение |
+| --- | --- |
+| Устройство | `emulator-5554`, AVD `Pixel_9`, Android 17 (API 37), x86_64, 4 ГБ RAM |
+| Сборка | release `:app:assembleRelease -PreactNativeArchitectures=x86_64 --console=plain` |
+| Флаг маршрута | `EXPO_PUBLIC_DEV_CONTENT_ROUTE='1'` — только в командной строке этой сборки; в `app.json`, `.env*` и коммит не попадает |
+| Пакет | `com.sasaafanasienka.notespacesapp` (единственный application id) |
+| Данные | тот же приёмочный аккаунт staging, 25 заметок, `adb install -r` без `pm clear` |
+
+```powershell
+$env:ANDROID_HOME='C:\AndroidSdk'; $env:ANDROID_SDK_ROOT='C:\AndroidSdk'
+$env:JAVA_HOME='C:\Program Files\Android\Android Studio\jbr'
+$env:EXPO_PUBLIC_DEV_CONTENT_ROUTE='1'
+cd android
+.\gradlew.bat :app:assembleRelease -PreactNativeArchitectures=x86_64 --console=plain
+adb -s emulator-5554 install -r android/app/build/outputs/apk/release/app-release.apk
+adb -s emulator-5554 shell am force-stop com.sasaafanasienka.notespacesapp
+adb -s emulator-5554 shell am start -W -n com.sasaafanasienka.notespacesapp/.MainActivity
+adb -s emulator-5554 shell input tap 540 540                       # открыть первую заметку списка
+adb -s emulator-5554 shell am start -W -a android.intent.action.VIEW -d "notespaces://dev-content" -n com.sasaafanasienka.notespacesapp/.MainActivity
+adb -s emulator-5554 shell uiautomator dump /sdcard/ui.xml
+cmd /c "adb -s emulator-5554 exec-out screencap -p > _bmad-output\implementation-artifacts\evidence\E3H-S4-tail-counters.png"
+```
+
+Маршрут открывается **поверх** экрана заметки: заметка остаётся смонтированной, поэтому
+`setOpenNoteId` держит её id, и счётчики читаются именно у открытой заметки. Deep link без открытой
+заметки даёт честное «считать нечего» (см. ниже), а не чужой хвост.
+
+### Числа с экрана
+
+| Метрика | Значение | Откуда |
+| --- | --- | --- |
+| строк `yjs_updates` открытой заметки | **31** | `dev-content-tail-rows`: «Строк в хвосте открытой заметки: 31» |
+| байт `SUM(length(update))` | **3594** | `dev-content-tail-bytes`: «Байт в хвосте открытой заметки: 3594» |
+| средний размер строки | 3594 / 31 ≈ **116 байт** | расчёт из двух чисел выше |
+
+Числа приходят из одного `SELECT COUNT(*), COALESCE(SUM(length("update")), 0) FROM yjs_updates WHERE
+note_id = ?` — BLOB'ы в JS не выбираются, на экран и в `console` не попадают ни текст заметки, ни
+байты апдейта, ни base64, ни `noteId`: в подписи только «открытая заметка» и число.
+
+`uiautomator dump` подтверждает оба узла (resource-id = `testID`):
+
+```text
+text="Строк в хвосте открытой заметки: 31"  resource-id="dev-content-tail-rows"
+text="Байт в хвосте открытой заметки: 3594" resource-id="dev-content-tail-bytes"
+```
+
+Два прогона на сборке с флагом дали **29** и **31** строку (31 — прогон, с которого снят
+скриншот): счётчик живой, читается раз в секунду и не кэшируется, а число меняется потому, что между
+прогонами заметка открывалась заново и получала новые апдейты. Хвост не пуст, потому что компакция
+идёт по `DURABLE_STATE_VECTOR` и удаляет только подтверждённые строки; на момент чтения
+неподтверждённые остаются — это и есть то, что показывает экран.
+
+Скриншот: [evidence/E3H-S4-tail-counters.png](evidence/E3H-S4-tail-counters.png) — раздел «Хвост
+открытой заметки» с двумя числами, снят на `emulator-5554` с release-сборки выше.
+
+### Маршрут без флага и без открытой заметки
+
+| Проверка | Наблюдение |
+| --- | --- |
+| release **без** `EXPO_PUBLIC_DEV_CONTENT_ROUTE` | deep link `notespaces://dev-content` уводит на главный экран: в дампе «Заметки», «Всего: 25», строки списка; узлов `dev-content-*` нет. Скриншот: [evidence/E3H-S4-dev-route-hidden.png](evidence/E3H-S4-dev-route-hidden.png) |
+| открытой заметки нет | экран говорит «Открытой заметки нет — считать нечего.» (`dev-content-tail-empty`), числа не показываются, другая заметка не подставляется |
+
+**Оговорка о повторной сборке без флага.** Переменная окружения не является входом задачи
+`createBundleReleaseJsAndAssets`: первая сборка без флага переиспользовала бандл, собранный с флагом,
+и маршрут оставался открытым. Наблюдение выше получено после удаления
+`android/app/build/generated/assets/react/release/index.android.bundle` и
+`android/app/build/intermediates/assets/release/mergeReleaseAssets/index.android.bundle` и повторной
+сборки без переменной — то есть на бандле, в котором флага действительно нет. Это же поведение
+закреплено статическим стражем `src/test/__tests__/devContentRoute.test.ts`.
+

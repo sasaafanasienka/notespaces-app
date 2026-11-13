@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import type { NotesListStatus } from '@/entities/note';
+import type { NotesListFailureKind, NotesListStatus } from '@/entities/note';
 import type { SessionState } from '@/entities/session';
 import type { ActiveWorkspaceStatus } from '@/entities/workspace';
 import {
   NOTES_LIST_MIN_SKELETONS,
+  NOTES_LIST_RESTART_MESSAGE,
+  NOTES_LIST_RESTART_TITLE,
   resolveNotesListScreen,
   type NotesListScreenInput,
   type NotesListScreenKind,
@@ -35,6 +37,17 @@ const WORKSPACE_STATUSES: readonly ActiveWorkspaceStatus[] = [
 
 const LIST_STATUSES: readonly NotesListStatus[] = ['loading', 'ready', 'empty', 'error'];
 
+/**
+ * Виды отказа (E3H-S4, AC2): `null` — отказа нет, `retry` — повторяемый,
+ * `restart-required` — терминальный. Перебираются все три на всех состояниях,
+ * чтобы терминальный вид не «протёк» на успешное чтение.
+ */
+const LIST_FAILURE_KINDS: readonly (NotesListFailureKind | null)[] = [
+  null,
+  'retry',
+  'restart-required',
+];
+
 interface Combo {
   readonly input: NotesListScreenInput;
   readonly kind: NotesListScreenKind;
@@ -47,14 +60,17 @@ function allCombos(): readonly Combo[] {
     for (const sessionState of SESSION_STATES) {
       for (const workspaceStatus of WORKSPACE_STATUSES) {
         for (const listStatus of LIST_STATUSES) {
-          const input: NotesListScreenInput = {
-            restoring,
-            sessionState,
-            workspaceStatus,
-            listStatus,
-          };
+          for (const listFailureKind of LIST_FAILURE_KINDS) {
+            const input: NotesListScreenInput = {
+              restoring,
+              sessionState,
+              workspaceStatus,
+              listStatus,
+              listFailureKind,
+            };
 
-          combos.push({ input, kind: resolveNotesListScreen(input).kind });
+            combos.push({ input, kind: resolveNotesListScreen(input).kind });
+          }
         }
       }
     }
@@ -98,6 +114,24 @@ describe('resolveNotesListScreen — ключевые сценарии AC3', () 
 
   it('gives the list error a retry', () => {
     const screen = screenOf({ listStatus: 'error' });
+
+    expect(screen.kind).toBe('error');
+    expect(screen.canRetry).toBe(true);
+  });
+
+  it('shows a restart-required screen without a retry (E3H-S4, AC2)', () => {
+    const screen = screenOf({ listStatus: 'error', listFailureKind: 'restart-required' });
+
+    expect(screen.kind).toBe('restart-required');
+    expect(screen.canRetry).toBe(false);
+    // Текст прямо говорит про перезапуск, а не «не удалось загрузить».
+    expect(NOTES_LIST_RESTART_TITLE.toLowerCase()).toContain('перезапуск');
+    expect(NOTES_LIST_RESTART_MESSAGE.toLowerCase()).toContain('перезапуск');
+    expect(NOTES_LIST_RESTART_MESSAGE.toLowerCase()).not.toContain('повторить');
+  });
+
+  it('keeps the retryable error for an explicit retry kind (E3H-S4, AC2)', () => {
+    const screen = screenOf({ listStatus: 'error', listFailureKind: 'retry' });
 
     expect(screen.kind).toBe('error');
     expect(screen.canRetry).toBe(true);
@@ -180,8 +214,14 @@ describe('resolveNotesListScreen — инварианты на всех комб
   const combos = allCombos();
 
   it('covers the whole input space', () => {
-    expect(combos).toHaveLength(2 * SESSION_STATES.length * WORKSPACE_STATUSES.length * LIST_STATUSES.length);
-    expect(combos).toHaveLength(128);
+    expect(combos).toHaveLength(
+      2 *
+        SESSION_STATES.length *
+        WORKSPACE_STATUSES.length *
+        LIST_STATUSES.length *
+        LIST_FAILURE_KINDS.length,
+    );
+    expect(combos).toHaveLength(384);
   });
 
   it('never sends DEGRADED to the sign-in screen', () => {
@@ -246,12 +286,25 @@ describe('resolveNotesListScreen — инварианты на всех комб
     }
   });
 
-  it('gives a retry only to the two error kinds', () => {
+  it('gives a retry only to the two retryable error kinds', () => {
     for (const { input } of combos) {
       const screen = resolveNotesListScreen(input);
       const errorKind = screen.kind === 'error' || screen.kind === 'workspace-error';
 
       expect(screen.canRetry).toBe(errorKind);
+    }
+  });
+
+  it('shows the restart-required screen only for a terminal list error', () => {
+    for (const { input, kind } of combos) {
+      const expected =
+        !input.restoring &&
+        (input.sessionState === 'AUTHENTICATED' || input.sessionState === 'DEGRADED') &&
+        input.workspaceStatus === 'ready' &&
+        input.listStatus === 'error' &&
+        input.listFailureKind === 'restart-required';
+
+      expect(kind === 'restart-required').toBe(expected);
     }
   });
 
@@ -267,6 +320,7 @@ describe('resolveNotesListScreen — инварианты на всех комб
         'workspace-error',
         'empty',
         'error',
+        'restart-required',
         'list',
       ]),
     );

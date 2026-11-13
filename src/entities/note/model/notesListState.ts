@@ -20,9 +20,17 @@
  *   который растёт на `dispose`/повторной загрузке.
  */
 
-import type { NoteProjection } from '@/shared/lib/storage';
+import {
+  count,
+  forgetRejectedAppDatabase,
+  isSchemaNewerThanAppError,
+  listByWorkspace,
+  openAppDatabase,
+  type NoteProjection,
+} from '@/shared/lib/storage';
 import {
   NOTES_PAGE_SIZE,
+  type NotesListFailureKind,
   type NotesListState,
   type NotesPageLoader,
   type NotesPageRequest,
@@ -44,6 +52,7 @@ export function createInitialNotesListState(): NotesListState {
     hasMore: false,
     loadingMore: false,
     error: null,
+    failureKind: null,
     total: null,
   };
 }
@@ -58,7 +67,23 @@ export type NotesListAction =
       readonly nextCursor: string | null;
     }
   | { readonly type: 'totalLoaded'; readonly total: number | null }
-  | { readonly type: 'failed'; readonly message: string };
+  | {
+      readonly type: 'failed';
+      readonly message: string;
+      /** По умолчанию `retry`: отказ без явного вида считается повторяемым. */
+      readonly failureKind?: NotesListFailureKind;
+    };
+
+/**
+ * Вид отказа по его причине (E3H-S4, AC1, AC2).
+ *
+ * Схема новее приложения — единственный отказ, который повтор не лечит: база не
+ * откатится назад, и открывать её снова бессмысленно. Всё остальное (временный
+ * сбой файла, гонка с миграцией) остаётся повторяемым.
+ */
+export function readFailureKind(error: unknown): NotesListFailureKind {
+  return isSchemaNewerThanAppError(error) ? 'restart-required' : 'retry';
+}
 
 /**
  * Дополняет список страницей без дублей по `id` (AC5).
@@ -114,7 +139,8 @@ export function notesListReducer(
   switch (action.type) {
     case 'firstRequested':
       // Повторная первая загрузка (retry) начинается с чистого листа: старые
-      // строки и курсор к новой попытке отношения не имеют.
+      // строки и курсор к новой попытке отношения не имеют. Вид отказа тоже
+      // снимается: новая попытка ещё не провалилась (E3H-S4, AC1).
       return {
         ...state,
         status: 'loading',
@@ -123,6 +149,7 @@ export function notesListReducer(
         hasMore: false,
         loadingMore: false,
         error: null,
+        failureKind: null,
       };
 
     case 'moreRequested':
@@ -143,6 +170,7 @@ export function notesListReducer(
         hasMore: action.nextCursor !== null,
         loadingMore: false,
         error: null,
+        failureKind: null,
         total: state.total,
       };
     }
@@ -154,12 +182,14 @@ export function notesListReducer(
 
     case 'failed':
       // Отказ догрузки не стирает прочитанное: строки остаются, а ошибка и
-      // повтор живут в флаге и в хвостовом сообщении (AC5, AC8).
+      // повтор живут в флаге и в хвостовом сообщении (AC5, AC8). Вид отказа
+      // говорит странице, есть ли у неё повтор (E3H-S4, AC2).
       return {
         ...state,
         status: state.rows.length === 0 ? 'error' : 'ready',
         loadingMore: false,
         error: action.message,
+        failureKind: action.failureKind ?? 'retry',
       };
   }
 }
@@ -181,7 +211,7 @@ export interface NotesListController {
   reload: () => Promise<void>;
   /** Читает следующую страницу; во время уже идущей загрузки ничего не делает. */
   loadMore: () => Promise<void>;
-  /** Повторяет отказ: первую страницу, если строк нет, иначе догрузку. */
+  /** Повторяет отказ (кроме терминального «нужен перезапуск»): страницу или догрузку. */
   retry: () => Promise<void>;
   /** Отписывает всех и запрещает применять ответы запросов в полёте. */
   dispose: () => void;
@@ -193,6 +223,14 @@ export interface NotesListControllerOptions {
   readonly loadPage: NotesPageLoader;
   readonly loadTotal: NotesTotalLoader;
   readonly pageSize?: number;
+  /**
+   * Забыть запомненный отказ открытия базы (E3H-S4, AC1).
+   *
+   * Необязательный порт: ядро списка не знает про хранилище, а `useNotesList`
+   * подставляет операцию среза `shared/lib/storage`. Живое соединение она не
+   * трогает, поэтому повтор не создаёт вторую базу (AD-25).
+   */
+  readonly forgetRejectedDatabase?: () => void;
 }
 
 /**
@@ -265,7 +303,14 @@ export function createNotesListController(
         dispatch({ type: 'totalLoaded', total }, ticket);
       }
     } catch (error) {
-      dispatch({ type: 'failed', message: describeLoadError(error) }, ticket);
+      dispatch(
+        {
+          type: 'failed',
+          message: describeLoadError(error),
+          failureKind: readFailureKind(error),
+        },
+        ticket,
+      );
     } finally {
       // Устаревший ответ не снимает флаг у новой загрузки: `dispose` и
       // повторный вход на экран начинают новую генерацию, и её `inFlight`
@@ -322,8 +367,22 @@ export function createNotesListController(
     await readPage(cursor, generation);
   };
 
+  /**
+   * Повторяет отказ: первую страницу, если строк нет, иначе догрузку.
+   *
+   * Два ограничения — часть контракта, а не оптимизация (E3H-S4, AC1, AC2):
+   * терминальный отказ «схема новее приложения» не повторяется вовсе (иначе
+   * кнопка притворялась бы повтором и звала открытие снова), а повтор первой
+   * страницы сначала забывает запомненный отказ открытия базы — без этого
+   * второй вызов вернул бы тот же rejected-промис и тот же текст.
+   */
   const retry = async (): Promise<void> => {
+    if (state.failureKind === 'restart-required') {
+      return;
+    }
+
     if (state.rows.length === 0) {
+      options.forgetRejectedDatabase?.();
       await loadFirst();
       return;
     }
@@ -357,4 +416,36 @@ export function createNotesListController(
       }
     },
   };
+}
+
+/**
+ * Список одного workspace: контроллер с настоящими точками чтения (E3H-S4, AC1).
+ *
+ * Зачем отдельная сборка, а не создание контроллера в хуке. Проводку «повтор
+ * снимает запомненный отказ открытия базы» нужно чем-то проверять, а рендерера в
+ * закреплённом стеке нет. Здесь собраны все обращения к хранилищу, и хук, и тест
+ * зовут одну и ту же функцию: тест, который прошёл через неё, доказывает именно
+ * то, что делает приложение, а не его копию. Страница сюда не обращается (AD-50),
+ * её дверь — хук `useNotesList`.
+ */
+export function createWorkspaceNotesList(workspaceId: string): NotesListController {
+  return createNotesListController({
+    workspaceId,
+    loadPage: async (request) => {
+      const db = await openAppDatabase();
+
+      return listByWorkspace(db.driver, request.workspaceId, {
+        limit: request.limit,
+        cursor: request.cursor,
+      });
+    },
+    loadTotal: async (id) => {
+      const db = await openAppDatabase();
+
+      return count(db.driver, id);
+    },
+    // Только запомненный отказ: живое соединение операция не трогает (AD-25).
+    forgetRejectedDatabase: forgetRejectedAppDatabase,
+    pageSize: NOTES_PAGE_SIZE,
+  });
 }

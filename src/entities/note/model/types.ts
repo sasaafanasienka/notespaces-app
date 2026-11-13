@@ -33,6 +33,7 @@ export const EMPTY_NOTES_LIST_STATE: NotesListState = {
   hasMore: false,
   loadingMore: false,
   error: null,
+  failureKind: null,
   total: null,
 };
 
@@ -44,6 +45,17 @@ export const EMPTY_NOTES_LIST_STATE: NotesListState = {
  * нет; `error` — первая страница не прочиталась, нужен повтор.
  */
 export type NotesListStatus = 'loading' | 'ready' | 'empty' | 'error';
+
+/**
+ * Вид отказа чтения списка (E3H-S4, AC1, AC2).
+ *
+ * `retry` — временный отказ: повтор снимает запомненный отказ открытия базы и
+ * читает снова. `restart-required` — база новее приложения: повторять нечего,
+ * нужен перезапуск процесса, и действие повтора не должно звать открытие.
+ * Отдельное поле, а не пятое состояние списка: четыре состояния закреплены
+ * E1-S6, а вид отказа — свойство ошибки, а не этап чтения.
+ */
+export type NotesListFailureKind = 'retry' | 'restart-required';
 
 /** Состояние списка заметок: данные, курсор и эфемерные флаги (AD-41). */
 export interface NotesListState {
@@ -59,6 +71,14 @@ export interface NotesListState {
   readonly loadingMore: boolean;
   /** Сообщение последнего отказа; `null`, если отказов не было. */
   readonly error: string | null;
+  /**
+   * Вид последнего отказа (E3H-S4, AC1, AC2); `null` — отказов не было.
+   *
+   * `restart-required` означает терминальный отказ «схема новее приложения»:
+   * экран говорит про перезапуск, а повтор не зовёт открытие базы. Успешное
+   * чтение и начало новой попытки вид отказа снимают.
+   */
+  readonly failureKind: NotesListFailureKind | null;
   /**
    * Всего строк в workspace по `count` (AC3 из Story 1.5).
    *

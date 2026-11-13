@@ -14,8 +14,8 @@
  * `/dev-seed` (см. `seed/index.ts`).
  */
 
-export { openAppDatabase } from './db/openDatabase';
-export { SchemaNewerThanAppError } from './db/driver';
+export { forgetRejectedAppDatabase, openAppDatabase } from './db/openDatabase';
+export { isSchemaNewerThanAppError, SchemaNewerThanAppError } from './db/driver';
 export type { Db, SqlDriver, SqlValue } from './db/driver';
 export {
   count,
