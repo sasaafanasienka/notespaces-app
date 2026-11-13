@@ -24,6 +24,7 @@ import { createApiClient, createFetchTransport, type HttpTransport } from '@/sha
 import {
   getContentDiagnostics,
   readContentUnavailableReason,
+  readWorkspaceSnapshotKeys,
   resetContentAvailability,
   resetContentDiagnostics,
   subscribeTitleWrites,
@@ -37,7 +38,7 @@ import {
   type ContentPrefetchEngine,
 } from './contentPrefetch';
 import { deviceAppState } from './deviceAppState';
-import { resolveNoteRowContentState, type NoteRowContentState } from './noteRowFormat';
+import { resolveNoteListContentState, type NoteRowContentState } from './noteRowFormat';
 import type { NoteContentAuth } from './useNoteContent';
 
 /** Параметры хука (AC9). */
@@ -81,8 +82,9 @@ export interface NoteContentPrefetchResult {
    *
    * Значение приходит из подписки на состоявшуюся запись `notes.title`
    * (AD-26): список показывает его сразу, не дожидаясь перечитывания базы.
-   * Отсутствие ключа означает «контент ещё не скачан» — строка показывает
-   * плейсхолдер (AD-47).
+   * Отсутствие ключа означает «в этой сессии заголовок ещё не записан» —
+   * строка берёт `notes.title` или плейсхолдер (AD-47). Скачан ли снимок,
+   * эта карта не решает.
    */
   readonly titles: ReadonlyMap<string, string | null>;
   /** Размер текущего окна, id (AC1). */
@@ -173,6 +175,20 @@ export function useNoteContentPrefetch(
   );
   const [pending, setPending] = useState(0);
   const [windowSize, setWindowSize] = useState(0);
+  // Пакет и workspace, для которого он прочитан, меняются одним setState.
+  // Пока id не совпал с текущим, это тот же «пакет не готов», что `null`:
+  // первый кадр после смены workspace не режет строки чужим Set.
+  const [snapshotPack, setSnapshotPack] = useState<{
+    readonly workspaceId: string;
+    readonly keys: ReadonlySet<string>;
+  } | null>(null);
+  // Запись заголовка значит «снимок уже закоммичен», но пакет ещё старый.
+  // Id здесь не доказывает `loaded`: он только запрещает `missing`, пока
+  // чтение, начатое после записи, не вернётся. Само значение title — текст строки.
+  const pendingSnapshotReads = useRef(new Map<string, number>());
+  const [pendingSnapshotEpoch, setPendingSnapshotEpoch] = useState(0);
+  const snapshotReadId = useRef(0);
+  const [snapshotRefresh, setSnapshotRefresh] = useState(0);
   // Счётчик состояния контента (AC2): отметки недоступности меняются вне
   // `titles` и вне размера окна, поэтому нужен явный повод перерисовать строки.
   const [availabilityEpoch, setAvailabilityEpoch] = useState(0);
@@ -199,6 +215,13 @@ export function useNoteContentPrefetch(
       if (!windowIds.current.has(noteId)) {
         return;
       }
+
+      // Снимок уже на диске, пакет ключей ещё может быть старым. Пока чтение
+      // после этой записи не вернулось, строку нельзя пометить `missing`.
+      // Значение `title` в решение «скачано / нет» не входит.
+      pendingSnapshotReads.current.set(noteId, snapshotReadId.current);
+      setPendingSnapshotEpoch((epoch) => epoch + 1);
+      setSnapshotRefresh((epoch) => epoch + 1);
 
       setTitles((previous) => {
         if (previous.get(noteId) === title) {
@@ -232,6 +255,53 @@ export function useNoteContentPrefetch(
   }, [enabled, engine]);
 
   const visibleKey = joinKey(visibleIds);
+
+  // Пакет ключей `(note_id, generation)` вместе с workspace, который читали.
+  // Несовпадение с текущим workspace видно на том же кадре, без ожидания эффекта.
+  useEffect(() => {
+    if (workspaceId === null) {
+      return;
+    }
+
+    const readWorkspaceId = workspaceId;
+    const readId = snapshotReadId.current + 1;
+    snapshotReadId.current = readId;
+    let cancelled = false;
+
+    void openDatabase()
+      .then((db) => readWorkspaceSnapshotKeys(db.driver, readWorkspaceId))
+      .then((rows) => {
+        if (cancelled || readId !== snapshotReadId.current) {
+          return;
+        }
+
+        setSnapshotPack({
+          workspaceId: readWorkspaceId,
+          keys: new Set(rows.map((key) => `${key.noteId}\u0000${key.generation}`)),
+        });
+
+        let dropped = false;
+
+        for (const [noteId, markedAt] of pendingSnapshotReads.current) {
+          if (markedAt < readId) {
+            pendingSnapshotReads.current.delete(noteId);
+            dropped = true;
+          }
+        }
+
+        if (dropped) {
+          setPendingSnapshotEpoch((epoch) => epoch + 1);
+        }
+      })
+      .catch(() => {
+        // Пустой набор здесь был бы ложным `missing` на все строки, если
+        // снимки на диске есть, а чтение споткнулось. Оставляем прежние ключи.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, openDatabase, revision, availabilityEpoch, snapshotRefresh]);
 
   useEffect(() => {
     if (engine === null) {
@@ -308,28 +378,33 @@ export function useNoteContentPrefetch(
   }, [engine, enabled, visibleKey, revision]);
 
   /**
-   * Состояние контента строки для списка (AC2).
+   * Состояние контента строки для списка (E3H-S2, AC2).
    *
-   * Только чтение: проекция (`notes.title`), реестр недоступности контентного
-   * слоя и заголовки, записанные в этой сессии. Ни базы, ни сети — поэтому
-   * список из 25 строк не стоит ни одного запроса (AC1).
+   * Факт снимка — пакет ключей, не `notes.title` и не карта `titles`. `titles`
+   * остаётся текстом строки. Отметка недоступности сильнее и до чтения пакета.
+   * Пока пакет не вернулся (или запись снимка ещё не попала в последний
+   * ответ), `missing` не ставится: иначе строка со снимком на диске вспыхнет
+   * ложной пометкой.
    *
-   * `availabilityEpoch` в зависимостях — не «лишняя»: он и есть повод
-   * пересоздать функцию, когда отметки недоступности изменились, не тронув ни
-   * `titles`, ни размер окна. Список реагирует на идентичность функции, поэтому
-   * без счётчика подпись строки осталась бы прежней.
+   * `availabilityEpoch` пересоздаёт функцию, когда отметки недоступности
+   * изменились, не тронув ни `titles`, ни размер окна.
    */
   const resolveContentStateFor = useCallback(
     (note: NoteProjection): NoteRowContentState => {
       void availabilityEpoch;
+      void pendingSnapshotEpoch;
 
-      return resolveNoteRowContentState({
+      const pack =
+        snapshotPack !== null && snapshotPack.workspaceId === workspaceId ? snapshotPack : null;
+
+      return resolveNoteListContentState({
         unavailable: readContentUnavailableReason(note.id, note.noteGeneration) !== null,
-        sessionTitle: titles.get(note.id),
-        projectedTitle: note.title,
+        packReady: pack !== null,
+        pending: pendingSnapshotReads.current.has(note.id),
+        hasKey: pack !== null && pack.keys.has(`${note.id}\u0000${note.noteGeneration}`),
       });
     },
-    [titles, availabilityEpoch],
+    [snapshotPack, workspaceId, availabilityEpoch, pendingSnapshotEpoch],
   );
 
   return { titles, windowSize, pending, availabilityEpoch, contentStateFor: resolveContentStateFor };

@@ -151,6 +151,42 @@ export async function readSnapshot(
   };
 }
 
+/**
+ * Ключи снимков одного workspace без колонки `state` (E3H-S2, AD-54).
+ *
+ * `yjs_snapshot` не знает workspace: он живёт на проекции. Соединение нужно,
+ * чтобы чужой workspace и снимок без строки заметки не попали в пакет.
+ * `state` в список колонок не входит — список спрашивает «есть ли снимок»,
+ * а не «какие байты».
+ */
+const SELECT_WORKSPACE_SNAPSHOT_KEYS_SQL = `
+SELECT yjs_snapshot.note_id AS note_id, yjs_snapshot.generation AS generation
+FROM yjs_snapshot
+INNER JOIN notes ON notes.id = yjs_snapshot.note_id
+WHERE notes.workspace_id = ?
+ORDER BY yjs_snapshot.note_id, yjs_snapshot.generation
+`;
+
+interface SnapshotKeyRow {
+  readonly note_id: string;
+  readonly generation: number;
+}
+
+/** Пары `(note_id, generation)`, у которых в этом workspace есть снимок. */
+export async function readSnapshotKeysByWorkspace(
+  driver: SqlDriver,
+  workspaceId: string,
+): Promise<readonly { noteId: string; generation: number }[]> {
+  const rows = await driver.getAll<SnapshotKeyRow>(SELECT_WORKSPACE_SNAPSHOT_KEYS_SQL, [
+    workspaceId,
+  ]);
+
+  return rows.map((row) => ({
+    noteId: row.note_id,
+    generation: row.generation,
+  }));
+}
+
 /** Метаданные строки без `state` (AC3, AC7). */
 export async function readSnapshotMeta(
   driver: SqlDriver,

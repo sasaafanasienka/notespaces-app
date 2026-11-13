@@ -13,8 +13,10 @@
  * Что контроллер гарантирует:
  *
  * - **локальные данные раньше сети** (AD-24). Сначала читается проекция
- *   (`notes.note_generation`, `notes.type`) и локальное состояние контента;
- *   `GET` выполняется только когда контента нет. Экран не ждёт сеть, чтобы
+ *   (`notes.note_generation`, `notes.type`) и локальное состояние контента.
+ *   `GET` — когда снимка нет, и ровно один раз, когда отметка `EVICTED`,
+ *   сессия `AUTHENTICATED` и загрузчик включён (E3H-S2, AD-55). Терминальная
+ *   причина и `DEGRADED` до `GET` не доходят. Экран не ждёт сеть, чтобы
  *   показать то, что уже лежит на устройстве.
  * - **последовательная очередь портов** (AC4 S4/S5). Порты движка синхронные
  *   (`onUpdate`, `onDurableStateVector`), а `receiveRemoteUpdate` и
@@ -37,10 +39,11 @@
 
 import * as Y from 'yjs';
 
-import type {
-  NoteContentLoadResult,
-  NoteContentState,
-  NoteContentUnavailableReason,
+import {
+  isTerminalUnavailableReason,
+  type NoteContentLoadResult,
+  type NoteContentState,
+  type NoteContentUnavailableReason,
 } from '@/shared/lib/content';
 import type {
   AppStateLike,
@@ -527,9 +530,19 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
 
         if (session.closing || active !== session) return;
 
-        if (availability.state === 'unavailable') {
-          // Отметка сильнее отсутствия строки (AC2): офлайн + `EVICTED` даёт
-          // `unavailable`, а не `error` с бесконечным повтором.
+        // «Можно скачать» — живая сессия и включённый загрузчик, не NetInfo.
+        // `EVICTED` — единственная нетерминальная причина: список причин здесь
+        // не копируется, признак один — `isTerminalUnavailableReason`.
+        const recoverEvicted =
+          availability.state === 'unavailable' &&
+          !isTerminalUnavailableReason(availability.reason) &&
+          session.sessionState === 'AUTHENTICATED' &&
+          deps.downloadContent !== undefined;
+
+        if (availability.state === 'unavailable' && !recoverEvicted) {
+          // Терминальная причина, `DEGRADED` или выключенный загрузчик:
+          // до `GET` не доходим. `EVICTED` без возможности скачать — тот же
+          // экран `unavailable`, не `error` с повтором.
           publishFor(session, {
             phase: 'unavailable',
             unavailableReason: availability.reason,
@@ -541,7 +554,7 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
           return;
         }
 
-        if (availability.state === 'missing') {
+        if (availability.state === 'missing' || recoverEvicted) {
           if (deps.downloadContent === undefined) {
             publishFor(session, {
               phase: 'error',

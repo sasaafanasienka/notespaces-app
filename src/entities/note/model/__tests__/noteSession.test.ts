@@ -333,16 +333,112 @@ describe('createNoteSession: loading/error/unavailable (AC2)', () => {
     expect(harness.downloads).toHaveBeenCalledTimes(1);
   });
 
-  it('отметка EVICTED сильнее отсутствия строки: офлайн → unavailable, а не error', async () => {
+  it('EVICTED при AUTHENTICATED делает ровно один GET и открывает документ', async () => {
     const harness = createHarness({ availability: { state: 'unavailable', reason: 'EVICTED' } });
 
     await harness.controller.activate(activation());
 
+    expect(harness.downloads).toHaveBeenCalledTimes(1);
+    const view = harness.controller.getView();
+    expect(view.phase).toBe('ready');
+    expect(view.hasDocument).toBe(true);
+    expect(view.title).toBe('Заголовок');
+    expect(view.unavailableReason).toBeNull();
+    // Второй GET сам не планируется.
+    expect(harness.downloads).toHaveBeenCalledTimes(1);
+  });
+
+  it('EVICTED: терминальный ответ GET → unavailable, повтор не зовёт второй GET', async () => {
+    const harness = createHarness({ availability: { state: 'unavailable', reason: 'EVICTED' } });
+    harness.downloads.mockResolvedValueOnce({
+      kind: 'unavailable',
+      reason: 'NOT_FOUND',
+      code: 'NOTE_NOT_FOUND',
+    });
+
+    await harness.controller.activate(activation());
+
+    expect(harness.downloads).toHaveBeenCalledTimes(1);
+    expect(harness.controller.getView().phase).toBe('unavailable');
+    expect(harness.controller.getView().unavailableReason).toBe('NOT_FOUND');
+    expect(harness.documents).toHaveLength(0);
+
+    await harness.controller.retry();
+    expect(harness.downloads).toHaveBeenCalledTimes(1);
+  });
+
+  it('EVICTED: сеть без снимка → error, второй GET только по кнопке', async () => {
+    const harness = createHarness({ availability: { state: 'unavailable', reason: 'EVICTED' } });
+    harness.downloads.mockRejectedValueOnce(new Error('Network request failed'));
+
+    await harness.controller.activate(activation());
+
+    expect(harness.controller.getView().phase).toBe('error');
+    expect(harness.controller.getView().error).toContain('Network request failed');
+    expect(harness.downloads).toHaveBeenCalledTimes(1);
+
+    await harness.controller.retry();
+
+    expect(harness.downloads).toHaveBeenCalledTimes(2);
+    expect(harness.controller.getView().phase).toBe('ready');
+    expect(harness.controller.getView().hasDocument).toBe(true);
+  });
+
+  it('EVICTED в DEGRADED не скачивает и остаётся unavailable', async () => {
+    const harness = createHarness({ availability: { state: 'unavailable', reason: 'EVICTED' } });
+
+    await harness.controller.activate(activation({ sessionState: 'DEGRADED' }));
+
+    expect(harness.downloads).not.toHaveBeenCalled();
     expect(harness.controller.getView().phase).toBe('unavailable');
     expect(harness.controller.getView().unavailableReason).toBe('EVICTED');
-    // Скачивать нечего: причина терминальна до следующего успешного GET.
-    expect(harness.downloads).not.toHaveBeenCalled();
     expect(harness.realtime.opens).toHaveLength(0);
+
+    // Смена только sessionState того же ключа start не вызывает.
+    await harness.controller.activate(activation({ sessionState: 'AUTHENTICATED' }));
+
+    expect(harness.downloads).not.toHaveBeenCalled();
+    expect(harness.controller.getView().phase).toBe('unavailable');
+  });
+
+  it('EVICTED без загрузчика не скачивает, даже в AUTHENTICATED', async () => {
+    const harness = createHarness({
+      availability: { state: 'unavailable', reason: 'EVICTED' },
+      overrides: { downloadContent: undefined },
+    });
+
+    await harness.controller.activate(activation());
+
+    expect(harness.downloads).not.toHaveBeenCalled();
+    expect(harness.controller.getView().phase).toBe('unavailable');
+    expect(harness.controller.getView().unavailableReason).toBe('EVICTED');
+  });
+
+  it('терминальная отметка не скачивает даже в AUTHENTICATED', async () => {
+    for (const reason of ['NOT_FOUND', 'CONFLICT', 'CONTENT_TOO_LARGE'] as const) {
+      const harness = createHarness({ availability: { state: 'unavailable', reason } });
+
+      await harness.controller.activate(activation());
+
+      expect(harness.downloads).not.toHaveBeenCalled();
+      expect(harness.controller.getView().phase).toBe('unavailable');
+      expect(harness.controller.getView().unavailableReason).toBe(reason);
+      harness.controller.dispose();
+    }
+  });
+
+  it('офлайн без снимка и без EVICTED остаётся error, а не unavailable', async () => {
+    const harness = createHarness({ availability: { state: 'missing', reason: null } });
+    harness.downloads.mockRejectedValueOnce(new Error('Network request failed'));
+
+    await harness.controller.activate(activation({ sessionState: 'DEGRADED' }));
+
+    expect(harness.controller.getView().phase).toBe('error');
+    expect(harness.controller.getView().unavailableReason).toBeNull();
+    expect(harness.downloads).toHaveBeenCalledTimes(1);
+
+    await harness.controller.retry();
+    expect(harness.downloads).toHaveBeenCalledTimes(2);
   });
 
   it('нет строки проекции → error с повтором, а не unavailable', async () => {

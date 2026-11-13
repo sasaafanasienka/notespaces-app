@@ -24,7 +24,10 @@
  */
 
 import type { SqlDriver } from '../storage';
-import { readSnapshotMeta } from './snapshot/snapshotRepository';
+import {
+  readSnapshotKeysByWorkspace,
+  readSnapshotMeta,
+} from './snapshot/snapshotRepository';
 
 /** Состояние контента для текущей generation (AC7). */
 export type NoteContentState = 'loaded' | 'missing' | 'unavailable';
@@ -134,6 +137,25 @@ export function resolveContentState(input: {
   }
 
   return input.hasSnapshot ? 'loaded' : 'missing';
+}
+
+/** Ключ снимка без байтов: пара, по которой список отличает `loaded` от `missing`. */
+export interface NoteSnapshotKey {
+  readonly noteId: string;
+  readonly generation: number;
+}
+
+/**
+ * Ключи снимков workspace одним локальным чтением (E3H-S2, AC2, AD-54).
+ *
+ * Ни HTTP, ни колонки `state`. `readNoteContentState` этой функцией не
+ * заменяется: открытая заметка по-прежнему читает одну пару и реестр отказов.
+ */
+export async function readWorkspaceSnapshotKeys(
+  driver: SqlDriver,
+  workspaceId: string,
+): Promise<readonly NoteSnapshotKey[]> {
+  return readSnapshotKeysByWorkspace(driver, workspaceId);
 }
 
 /** Читает состояние контента из SQLite и реестра — без сети (AC7). */

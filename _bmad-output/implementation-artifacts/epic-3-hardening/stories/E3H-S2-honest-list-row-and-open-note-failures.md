@@ -2,7 +2,7 @@
 story: E3H-S2
 epic: E3H
 title: "Честная строка списка и два отказа открытой заметки"
-status: ready
+status: done
 baseline_commit: ee4204a
 depends_on: [E3H-S1]
 ad: [AD-26, AD-47, AD-50, AD-54, AD-55]
@@ -143,15 +143,31 @@ WebView, awareness-UI, outbox, sync, purge `ACCESS_REVOKED`, клиентски�
 
 ## Задачи (чеклист)
 
-- [ ] Предикат строки: `unavailable` > снимок > `missing`. Пустой title при снимке — плейсхолдер.
-- [ ] Список читает наличие `yjs_snapshot` локально, без HTTP на строку.
-- [ ] `EVICTED` + `AUTHENTICATED` → ровно один GET, затем текст или `unavailable`.
-- [ ] `EVICTED` + `DEGRADED` → `unavailable` без кнопки и без GET.
-- [ ] Терминальные причины без GET и без кнопки. Офлайн без снимка и без отметки → `error` с повтором.
-- [ ] Экраны не слиты. Третьего полного экрана нет.
-- [ ] Гейты 0. Расхождение со старыми тестами на пустой title названо в отчёте.
-- [ ] Коммит `feat(E3H-S2): …` делает разработчик стори.
+- [x] Предикат строки: `unavailable` > снимок > `missing`. Пустой title при снимке — плейсхолдер.
+- [x] Список читает наличие `yjs_snapshot` локально, без HTTP на строку.
+- [x] `EVICTED` + `AUTHENTICATED` → ровно один GET, затем текст или `unavailable`.
+- [x] `EVICTED` + `DEGRADED` → `unavailable` без кнопки и без GET.
+- [x] Терминальные причины без GET и без кнопки. Офлайн без снимка и без отметки → `error` с повтором.
+- [x] Экраны не слиты. Третьего полного экрана нет.
+- [x] Гейты 0. Расхождение со старыми тестами на пустой title названо в отчёте.
+- [x] Коммит `feat(E3H-S2): …` делает разработчик стори.
 
 ## Отчёт по сборке
 
-Заполняется после реализации. В нарезке пуст.
+Строка больше не считает `loaded`/`missing` по `notes.title`. Порядок: отметка `unavailable`, затем строка `yjs_snapshot`, иначе `missing`. Пустой title при снимке — `formatNotePlaceholder`, пометки `note-row-content-missing` нет.
+
+Старые ожидания, которые переписаны. «missing из-за пустого title»: пустой `projectedTitle` без сессионного заголовка давал `missing`, даже если снимок уже был бы на диске — предикат снимок не видел. «loaded по title»: непустой `projectedTitle` и любой `sessionTitle`, включая `''`, давали `loaded` без снимка. Теперь пустой title + снимок = `loaded`, notice `null`, заголовок — плейсхолдер. Непустой title без снимка = `missing` (тест `was "loaded" by title`).
+
+Список читает ключи `(note_id, generation)` пакетом по workspace, без байтов `state` и без HTTP. Пока пакет не вернулся, `missing` не ставится. `unavailable` сильнее и до чтения. `pages/notes-list` `shared/lib` не импортирует.
+
+`EVICTED` + `AUTHENTICATED` + загрузчик — ровно один `GET`, тот же путь, что у `missing`. Успех открывает документ. Терминальный ответ этого GET — `unavailable` без повтора. Сеть без снимка — `error`, второй GET только из `retry`. `EVICTED` в `DEGRADED` или без загрузчика — `unavailable`, 0 GET. Терминальные причины до GET не доходят. Смена только `sessionState` того же ключа `start` не вызывает: уже открытый `unavailable` сам не скачается, когда сессия станет `AUTHENTICATED`. `missing` в `DEGRADED` по-прежнему зовёт загрузчик, если он задан; отказ остаётся `error`, не `unavailable`.
+
+`resolveNoteView` не сливает экраны: `unavailable` сильнее документа и без `canRetry`, `error` с повтором, `EVICTED` в `DEGRADED` не `error`.
+
+Пакет ключей хранится вместе с `workspaceId`: первый кадр чужого workspace не ставит `missing`. Решение строки списка — `resolveNoteListContentState` (отметка сильнее ключа; пакет не готов или pending — не `missing`).
+
+Не тронуты: `contentPrefetch.ts`, `useOpenNote`, backoff, ping, `contracts/`, spine, `NotesListPage`, `NoteListRow`, S3–S5. NetInfo нет. Устройство не гонялось. Уже открытая `EVICTED` при смене только `DEGRADED → AUTHENTICATED` сама не скачивается: `start` не перезапускается.
+
+Противоречия со spine и контрактом нет.
+
+Гейты: `tsc` 0, `oxlint` 0, `steiger` 0, `vitest` 1089, `npm run ci` 0.

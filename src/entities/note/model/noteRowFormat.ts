@@ -230,38 +230,38 @@ export function formatNoteRow(
   };
 }
 
-/** Входы разрешения состояния строки: всё, что список уже знает (AC2). */
+/**
+ * Входы разрешения состояния строки (E3H-S2, AC1).
+ *
+ * Заголовок сюда не входит. `notes.title` пишет контентный слой с дебаунсом и
+ * может отставать от снимка или пережить вытеснение (AD-26, AD-55). Пустой
+ * title при живом снимке — плейсхолдер `formatNotePlaceholder`, а не `missing`.
+ */
 export interface ResolveNoteRowContentStateInput {
   /**
-   * Контент помечен недоступным для текущей generation (AD-55, AD-54).
+   * Контент помечен недоступным для текущей generation (AD-55).
    *
-   * Сильнее любого заголовка: после вытеснения проекция и `title` остаются
-   * (AD-55), но контента на устройстве нет — обещать его строке нельзя.
+   * Сильнее снимка: после вытеснения или `404` строка `yjs_snapshot` может ещё
+   * лежать, но обещать её списку нельзя.
    */
   readonly unavailable: boolean;
   /**
-   * Заголовок, записанный контентным слоем в этой сессии префетча.
+   * В `yjs_snapshot` есть строка `(note_id, generation)`.
    *
-   * `undefined` — записи не было; пустая строка — запись была, но документ без
-   * заголовка. Различие важно: пустой заголовок означает «контент скачан», и
-   * показывать «контент не загружен» было бы ложью.
+   * Факт локальный: функция его не читает и в сеть не ходит (AD-54).
    */
-  readonly sessionTitle: string | null | undefined;
-  /** `notes.title` из проекции: последнее производное значение (AD-26). */
-  readonly projectedTitle: string | null;
+  readonly hasSnapshot: boolean;
 }
 
 /**
- * Состояние контента строки из того, что список уже прочитал (AC2).
+ * Состояние контента строки (E3H-S2, AC1).
  *
- * Чистое ядро: ни базы, ни сети, ни React — поэтому различие `missing` и
- * `unavailable` проверяется тестом, а не рендером (инвариант 3 эпика 2).
+ * Чистое ядро: ни базы, ни сети, ни React. Порядок фиксирован:
+ * 1. отметка недоступности — `unavailable`, даже если снимок есть;
+ * 2. снимок есть — `loaded` (пометки нет; пустой title рисует плейсхолдер);
+ * 3. иначе — `missing`.
  *
- * Порядок решений:
- * 1. отметка недоступности — `unavailable` (AD-55: вытеснение, `404`, guard схемы);
- * 2. запись заголовка в этой сессии — `loaded`, даже если заголовок пуст;
- * 3. непустой `notes.title` — `loaded` (контент был скачан в прошлой сессии);
- * 4. иначе — `missing`: «ещё не скачано», нормальный старт списка.
+ * Непустой `notes.title` без снимка сюда не приходит и `loaded` не доказывает.
  */
 export function resolveNoteRowContentState(
   input: ResolveNoteRowContentStateInput,
@@ -270,9 +270,41 @@ export function resolveNoteRowContentState(
     return 'unavailable';
   }
 
-  if (input.sessionTitle !== undefined) {
+  if (input.hasSnapshot) {
     return 'loaded';
   }
 
-  return (input.projectedTitle?.trim() ?? '') === '' ? 'missing' : 'loaded';
+  return 'missing';
+}
+
+/**
+ * Решение строки списка до пометки (E3H-S2).
+ *
+ * Title сюда не входит. Пакет чужого workspace и id, чей снимок ещё не попал
+ * в последний ответ, не имеют права дать `missing`: это вспышка ложной пометки.
+ */
+export interface ResolveNoteListContentStateInput {
+  /** Отметка недоступности текущей generation. Сильнее ключа и готовности пакета. */
+  readonly unavailable: boolean;
+  /** Пакет ключей прочитан и принадлежит именно текущему workspace. */
+  readonly packReady: boolean;
+  /** Запись снимка ещё не попала в последний пакет этого workspace. */
+  readonly pending: boolean;
+  /** В готовом пакете есть пара `(noteId, noteGeneration)` этой строки. */
+  readonly hasKey: boolean;
+}
+
+/** `unavailable`, иначе не `missing`, пока пакет не готов или id в pending, иначе ключ generation. */
+export function resolveNoteListContentState(
+  input: ResolveNoteListContentStateInput,
+): NoteRowContentState {
+  if (input.unavailable) {
+    return 'unavailable';
+  }
+
+  if (!input.packReady || input.pending) {
+    return 'loaded';
+  }
+
+  return resolveNoteRowContentState({ unavailable: false, hasSnapshot: input.hasKey });
 }

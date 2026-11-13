@@ -6,6 +6,8 @@
  *   заголовок;
  * - `readNoteContentState` — состояние контента строки без сети (`loaded` /
  *   `missing` / `unavailable`, AC7);
+ * - `readWorkspaceSnapshotKeys` — ключи снимков workspace без байтов `state`
+ *   и без HTTP (E3H-S2, AD-54); репозиторий снапшота наружу не отдаётся;
  * - `resetContentAvailability` — забыть отметки недоступности при полном wipe
  *   (AD-37);
  * - `enforceContentBudget` — учёт объёма и LRU-вытеснение по бюджету устройства
@@ -51,10 +53,12 @@ export {
   markContentUnavailable,
   readContentUnavailableReason,
   readNoteContentState,
+  readWorkspaceSnapshotKeys,
   resetContentAvailability,
   resolveContentState,
   type NoteContentState,
   type NoteContentUnavailableReason,
+  type NoteSnapshotKey,
 } from './state';
 export {
   enforceContentBudget,

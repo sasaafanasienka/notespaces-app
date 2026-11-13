@@ -193,6 +193,113 @@ describe('resolveNoteView: приоритет состояний (AC2)', () => {
   });
 });
 
+/**
+ * Два экрана отказа (E3H-S2, AC3–AC5).
+ *
+ * Функция не ходит в сеть: сюда приходит уже решённая фаза сессии. `unavailable`
+ * не сливается с `error`, повтор есть только у `error`, документ не перекрывает
+ * недоступность, `EVICTED` в `DEGRADED` не становится ошибкой с кнопкой.
+ */
+describe('resolveNoteView: два отказа открытой заметки (E3H-S2)', () => {
+  it('успешный документ — контент, повтора нет', () => {
+    const view = resolveNoteView(
+      input({ sessionState: 'AUTHENTICATED', phase: 'ready', hasDocument: true }),
+    );
+
+    expect(view.kind).toBe('content');
+    expect(view.canRetry).toBe(false);
+  });
+
+  it('unavailable сильнее документа и не несёт повтор, в том числе для EVICTED', () => {
+    for (const sessionState of ['AUTHENTICATED', 'DEGRADED'] as const) {
+      for (const reason of REASONS) {
+        const view = resolveNoteView(
+          input({
+            sessionState,
+            phase: 'unavailable',
+            unavailableReason: reason,
+            hasDocument: true,
+            error: 'старая ошибка',
+          }),
+        );
+
+        expect(view.kind).toBe('unavailable');
+        expect(view.canRetry).toBe(false);
+        expect(view.errorText).toBeNull();
+        expect(view.unavailableText).toBe(describeUnavailableReason(reason));
+      }
+    }
+  });
+
+  it('EVICTED в DEGRADED — unavailable, не error', () => {
+    const view = resolveNoteView(
+      input({
+        sessionState: 'DEGRADED',
+        phase: 'unavailable',
+        unavailableReason: 'EVICTED',
+        hasDocument: false,
+        connection: 'offline',
+        error: null,
+      }),
+    );
+
+    expect(view.kind).toBe('unavailable');
+    expect(view.kind).not.toBe('error');
+    expect(view.canRetry).toBe(false);
+  });
+
+  it('сеть без снимка и без EVICTED — error с повтором, не unavailable', () => {
+    const view = resolveNoteView(
+      input({
+        sessionState: 'DEGRADED',
+        phase: 'error',
+        hasDocument: false,
+        unavailableReason: null,
+        connection: 'offline',
+        error: 'Network request failed',
+      }),
+    );
+
+    expect(view.kind).toBe('error');
+    expect(view.canRetry).toBe(true);
+    expect(view.errorText).toBe('Network request failed');
+    expect(view.unavailableText).toBeNull();
+  });
+
+  it('нет проекции — error с повтором, не unavailable', () => {
+    const view = resolveNoteView(
+      input({
+        phase: 'error',
+        hasDocument: false,
+        unavailableReason: null,
+        error: 'Заметка не найдена в локальной базе',
+      }),
+    );
+
+    expect(view.kind).toBe('error');
+    expect(view.canRetry).toBe(true);
+    expect(view.unavailableText).toBeNull();
+  });
+
+  it('терминальная причина в AUTHENTICATED — unavailable без повтора', () => {
+    for (const reason of REASONS) {
+      if (reason === 'EVICTED') continue;
+
+      const view = resolveNoteView(
+        input({
+          sessionState: 'AUTHENTICATED',
+          phase: 'unavailable',
+          unavailableReason: reason,
+          hasDocument: false,
+        }),
+      );
+
+      expect(view.kind).toBe('unavailable');
+      expect(view.canRetry).toBe(false);
+    }
+  });
+});
+
 describe('resolveNoteView: подписи и testID (AC5)', () => {
   it('ровно четыре различимых состояния соединения', () => {
     expect(Object.keys(NOTE_CONNECTION_LABELS)).toHaveLength(4);

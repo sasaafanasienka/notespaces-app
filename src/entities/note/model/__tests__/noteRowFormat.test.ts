@@ -10,6 +10,7 @@ import {
   formatNoteRow,
   formatNoteTitle,
   formatNoteType,
+  resolveNoteListContentState,
   resolveNoteRowContentState,
 } from '../noteRowFormat';
 
@@ -212,55 +213,54 @@ describe('formatNoteRow', () => {
 });
 
 /**
- * Состояние строки из данных, которые список уже прочитал (AC2).
+ * Состояние строки по отметке и факту снимка (E3H-S2, AC1).
  *
- * Проверяется различие `missing` и `unavailable` — именно оно требует разных
- * подписей, — и приоритет отметки недоступности над сохранённым заголовком
- * (AD-55: после вытеснения `title` остаётся, контента нет).
+ * Раньше непустой `notes.title` или запись заголовка в сессии давали `loaded`
+ * без снимка. Это ложь: title отстаёт от снимка (AD-26) и переживает вытеснение.
+ * Теперь порядок один: отметка, затем снимок, иначе `missing`.
  */
 describe('resolveNoteRowContentState', () => {
-  it('is "unavailable" when the content is marked unavailable, even with a title', () => {
-    expect(
-      resolveNoteRowContentState({
-        unavailable: true,
-        sessionTitle: 'Скачанный заголовок',
-        projectedTitle: 'Скачанный заголовок',
-      }),
-    ).toBe('unavailable');
+  it('is "unavailable" when marked, even if a snapshot exists and the title is not empty', () => {
+    const state = resolveNoteRowContentState({ unavailable: true, hasSnapshot: true });
+    const view = formatNoteRow(makeNote({ title: 'Живой заголовок' }), state, UTC);
+
+    expect(state).toBe('unavailable');
+    expect(view.notice?.testID).toBe('note-row-content-unavailable');
+    expect(view.notice?.testID).not.toBe('note-row-content-missing');
+    expect(view.title).toBe('Живой заголовок');
   });
 
-  it('is "loaded" when the content layer wrote a title in this session', () => {
-    expect(
-      resolveNoteRowContentState({ unavailable: false, sessionTitle: 'Новый', projectedTitle: null }),
-    ).toBe('loaded');
-  });
+  it('is "loaded" with a placeholder and no missing notice when a snapshot exists and the title is blank', () => {
+    const state = resolveNoteRowContentState({ unavailable: false, hasSnapshot: true });
 
-  it('is "loaded" for a downloaded document without a title', () => {
-    expect(
-      resolveNoteRowContentState({ unavailable: false, sessionTitle: '', projectedTitle: null }),
-    ).toBe('loaded');
-  });
+    expect(state).toBe('loaded');
 
-  it('is "loaded" when the projection still has a title from a previous session', () => {
-    expect(
-      resolveNoteRowContentState({
-        unavailable: false,
-        sessionTitle: undefined,
-        projectedTitle: 'Старый заголовок',
-      }),
-    ).toBe('loaded');
-  });
+    for (const title of [null, '', '   ']) {
+      const note = makeNote({ title });
+      const view = formatNoteRow(note, state, UTC);
 
-  it('is "missing" for a note that has no content yet', () => {
-    for (const projectedTitle of [null, '', '   ']) {
-      expect(
-        resolveNoteRowContentState({
-          unavailable: false,
-          sessionTitle: undefined,
-          projectedTitle,
-        }),
-      ).toBe('missing');
+      expect(view.notice).toBeNull();
+      expect(view.title).toBe(formatNotePlaceholder(note, UTC));
+      expect(view.title).toBe('Текст от 1 янв. 2026');
     }
+  });
+
+  it('is "missing" when there is no snapshot, even if the title is not empty (was "loaded" by title)', () => {
+    const state = resolveNoteRowContentState({ unavailable: false, hasSnapshot: false });
+    const view = formatNoteRow(makeNote({ title: 'Старый заголовок' }), state, UTC);
+
+    expect(state).toBe('missing');
+    expect(view.notice?.testID).toBe('note-row-content-missing');
+    expect(view.title).toBe('Старый заголовок');
+  });
+
+  it('is "missing" when there is no mark and no snapshot', () => {
+    const state = resolveNoteRowContentState({ unavailable: false, hasSnapshot: false });
+    const view = formatNoteRow(makeNote({ title: null }), state, UTC);
+
+    expect(state).toBe('missing');
+    expect(view.notice?.testID).toBe('note-row-content-missing');
+    expect(view.title).toBe('Текст от 1 янв. 2026');
   });
 
   it('agrees with the notice table: every state has a defined notice or none', () => {
@@ -269,5 +269,94 @@ describe('resolveNoteRowContentState', () => {
 
       expect(state === 'loaded' ? notice === null : notice !== null).toBe(true);
     }
+  });
+});
+
+/**
+ * Решение строки списка до пометки (E3H-S2).
+ *
+ * Title в функцию не входит. Пакет чужого workspace и pending не дают `missing`.
+ * Ключ учитывается только как пара `(noteId, generation)`.
+ */
+describe('resolveNoteListContentState', () => {
+  it('is unavailable when marked, even if this generation has a key', () => {
+    expect(
+      resolveNoteListContentState({
+        unavailable: true,
+        packReady: true,
+        pending: false,
+        hasKey: true,
+      }),
+    ).toBe('unavailable');
+  });
+
+  it('is loaded for this generation key; a blank title is not an input and has no missing notice', () => {
+    const state = resolveNoteListContentState({
+      unavailable: false,
+      packReady: true,
+      pending: false,
+      hasKey: true,
+    });
+
+    expect(state).toBe('loaded');
+
+    for (const title of [null, '', '   ']) {
+      const note = makeNote({ title });
+      const view = formatNoteRow(note, state, UTC);
+
+      expect(view.notice).toBeNull();
+      expect(view.title).toBe(formatNotePlaceholder(note, UTC));
+    }
+  });
+
+  it('is missing without a key even when the title is not empty (title is not an input)', () => {
+    const state = resolveNoteListContentState({
+      unavailable: false,
+      packReady: true,
+      pending: false,
+      hasKey: false,
+    });
+    const view = formatNoteRow(makeNote({ title: 'Старый заголовок' }), state, UTC);
+
+    expect(state).toBe('missing');
+    expect(view.notice?.testID).toBe('note-row-content-missing');
+    expect(view.title).toBe('Старый заголовок');
+  });
+
+  it('is not missing while the pack is not ready for this workspace', () => {
+    expect(
+      resolveNoteListContentState({
+        unavailable: false,
+        packReady: false,
+        pending: false,
+        hasKey: false,
+      }),
+    ).not.toBe('missing');
+  });
+
+  it('is not missing while the note id is pending a snapshot read', () => {
+    expect(
+      resolveNoteListContentState({
+        unavailable: false,
+        packReady: true,
+        pending: true,
+        hasKey: false,
+      }),
+    ).not.toBe('missing');
+  });
+
+  it('is missing when the only key is another generation', () => {
+    const keys = new Set(['note-1\u00001']);
+    const hasKey = keys.has('note-1\u00002');
+
+    expect(hasKey).toBe(false);
+    expect(
+      resolveNoteListContentState({
+        unavailable: false,
+        packReady: true,
+        pending: false,
+        hasKey,
+      }),
+    ).toBe('missing');
   });
 });
