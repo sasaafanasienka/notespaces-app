@@ -387,9 +387,27 @@ export function bodyBudgetVisibleBlocks(doc: Y.Doc): BodyBudgetBlock[] {
   return blocks;
 }
 
+/**
+ * `clientID` документа замера — закреплён, а не случайный (E4-S6).
+ *
+ * `Y.Doc` выбирает `clientID` случайно, а `encodeStateAsUpdate` пишет его varuint
+ * в заголовке каждой структуры: при 5-байтовом `clientID` снапшот § G.1 —
+ * 135 184 Б, при 4-байтовом — 133 009 Б. Из-за этого тест S5, сверяющий числа
+ * § G.1 побайтово, падал примерно в каждом шестом прогоне. Закреплённое значение
+ * даёт ровно те байты, что записаны в § G.1, и повторяет их в любом прогоне.
+ */
+export const BODY_BUDGET_CLIENT_ID = 0x7fffffff;
+
 /** Свежий документ схемы v1: заголовок и тело, всё одной транзакцией (как первичная загрузка). */
-export function createBodyBudgetDocument(blocks: readonly BodyBudgetBlock[]): Y.Doc {
+export function createBodyBudgetDocument(
+  blocks: readonly BodyBudgetBlock[],
+  options: { readonly clientId?: number } = {},
+): Y.Doc {
   const doc = new Y.Doc();
+  // `clientID` ставится до первой записи: после неё структуры уже подписаны
+  // случайным, и размер снапшота зависел бы от него (см. `BODY_BUDGET_CLIENT_ID`).
+  doc.clientID = options.clientId ?? BODY_BUDGET_CLIENT_ID;
+
   const title = doc.getText(TITLE_ROOT);
   const body = doc.getXmlFragment(TEXT_ROOT);
 

@@ -1,0 +1,29 @@
+E4-S6, AC3 — редактор без сети
+===============================
+Устройство: emulator-5554, release x86_64, airplane-mode включён (Wi-Fi и данные
+выключены), приложение запущено и заметка открыта заново. Скриншот: E4-S6-offline.png.
+
+1) Редактор открылся: смонтирован WebView и панель. Узлы dump (uiautomator):
+note-connection-reconnecting | 
+note-view-editor | 
+note-view-editor-webview | 
+editor-format-h1 | H1
+editor-format-h2 | H2
+editor-format-bold | B
+editor-format-italic | I
+editor-format-underline | U
+editor-format-strike | S
+
+2) Ассет локальный: 
+pm run editor:build печатает EDITOR_NETWORK_MARKERS=none,
+   тест src/test/editor/asset.test.ts требует в ассете ни одного http(s)://,
+   fetch(, XMLHttpRequest, <script src>, <link href>. Приложение берёт строку
+   HTML из ssets/editor/editor-web.bundle.ts (TS-модуль), а не из сети; в
+   logcat за всё открытие нет ни одного обращения к хосту за бандлом.
+
+3) Панель доступна: шесть кнопок editor-format-h1…strike присутствуют в dump
+   и в accessibility-дереве WebView (см. выше). Индикатор соединения показывает
+   штатное «Переподключение…»/«Нет связи» (AD-23), крэша нет.
+
+Итог: AC3 подтверждён на устройстве; отсутствие сети не мешает ни открытию, ни
+панели, ни вводу.

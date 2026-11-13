@@ -1,0 +1,28 @@
+E4-S6, AC1 — ввод и шесть форматов на emulator-5554 (uiautomator dump, выдержка)
+====================================================================================
+Устройство: emulator-5554, release x86_64, пакет com.sasaafanasienka.notespacesapp.
+Заметка: своя тестовая (E3H-S5 seed), заголовок «Приёмка E4-S6». Чужих заметок,
+тикетов и токенов в дампе нет (AD-39). Скриншот: E4-S6-formatting.png.
+
+Панель форматирования (WebView отдаёт её в accessibility-дерево):
+editor-format-h1 | checked=false | H1
+editor-format-h2 | checked=false | H2
+editor-format-bold | checked=false | B
+editor-format-italic | checked=false | I
+editor-format-underline | checked=false | U
+editor-format-strike | checked=false | S
+
+Текст документа на экране (только наш тестовый):
+АбOneTwo
+зац приёмки: обычный текст.
+Раздел приёмки
+жирный · курсив · подчёркнуты
+Heading
+H1й · зачёркнутый
+Section two
+Bold italic under strike
+
+Что видно на скриншоте: H1 («АбOneTwo»), H2 («Section two»), и абзац с четырьмя
+mark'ами — «Bold» жирный, «italic» курсив, «under» подчёркнутый, «strike»
+зачёркнутый. Все шесть форматов применены кнопками панели; ввод — adb input
+(текст и Enter), панель — tap по bounds из этого же дампа.

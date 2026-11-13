@@ -231,11 +231,22 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
               документ с разрешённой правкой, а `editable === false` уводит в
               нативный read-only выше — туда же, где стоит полоска (E4-S4, AC1).
             */}
-            {view.showTitle ? <NoteTitle title={note.title} /> : null}
+            {/*
+              Заголовок в режиме правки рисует сам редактор — поле внутри бандла
+              (S1/S2). Нативный `NoteTitle` над ним давал на устройстве два
+              заголовка подряд (E4-S6, отклонение 8 стори S3) и ре-рендер страницы
+              на каждое нажатие в заголовке. Поэтому он остался только в fallback,
+              когда WebView не поднялся (UX-DR4): там без него заголовка нет вовсе.
+            */}
             <EditorHost
               bridge={note.editor}
               html={EDITOR_WEB_HTML}
-              fallback={<NoteBody blocks={note.blocks} />}
+              fallback={
+                <>
+                  {view.showTitle ? <NoteTitle title={note.title} /> : null}
+                  <NoteBody blocks={note.blocks} />
+                </>
+              }
               testID="note-view-editor"
             />
           </Box>

@@ -119,12 +119,25 @@ function mountEditor(
 
   const view: EditorView = new EditorView(editorParent, {
     state,
-    dispatchTransaction(transaction) {
-      const nextState = view.state.apply(transaction);
-      view.updateState(nextState);
-      // `ySyncPlugin` пишет mark-атрибуты как `{}`, а контракт требует `true`:
-      // канонизация идёт сразу после записи, пока правка не ушла из зеркала.
-      canonicalizeEditorMarks(body);
+    // `this`, а не `view`: `ySyncPlugin` в конструкторе `EditorView` уже
+    // отправляет первую транзакцию (приводит Yjs-документ к ProseMirror), и
+    // обращение к `view` из замыкания в этот момент — TDZ (`Cannot access
+    // 'view' before initialization`, найдено на устройстве в E4-S6).
+    // ProseMirror вызывает обработчик как `dispatchTransaction.call(view, tr)`.
+    dispatchTransaction(this: EditorView, transaction) {
+      const nextState = this.state.apply(transaction);
+
+      // Одна транзакция ProseMirror — одна транзакция Yjs. `ySyncPlugin` пишет
+      // mark-атрибуты как `{}`, а контракт требует `true`; канонизация обязана
+      // попасть в ту же транзакцию Yjs, иначе мост отправит два апдейта на одну
+      // правку — первый с `{}` (неконтрактный, сервер закрывает сокет кодом
+      // `DOCUMENT_SCHEMA_INVALID`), второй с `true`. На устройстве это давало
+      // пять строк `yjs_updates` на одно нажатие (E4-S6, AC2).
+      doc.transact(() => {
+        this.updateState(nextState);
+        canonicalizeEditorMarks(body);
+      });
+
       toolbar?.update(nextState);
     },
   });

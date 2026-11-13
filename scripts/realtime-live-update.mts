@@ -29,6 +29,20 @@
  * ticket → upgrade: второго набора констант кадров нет. В выводе — длины, коды и
  * времена; текст заметки, тикет, токены и пароль не печатаются (AD-39).
  *
+ * Режимы приёмки E4-S6 (AC4, AC5):
+ * - `--body-bytes <n>` дописывает детерминированное тело схемы v1 ровно на `n`
+ *   байт UTF-8 (абзацы и заголовки разделов, без marks) и **до отправки**
+ *   измеряет, каким станет документ: на клоне применяется тот же апдейт, и
+ *   длина `Y.encodeStateAsUpdate` сравнивается с
+ *   `PROTOCOL_LIMITS.maxEncodedDocumentBytes`. Апдейт, который вывел бы
+ *   документ за предел контракта, не отправляется вовсе (`REFUSED_OVER_LIMIT=1`),
+ *   чтобы сценарий приёмки не портил заметку.
+ * - `--schema-version <n>` пишет `meta.schemaVersion = n` той же транзакцией:
+ *   так строится документ с неизвестной схемой на живом приложении.
+ *
+ * Числа лимитов берутся из `src/protocol/limits.ts` через публичный API, а не
+ * переписываются здесь: второго литерала `524288` в скрипте нет.
+ *
  * Про `.mts` и разрешение импортов. Расширение `.mts` не попадает под
  * `tsconfig.include` (там только файлы `.ts` и `.tsx`), поэтому
  * `allowImportingTsExtensions` не нужен и скрипт не участвует в `tsc`/`vitest`/CI.
@@ -67,11 +81,18 @@ interface ProtocolModule {
     doc: unknown,
     options?: unknown,
   ): { readonly messageType: number; readonly reply: Uint8Array | null };
+  readonly PROTOCOL_LIMITS: {
+    readonly maxEncodedDocumentBytes: number;
+    readonly maxEncodedUpdateBytes: number;
+    readonly maxInboundFrameBytes: number;
+  };
 }
 
 /** Те же числа, что в `src/protocol/limits.ts`: лимит ожидания — только для скрипта. */
 const DV_TIMEOUT_MS = 5000;
 const TOTAL_TIMEOUT_MS = 25000;
+/** Большое тело (E4-S6, AC5) — это сотни КиБ: отправка и DV дольше обычного. */
+const BULK_TIMEOUT_MS = 120000;
 const STEP2_TIMEOUT_MS = 8000;
 
 /** Сколько молчим в режиме `--idle`, если лимит не задан явно (AC3). */
@@ -126,6 +147,7 @@ const protocol = (await import('../src/protocol/index.ts')) as unknown as Protoc
 const schema = (await import('../src/shared/lib/content/document/schema.ts')) as unknown as {
   readonly TEXT_ROOT: string;
   readonly TITLE_ROOT: string;
+  readonly META_ROOT: string;
 };
 
 /** Текстовый прогон документа: ровно то, что читает `noteBody.ts`. */
@@ -145,9 +167,15 @@ interface YXmlElement extends YXmlFragment {
   setAttribute(name: string, value: unknown): void;
 }
 
+interface YMap {
+  get(name: string): unknown;
+  set(name: string, value: unknown): void;
+}
+
 interface YDoc {
   getText(name: string): YText;
   getXmlFragment(name: string): YXmlFragment;
+  getMap(name: string): YMap;
   transact(fn: () => void): void;
   destroy(): void;
 }
@@ -158,6 +186,7 @@ const Y = (await import('yjs')) as unknown as {
   XmlText: new () => YText;
   encodeStateVector(doc: unknown): Uint8Array;
   encodeStateAsUpdate(doc: unknown, stateVector?: Uint8Array): Uint8Array;
+  applyUpdate(doc: unknown, update: Uint8Array): void;
 };
 
 /**
@@ -188,6 +217,10 @@ interface ScriptArgs {
   readonly body: boolean;
   readonly idle: boolean;
   readonly idleMaxMs: number;
+  /** Сколько байт детерминированного тела дописать (E4-S6, AC5); 0 — не дописывать. */
+  readonly bodyBytes: number;
+  /** Какое значение записать в `meta.schemaVersion` (E4-S6, AC4); `null` — не трогать. */
+  readonly schemaVersion: number | null;
 }
 
 function parseArgs(argv: readonly string[]): ScriptArgs {
@@ -196,6 +229,8 @@ function parseArgs(argv: readonly string[]): ScriptArgs {
   let body = false;
   let idle = false;
   let idleMaxMs = DEFAULT_IDLE_MAX_MS;
+  let bodyBytes = 0;
+  let schemaVersion: number | null = null;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -213,19 +248,37 @@ function parseArgs(argv: readonly string[]): ScriptArgs {
       const parsed = Number(argv[index + 1] ?? '');
       idleMaxMs = Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_IDLE_MAX_MS;
       index += 1;
+    } else if (arg === '--body-bytes') {
+      const parsed = Number(argv[index + 1] ?? '');
+      if (!Number.isInteger(parsed) || parsed <= 0) {
+        fail(2, '--body-bytes expects a positive integer');
+      }
+      bodyBytes = parsed;
+      index += 1;
+    } else if (arg === '--schema-version') {
+      const parsed = Number(argv[index + 1] ?? '');
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        fail(2, '--schema-version expects a non-negative integer');
+      }
+      schemaVersion = parsed;
+      index += 1;
     }
   }
 
   if (noteId === '') {
-    fail(2, 'usage: --note <noteId> [--title "<text>"] [--body] [--idle [--idle-max-ms <ms>]]');
+    fail(
+      2,
+      'usage: --note <noteId> [--title "<text>"] [--body] [--body-bytes <n>] ' +
+        '[--schema-version <n>] [--idle [--idle-max-ms <ms>]]',
+    );
   }
 
   // Режим простоя заголовок не пишет вовсе: он только измеряет сокет.
-  if (!idle && title === '') {
-    fail(2, 'usage: --note <noteId> --title "<text>" [--body]');
+  if (!idle && title === '' && !body && bodyBytes === 0 && schemaVersion === null) {
+    fail(2, 'usage: --note <noteId> --title "<text>" [--body] [--body-bytes <n>]');
   }
 
-  return { noteId, title, body, idle, idleMaxMs };
+  return { noteId, title, body, idle, idleMaxMs, bodyBytes, schemaVersion };
 }
 
 /** Сообщения об ошибках — только код и класс, без значений секретов (AD-39). */
@@ -271,8 +324,77 @@ function writeBody(doc: YDoc): void {
   body.insert(body.length, [paragraph, heading, marked]);
 }
 
-/** Читает `.env.local` как `KEY=VALUE`; значения не печатаются и не логируются. */
-function readEnvFile(path: string): Map<string, string> {
+/**
+ * Детерминированный текст ровно на `bytes` байт UTF-8 (E4-S6, AC5).
+ *
+ * Источник — одна и та же фраза, поэтому прогон воспроизводим: ни `Math.random`,
+ * ни даты. Кириллица в UTF-8 — два байта, пробел — один; хвост добирается
+ * латиницей до точного числа байт. Возвращается только длина, сам текст живёт
+ * в памяти документа и никуда не печатается (AD-39).
+ */
+function makeExactText(bytes: number): string {
+  const phrase = 'Приёмочный текст для проверки предела документа. ';
+  let text = '';
+
+  while (Buffer.byteLength(text, 'utf8') + Buffer.byteLength(phrase, 'utf8') <= bytes) {
+    text += phrase;
+  }
+
+  while (Buffer.byteLength(text, 'utf8') < bytes) {
+    const rest = bytes - Buffer.byteLength(text, 'utf8');
+    // Один символ кириллицы — два байта, латиница — один: так добирается любой остаток.
+    text += rest >= 2 ? 'я' : 'a';
+  }
+
+  return text;
+}
+
+/**
+ * Дописывает тело схемы v1 на заданное число байт текста (E4-S6, AC5).
+ *
+ * Блоки — абзацы, каждый десятый — `heading level 2`: набор узлов остаётся ровно
+ * v1, а marks не добавляются, чтобы размер рос предсказуемо. Возвращаются
+ * фактические байты и число блоков — по ним печатается строка замера.
+ */
+function appendBulkBody(doc: YDoc, targetBytes: number): { bytes: number; blocks: number } {
+  const body = doc.getXmlFragment(schema.TEXT_ROOT);
+  const text = makeExactText(targetBytes);
+  const chunkChars = 220;
+  let offset = 0;
+  let blocks = 0;
+
+  while (offset < text.length) {
+    const end = Math.min(text.length, offset + chunkChars);
+    const isHeading = blocks % 10 === 9;
+    const element = new Y.XmlElement(isHeading ? 'heading' : 'paragraph');
+
+    if (isHeading) element.setAttribute('level', 2);
+
+    const run = new Y.XmlText();
+    run.insert(0, text.slice(offset, end));
+    element.insert(0, [run]);
+    body.insert(body.length, [element]);
+
+    offset = end;
+    blocks += 1;
+  }
+
+  return { bytes: Buffer.byteLength(text, 'utf8'), blocks };
+}
+
+/** Текущее значение `meta.schemaVersion`; `undefined` — карты/поля нет (E4-S6, AC4). */
+function readSchemaVersion(doc: YDoc): number | null {
+  const value = doc.getMap(schema.META_ROOT).get('schemaVersion');
+
+  return typeof value === 'number' ? value : null;
+}
+
+/** Пишет `meta.schemaVersion` (E4-S6, AC4): так строится документ чужой схемы. */
+function writeSchemaVersion(doc: YDoc, version: number): void {
+  doc.getMap(schema.META_ROOT).set('schemaVersion', version);
+}
+
+/** Читает `.env.local` как `KEY=VALUE`; значения не печатаются и не логируются. */function readEnvFile(path: string): Map<string, string> {
   const values = new Map<string, string>();
   let text: string;
 
@@ -344,7 +466,7 @@ if (origin === '' || email === '' || password === '') {
 const timeout = setTimeout(() => {
   process.stdout.write('ERROR=timeout\n');
   process.exit(7);
-}, args.idle ? args.idleMaxMs + IDLE_TIMEOUT_MARGIN_MS : TOTAL_TIMEOUT_MS);
+}, args.idle ? args.idleMaxMs + IDLE_TIMEOUT_MARGIN_MS : args.bodyBytes > 0 ? BULK_TIMEOUT_MS : TOTAL_TIMEOUT_MS);
 
 // 1) login (fetch): печатается только HTTP-статус, не токены.
 const loginResponse = await fetch(`${origin}/auth/login`, {
@@ -577,19 +699,64 @@ await Promise.race([
   new Promise<void>((resolve) => setTimeout(resolve, 3000)),
 ]);
 
-// 5) Заголовок (и, в режиме `--body`, тело): одна транзакция — один update.
+// 5) Заголовок (и, в режимах `--body`/`--body-bytes`/`--schema-version`, тело и
+//    схема): одна транзакция — один update.
 const stateVectorBefore = Y.encodeStateVector(doc);
 const title = doc.getText(schema.TITLE_ROOT);
 const bodyBlocksBefore = doc.getXmlFragment(schema.TEXT_ROOT).length;
+const schemaVersionBefore = readSchemaVersion(doc);
+let bulkBytes = 0;
+let bulkBlocks = 0;
 
 doc.transact(() => {
   if (args.body) writeBody(doc);
-  if (title.length > 0) title.delete(0, title.length);
-  title.insert(0, args.title);
+  if (args.bodyBytes > 0) {
+    const written = appendBulkBody(doc, args.bodyBytes);
+    bulkBytes = written.bytes;
+    bulkBlocks = written.blocks;
+  }
+  if (args.schemaVersion !== null) writeSchemaVersion(doc, args.schemaVersion);
+  if (args.title !== '') {
+    if (title.length > 0) title.delete(0, title.length);
+    title.insert(0, args.title);
+  }
 });
 
 const bodyBlocksAfter = doc.getXmlFragment(schema.TEXT_ROOT).length;
+const schemaVersionAfter = readSchemaVersion(doc);
 const encodedUpdate = Y.encodeStateAsUpdate(doc, stateVectorBefore);
+
+// Размер документа после правки — на клоне: тот же апдейт применяется к копии
+// полного состояния, и длина `encodeStateAsUpdate` сравнивается с пределом
+// контракта. Так апдейт, который сломал бы заметку, не уходит вовсе.
+const probe = new Y.Doc();
+Y.applyUpdate(probe, Y.encodeStateAsUpdate(doc));
+const documentBytesBefore = Y.encodeStateAsUpdate(probe).length;
+Y.applyUpdate(probe, encodedUpdate);
+const documentBytesAfter = Y.encodeStateAsUpdate(probe).length;
+probe.destroy();
+
+if (documentBytesAfter > protocol.PROTOCOL_LIMITS.maxEncodedDocumentBytes) {
+  process.stdout.write(
+    `REFUSED_OVER_LIMIT=1 DOC_BYTES_AFTER=${documentBytesAfter} ` +
+      `DOCUMENT_LIMIT=${protocol.PROTOCOL_LIMITS.maxEncodedDocumentBytes} ` +
+      `BULK_BYTES=${bulkBytes} BULK_BLOCKS=${bulkBlocks}\n`,
+  );
+  clearTimeout(timeout);
+  socket.close(1000, 'refused-over-limit');
+  process.exit(9);
+}
+
+if (encodedUpdate.length > protocol.PROTOCOL_LIMITS.maxEncodedUpdateBytes) {
+  process.stdout.write(
+    `REFUSED_UPDATE_TOO_LARGE=1 UPDATE_BYTES=${encodedUpdate.length} ` +
+      `UPDATE_LIMIT=${protocol.PROTOCOL_LIMITS.maxEncodedUpdateBytes}\n`,
+  );
+  clearTimeout(timeout);
+  socket.close(1000, 'refused-update-too-large');
+  process.exit(9);
+}
+
 const syncMessage = protocol.encodeSyncUpdate(encodedUpdate);
 
 dvCountAtSend = dvCount;
@@ -600,6 +767,11 @@ socket.send(protocol.encodeClientFrame({ frameType: 'SYNC', payload: syncMessage
 process.stdout.write(
   `SENT_AT=${sentAt} NOTE_ID=${args.noteId} TITLE_LEN=${args.title.length} ` +
     `TITLE_LEN_BEFORE=${titleLenBefore} UPDATE_BYTES=${encodedUpdate.length} DV_BEFORE=${dvCountAtSend} ` +
+    `DOC_BYTES_BEFORE=${documentBytesBefore} DOC_BYTES_AFTER=${documentBytesAfter} ` +
+    `DOCUMENT_LIMIT=${protocol.PROTOCOL_LIMITS.maxEncodedDocumentBytes} ` +
+    `BULK_BYTES=${bulkBytes} BULK_BLOCKS=${bulkBlocks} ` +
+    `SCHEMA_VERSION_BEFORE=${schemaVersionBefore === null ? 'none' : String(schemaVersionBefore)} ` +
+    `SCHEMA_VERSION_AFTER=${schemaVersionAfter === null ? 'none' : String(schemaVersionAfter)} ` +
     `BODY_SEEDED=${args.body ? 1 : 0} BODY_BLOCKS_BEFORE=${bodyBlocksBefore} ` +
     `BODY_BLOCKS_AFTER=${bodyBlocksAfter} BODY_RUNS=${args.body ? BODY_MARK_RUNS.length : 0} ` +
     `BODY_MARKS=${args.body ? BODY_MARK_RUNS.filter((run) => run.attributes !== undefined).length : 0} ` +

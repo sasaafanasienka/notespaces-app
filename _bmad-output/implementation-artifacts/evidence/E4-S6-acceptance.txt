@@ -1,0 +1,74 @@
+E4-S6 — приёмка эпика на устройстве: стенд, гейты, границы, числа
+==================================================================
+Дата: 2026-11-13. Стенд: Windows, PowerShell 5.1. Устройство: только
+emulator-5554 (AVD Pixel_9, Android 17 / API 37, x86_64). Пакет:
+com.sasaafanasienka.notespacesapp. Установка: adb -s emulator-5554 install -r.
+Скриншоты: cmd /c "adb -s emulator-5554 exec-out screencap -p > …".
+Второй AVD и физический телефон не использовались.
+
+1) Release-сборка и установка
+-----------------------------
+cd android; .\gradlew.bat :app:assembleRelease -PreactNativeArchitectures=x86_64 --console=plain
+  BUILD SUCCESSFUL in 1m 59s (финальная сборка приёмки; первая — 2m 22s)
+  606 actionable tasks
+  APK: android/app/build/outputs/apk/release/app-release.apk = 42 676 125 Б
+  adb -s emulator-5554 install -r … -> Success
+  Холодный запуск: LaunchState: COLD, TotalTime 3467 мс (финальная установка)
+  Окружение: junction C:\AndroidSdk, JAVA_HOME=C:\Program Files\Android\Android Studio\jbr,
+  Ninja 1.13.1, Node v22.23.4 (OQ1 — отклонение среды, см. § E4-S1).
+
+2) Ассет редактора
+------------------
+npm run editor:build -> EDITOR_BUNDLE_BYTES=387 839; SHA256=747df525f65b0888f64fb19ac7f92130491ebb01ad39f9e808a88afc923202df;
+EDITOR_NETWORK_MARKERS=none; повторная сборка даёт тот же файл (determinism.test.ts).
+Прирост к S2 (387 803 Б): +36 Б — починка TDZ и объединение транзакций.
+
+3) Гейты (все код 0)
+--------------------
+npx tsc --noEmit                     -> 0 (без вывода)
+npx oxlint                           -> 0 (Found 0 warnings and 0 errors, 338 файлов, 97 правил)
+npx steiger ./src                    -> 0 (No problems found!)
+npx vitest run                       -> 0 (122 файла / 1320 тестов)
+npm run ci                           -> 0 (typecheck + lint + steiger + test; 122/1320)
+Прирост против базы E4-S5 (121 файл / 1318 тестов): +1 файл, +2 теста — замер § E4.
+
+4) Границы (пусто)
+------------------
+git diff --stat -- contracts _bmad-output/planning-artifacts/architecture \
+  src/shared/api/transport.ts src/protocol steiger.config.ts package.json
+-> пусто.
+package.json: только объявленные S1/S2 зависимости с точными версиями —
+react-native-webview 14.0.1, y-prosemirror 1.3.7, prosemirror-model 1.25.13,
+prosemirror-view 1.42.9, prosemirror-state 1.4.4, vite 8.3.8 (dev), yjs 13.6.33,
+y-protocols 1.0.7, lib0 0.2.120. Новых зависимостей нет.
+
+5) Числа устройства
+-------------------
+- AC1: ввод и шесть форматов (H1, H2, bold, italic, underline, strike) — скриншот
+  E4-S6-formatting.png и dump E4-S6-formatting.txt; кнопки editor-format-h1…strike
+  в accessibility-дереве WebView.
+- AC2: 3 транзакции -> 231 -> 234 строки yjs_updates (ровно +3); две перезагрузки
+  WebView -> 234 строки, текст 162 символа / 8 строк, дублей 0; documentBytes=5199
+  в обеих строках [S3.1] note-open. Скриншот E4-S6-reload.png, лог E4-S6-reload.txt.
+- AC3: airplane-mode, редактор открылся, панель на месте, сетевых маркеров в
+  ассете нет. Скриншот E4-S6-offline.png, лог E4-S6-offline.txt.
+- AC4: невоспроизводим на стенде — сервер отвергает schemaVersion=2 фатальным
+  DOCUMENT_SCHEMA_INVALID (E4-S6-schema-blocked.txt); поведение закрыто тестами S4.
+- AC5: документ 522 045 Б, 1152 блока; правка отвергнута, полоска
+  note-view-document-too-large с числом 524 288 видна, текст на месте. Скриншот
+  E4-S6-document-limit.png, лог E4-S6-document-limit.txt.
+- NFR8 (хост, § E4): проверка предела при 350 КиБ текста — 18,2 мс медиана
+  (5 прогонов), полное кодирование 477 231 Б — 3,9 мс, base64-мост документа —
+  18,6 мс, 3 сообщения, 636 409 символов; инкремент одной правки — 20 Б.
+- R3/Q1 (хост, § E4): реалистичная сессия 100 КиБ с локальными удалениями —
+  100 строк хвоста, 7 124 Б; компакция по полному DV отказывает
+  (DV_DOES_NOT_COVER), хвост остаётся 100 строк / 7 124 Б; контроль без
+  удалений — 100 строк компактятся, 0 строк остаётся.
+
+6) Ограничения доказательства
+-----------------------------
+- Рендерера в закреплённом стеке нет: полоски, панель и «WebView смонтирован»
+  проверяются чистыми функциями, статическими стражами и dump'ом на устройстве.
+- reload WebView на устройстве выполнен закрытием/открытием заметки (новый
+  экземпляр WebView); отдельной кнопки reload в UI нет — это осознанно.
+- AC4 на стенде недостижим (см. п. 5 и E4-S6-schema-blocked.txt).

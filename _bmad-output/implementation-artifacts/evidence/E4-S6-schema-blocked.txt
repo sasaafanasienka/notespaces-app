@@ -1,0 +1,31 @@
+E4-S6, AC4 — документ с неизвестной схемой: почему на стенде недостижим
+========================================================================
+Сценарий AC4 требует открытого в приложении документа с meta.schemaVersion = 2.
+На этом стенде состояние невоспроизводимо: документ пишется через staging-сервер,
+а сервер валидирует документ по контракту v1 и отвергает чужую версию схемы.
+
+Команда (второй клиент, тот же кодек и тот же путь ticket -> upgrade):
+  node --experimental-strip-types scripts/realtime-live-update.mts 
+    --note 01M76023N0PS90WDD974X8DS0A --schema-version 2
+
+Вывод, дословно (только коды и длины, без контента):
+  SCHEMA_VERSION_BEFORE=1 SCHEMA_VERSION_AFTER=2
+  SERVER_ERROR code=DOCUMENT_SCHEMA_INVALID fatal=true
+  WS_CLOSE code=1002 reason_len=23
+  DV_AFTER_TIMEOUT=1
+
+То есть сервер закрывает соединение фатальной ошибкой DOCUMENT_SCHEMA_INVALID:
+документ с schemaVersion=2 не проходит контракт 1.1.0. Другого пути получить
+такой документ в приложении нет: bootstrap (pplyNoteContent) отвергает его
+ещё раньше и даёт экран unavailable, а не полоску read-only.
+
+Что доказано вместо этого: поведение при чужой схеме закрыто тестами S4
+(src/test/editor/readOnly.test.ts, 
+oteViewState.test.ts,
+
+oteSession.test.ts — отказ SCHEMA_UNSUPPORTED, 0 строк, 0 кадров,
+eadOnlyText из словаря причин, полоска 
+ote-view-editor-read-only внутри
+
+ote-view-content) и статическим стражем разметки. На устройстве полоску
+read-only показать нечем; это записано в deferred-work.md и в отчёте эпика.
