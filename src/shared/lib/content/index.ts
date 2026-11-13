@@ -129,6 +129,49 @@ export {
  * остаются внутри контентного слоя.
  */
 export { CHECKLIST_ROOT, TEXT_ROOT, TITLE_ROOT } from './document/schema';
+/*
+ * Версия схемы и её чтение из документа (E4-S2, AD-43).
+ *
+ * Гейт «редактор включается только для `TEXT` и известной схемы» живёт в
+ * `entities/note`, а не в странице: странице нельзя импортировать движок
+ * (AD-50). Поэтому наружу уходит ровно `DOCUMENT_SCHEMA_VERSION` и функция
+ * чтения версии, а не сам guard формы документа.
+ */
+export { DOCUMENT_SCHEMA_VERSION, readDocumentSchemaVersion } from './document/schema';
+/*
+ * Метка транзакции зеркала (E4-S2, AD-27).
+ *
+ * Контентный слой владеет `Y.Doc` и подписывается на его обновления, поэтому
+ * «это изменение пришло из WebView» — его понятие, а не понятие виджета.
+ */
+export { EDITOR_MIRROR_ORIGIN } from '../../config/editor';
+/*
+ * Мост WebView ↔ нативный `Y.Doc` (E4-S2, AD-27, AD-33, AD-38, AD-43).
+ *
+ * Наружу — чистый протокол без React и без `Y.Doc`: конверт, чанки, сторона
+ * моста и `clientID`. Мост не персистит и не шлёт кадры — он отдаёт апдейт тому,
+ * кто его вызвал (S3).
+ */
+export {
+  allocateMirrorClientId,
+  createEditorBridgeSession,
+  encodeBridgeEnvelope,
+  encodeBridgeSequence,
+  isEditorBridgeMessageType,
+  isReservedClientId,
+  parseBridgeMessage,
+  RESERVED_CLIENT_ID,
+  splitIntoChunks,
+  type EditorBridgeDirection,
+  type EditorBridgeEnvelope,
+  type EditorBridgeParseResult,
+  type EditorBridgeReceive,
+  type EditorBridgeRejectionCode,
+  type EditorBridgeSequence,
+  type EditorBridgeSequenceType,
+  type EditorBridgeSession,
+  type EditorBridgeSessionOptions,
+} from './bridge';
 export {
   commitLocalUpdate,
   type CommitLocalUpdateInput,

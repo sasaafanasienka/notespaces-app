@@ -24,6 +24,7 @@
 import * as Y from 'yjs';
 
 import { openAppDatabase, type Db } from '../../storage';
+import { ensureNonReservedClientId } from '../bridge/clientId';
 import { readSnapshot } from '../snapshot/snapshotRepository';
 import { readTail } from '../tail/tailRepository';
 import {
@@ -80,6 +81,11 @@ export async function openNoteDocument(
 
   const doc = new Y.Doc();
   let appliedSeq = snapshot?.appliedSeq ?? 0;
+
+  // `clientID` документа не 1 (AD-43, E4-S2 AC3): зарезервированное значение
+  // принадлежит контрактным фикстурам. Гасится до первой локальной правки —
+  // после неё структуры уже подписаны старым идентификатором.
+  ensureNonReservedClientId(doc);
 
   try {
     if (snapshot !== null) {

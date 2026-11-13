@@ -21,6 +21,7 @@ import { ScrollView } from 'react-native';
 import { useEffect, useRef } from 'react';
 
 import {
+  EDITOR_WEB_HTML,
   NoteBody,
   NoteConnectionBadge,
   NoteTitle,
@@ -28,6 +29,7 @@ import {
 } from '@/entities/note';
 import { sessionAuth, useSession } from '@/entities/session';
 import { Box, Screen, Text } from '@/shared/ui';
+import { EditorHost } from '@/widgets/editor-host';
 
 import { logNoteConnection, logNoteViewOpened } from '../model/noteViewDiagnostics';
 import { resolveNoteView } from '../model/noteViewState';
@@ -137,13 +139,46 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
       ) : null}
 
       {view.kind === 'content' ? (
-        <ScrollView className="flex-1" testID="note-view-content">
-          <Box padding="md" gap="md">
-            {/*
-              Предел документа — полоска внутри контента (E3H-S3, AC2): заголовок
-              и тело остаются, вид не меняется, кнопки нет. Причина эфемерная и
-              снимается первым успешно применённым апдейтом.
-            */}
+        note.editor === null ? (
+          <ScrollView className="flex-1" testID="note-view-content">
+            <Box padding="md" gap="md">
+              {/*
+                Предел документа — полоска внутри контента (E3H-S3, AC2): заголовок
+                и тело остаются, вид не меняется, кнопки нет. Причина эфемерная и
+                снимается первым успешно применённым апдейтом.
+              */}
+              {view.documentLimitText === null ? null : (
+                <Box
+                  padding="sm"
+                  gap="sm"
+                  radius="md"
+                  border="subtle"
+                  background="surface"
+                  testID="note-view-document-too-large"
+                >
+                  <Text variant="caption" tone="muted">
+                    {view.documentLimitText}
+                  </Text>
+                </Box>
+              )}
+              {view.showTitle ? <NoteTitle title={note.title} /> : null}
+              <NoteBody blocks={note.blocks} />
+              {view.showTitle || note.blocks.length > 0 ? null : (
+                <Text variant="caption" tone="muted" testID="note-view-empty">
+                  Заметка пуста
+                </Text>
+              )}
+            </Box>
+          </ScrollView>
+        ) : (
+          /*
+           * Редактор (E4-S2). Условие включения решил `entities/note`
+           * (`noteType === 'TEXT'` и известная схема), поэтому здесь нет ни
+           * одного `if` про схему или тип: `null` — это и есть нативный
+           * read-only (UX-DR4). Прокрутка внутри WebView, а не снаружи: вложенный
+           * ScrollView отобрал бы у редактора жесты.
+           */
+          <Box fill padding="md" gap="md" testID="note-view-content">
             {view.documentLimitText === null ? null : (
               <Box
                 padding="sm"
@@ -159,14 +194,14 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
               </Box>
             )}
             {view.showTitle ? <NoteTitle title={note.title} /> : null}
-            <NoteBody blocks={note.blocks} />
-            {view.showTitle || note.blocks.length > 0 ? null : (
-              <Text variant="caption" tone="muted" testID="note-view-empty">
-                Заметка пуста
-              </Text>
-            )}
+            <EditorHost
+              bridge={note.editor}
+              html={EDITOR_WEB_HTML}
+              fallback={<NoteBody blocks={note.blocks} />}
+              testID="note-view-editor"
+            />
           </Box>
-        </ScrollView>
+        )
       ) : null}
     </Screen>
   );

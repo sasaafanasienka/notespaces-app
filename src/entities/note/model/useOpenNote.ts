@@ -46,6 +46,7 @@ import {
 import { listByIds, openAppDatabase, type Db } from '@/shared/lib/storage';
 
 import { deviceAppState } from './deviceAppState';
+import { createEditorBridge, type EditorBridgePort } from './editorBridge';
 import {
   createNoteSession,
   type NoteSessionAvailability,
@@ -105,6 +106,14 @@ export interface UseOpenNoteOptions {
 export interface OpenNoteResult extends NoteSessionView {
   /** Повторяет загрузку, не теряя показанный контент (AC2). */
   retry: () => void;
+  /**
+   * Порт моста WebView или `null`, если редактору здесь не место (E4-S2, AC5).
+   *
+   * Страница передаёт его виджету пропсами: сам виджет `shared/lib` не
+   * импортирует (AD-50), а `null` означает «нативный read-only» — `CHECKLIST`,
+   * неизвестная схема или ещё не открытый документ.
+   */
+  editor: EditorBridgePort | null;
 }
 
 /**
@@ -235,5 +244,18 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
     void controller.retry();
   }, [controller]);
 
-  return { ...view, retry };
+  /**
+   * Порт моста пересоздаётся вместе с документом, а не на каждый кадр.
+   *
+   * `hasDocument` — единственная зависимость, которая меняется при открытии:
+   * пока документа нет, порта нет; когда он появился, порт получает гейт
+   * `TEXT` + схема от контроллера (AC5). Гейт стоит здесь, а не в JSX: страница
+   * не имеет права читать `meta` документа (AD-50).
+   */
+  const editor = useMemo(
+    () => createEditorBridge(view.hasDocument ? controller.readEditorDocument() : null),
+    [controller, view.hasDocument],
+  );
+
+  return { ...view, retry, editor };
 }

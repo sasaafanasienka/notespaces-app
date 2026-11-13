@@ -40,7 +40,9 @@
 import * as Y from 'yjs';
 
 import {
+  EDITOR_MIRROR_ORIGIN,
   isTerminalUnavailableReason,
+  readDocumentSchemaVersion,
   type NoteContentLoadResult,
   type NoteContentState,
   type NoteContentUnavailableReason,
@@ -95,6 +97,32 @@ export interface NoteSessionDocumentLimit {
   readonly reason: 'DOCUMENT_TOO_LARGE';
   /** Предел документа из контракта, байт. */
   readonly limitBytes: number;
+}
+
+/**
+ * Документ глазами моста WebView (E4-S2; AD-27, AD-43, AD-50).
+ *
+ * Наружу не отдаётся ни `Y.Doc`, ни подписка на транзакции: только байты полного
+ * состояния, применение апдейта зеркала и метаданные гейта. Иначе страница или
+ * виджет получили бы владельца контента, а он один — контентный слой (AD-27).
+ *
+ * `subscribeUpdates` отдаёт обновления **нативного** документа (входящие из сети
+ * и локальные правки), но не применённый апдейт зеркала: иначе мост возвращал бы
+ * WebView его же правку.
+ */
+export interface NoteSessionEditorDocument {
+  /** `notes.type`: редактор включается только для `TEXT` (UX-DR4, AC5). */
+  readonly noteType: string;
+  /** `meta.schemaVersion`; `null` — документ не по схеме (AD-43). */
+  readonly schemaVersion: number | null;
+  /** `clientID` нативного документа: не 1 (AD-43). */
+  readonly clientId: number;
+  /** Полное состояние нативного документа (`Y.encodeStateAsUpdate`). */
+  readState(): Uint8Array;
+  /** Апдейт зеркала → нативный `Y.Doc`; в базу не пишет (это S3). */
+  applyMirrorUpdate(update: Uint8Array): void;
+  /** Подписка на живые обновления нативного документа; результат — отписка. */
+  subscribeUpdates(listener: (update: Uint8Array) => void): () => void;
 }
 
 /** Что именно показывает экран открытой заметки (AC2, AC3, AC4, AC5). */
@@ -244,6 +272,13 @@ export interface NoteSessionController {
   deactivate(): void;
   /** Повтор загрузки; терминальный `unavailable` не повторяется (AC2). */
   retry(): Promise<void>;
+  /**
+   * Документ для моста WebView или `null`, если моста быть не должно (E4-S2).
+   *
+   * Владелец документа остаётся здесь: наружу уходят байты состояния, применение
+   * апдейта и подписка, а не сам `Y.Doc` (AD-27, AD-50).
+   */
+  readEditorDocument(): NoteSessionEditorDocument | null;
   /** Дожидается обработки очереди портов (тесты и диагностика). */
   settle(): Promise<void>;
   /** Отписывает подписчиков; после вызова контроллер не работает. */
@@ -811,6 +846,46 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
 
     settle(): Promise<void> {
       return active?.queue ?? Promise.resolve();
+    },
+
+    /**
+     * Документ для моста (E4-S2, AC6).
+     *
+     * Почему объект, а не методы контроллера. Мосту нужны ровно четыре вещи, и
+     * все они про документ: полное состояние, применение апдейта, подписка и
+     * метаданные гейта. Один объект не даёт странице вызвать что-то ещё, а сам
+     * `Y.Doc` остаётся внутри контроллера — его владелец не меняется (AD-27).
+     */
+    readEditorDocument(): NoteSessionEditorDocument | null {
+      const session = active;
+      const doc = session?.doc ?? null;
+
+      if (session === null || doc === null) return null;
+
+      return {
+        noteType: session.noteType,
+        schemaVersion: readDocumentSchemaVersion(doc),
+        clientId: doc.clientID,
+        readState: () => Y.encodeStateAsUpdate(doc),
+        applyMirrorUpdate: (update: Uint8Array) => {
+          // Апдейт зеркала применяется как любая транзакция документа, но с
+          // меткой: база и сокет — дело S3, здесь только `Y.Doc` (AC6).
+          Y.applyUpdate(doc, update, EDITOR_MIRROR_ORIGIN);
+        },
+        subscribeUpdates: (listener: (update: Uint8Array) => void) => {
+          const handler = (update: Uint8Array, origin: unknown): void => {
+            if (origin === EDITOR_MIRROR_ORIGIN) return;
+
+            listener(update);
+          };
+
+          doc.on('update', handler);
+
+          return () => {
+            doc.off('update', handler);
+          };
+        },
+      };
     },
 
     dispose(): void {

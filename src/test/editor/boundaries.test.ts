@@ -42,11 +42,29 @@ function read(file: string): string {
 }
 
 describe('границы слоёв', () => {
-  it('ни один файл src вне src/test не импортирует editor-web', () => {
-    const offenders = sourceFiles('src', ['.ts', '.tsx'])
-      .filter((file) => !relative(join(PROJECT_ROOT, 'src'), file).startsWith('test'))
-      .filter((file) => /editor-web/.test(read(file)))
-      .map((file) => relative(PROJECT_ROOT, file));
+  it('исходники editor-web не импортируются из src, кроме сгенерированного ассета', () => {
+    const offenders: string[] = [];
+
+    for (const file of sourceFiles('src', ['.ts', '.tsx'])) {
+      // Тестам импорт исходников редактора разрешён (AC9): они и проверяют
+      // отображение, а продуктивный код — нет.
+      if (relative(join(PROJECT_ROOT, 'src'), file).startsWith('test')) continue;
+
+      const content = read(file);
+      const imports = content.matchAll(
+        /(?:from\s*|import\s*\(\s*|require\s*\(\s*)['"]([^'"]*editor-web[^'"]*)['"]/g,
+      );
+
+      for (const match of imports) {
+        const specifier = match[1] ?? '';
+
+        // Разрешён ровно один путь — сгенерированный ассет (S1 AC7, S2 AC7):
+        // это локальный бандл, а не исходники сборки.
+        if (specifier.includes('assets/editor/editor-web.bundle')) continue;
+
+        offenders.push(`${relative(PROJECT_ROOT, file)}: ${specifier}`);
+      }
+    }
 
     expect(offenders).toEqual([]);
   });
@@ -110,10 +128,11 @@ describe('объявленные зависимости', () => {
     expect(manifest.devDependencies.vite).toBe('8.3.8');
   });
 
-  it('не добавляет зависимостей следующих стори и OQ2', () => {
+  it('объявляет react-native-webview 14.0.1 и не добавляет зависимостей OQ2', () => {
     const all = { ...manifest.dependencies, ...manifest.devDependencies };
 
-    expect(all['react-native-webview']).toBeUndefined();
+    // E4-S2 (AR13, AC7): мост требует нативный модуль, версия — точная.
+    expect(all['react-native-webview']).toBe('14.0.1');
     expect(all['expo-asset']).toBeUndefined();
     expect(all['expo-file-system']).toBeUndefined();
     expect(all['@react-native-community/netinfo']).toBeUndefined();

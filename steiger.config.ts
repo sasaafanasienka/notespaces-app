@@ -102,4 +102,21 @@ export default defineConfig([
       'fsd/insignificant-slice': 'off',
     },
   },
+  {
+    /*
+     * AD-50, E4-S2: `widgets/editor-host` — первый срез слоя `widgets`, и его
+     * потребитель ровно один: экран открытой заметки. Правило
+     * `fsd/insignificant-slice` предлагает «слить срез со страницей», но это
+     * прямо запрещено AC7 и NFR6: `react-native-webview` импортируется только
+     * внутри `widgets/editor-host`, а страница обязана остаться без WebView и без
+     * `shared/lib`. Поэтому шум снят точечно — на уровне этого среза, а не слоя
+     * `widgets`: второй виджет, у которого будет свой второй потребитель,
+     * получит правило как обычно. Правило `local/pages-no-shared-lib` (AD-50)
+     * этим исключением не затрагивается.
+     */
+    files: ['src/widgets/editor-host/**'],
+    rules: {
+      'fsd/insignificant-slice': 'off',
+    },
+  },
 ]);

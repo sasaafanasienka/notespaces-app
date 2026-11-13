@@ -63,6 +63,14 @@ export type { NoteProjection } from './model/types';
  */
 export { useOpenNote } from './model/useOpenNote';
 export type { OpenNoteAuth, OpenNoteResult, UseOpenNoteOptions } from './model/useOpenNote';
+/*
+ * Мост WebView (E4-S2). Публичный API отдаёт странице ровно две вещи: строку
+ * ассета редактора и порт моста. Ни конверта, ни base64, ни `Y.Doc` наружу нет:
+ * виджет получает готовые сообщения пропсами (AD-27, AD-50).
+ */
+export { createEditorBridge, EDITOR_WEB_HTML } from './model/editorBridge';
+export type { EditorBridgePort } from './model/editorBridge';
+export type { NoteSessionEditorDocument } from './model/noteSession';
 export { createNoteSession, INITIAL_NOTE_SESSION_VIEW } from './model/noteSession';
 export type {
   NoteSessionActivation,

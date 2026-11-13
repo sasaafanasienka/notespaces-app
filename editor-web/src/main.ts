@@ -1,26 +1,34 @@
 /**
- * Точка входа бандла редактора (E4-S1; AD-27, AD-43).
+ * Точка входа бандла редактора (E4-S1, E4-S2; AD-27, AD-43).
  *
- * Что здесь есть и чего здесь нет. Есть: локальный `Y.Doc`-зеркало, схема v1,
- * отображение `Y.XmlFragment('body')` в ProseMirror через `y-prosemirror`,
- * `Y.Text('title')`, панель форматирования и безопасная вставка из буфера.
- * Нет моста `postMessage` и чанков — это E4-S2; нет записи в `yjs_updates` и
- * отправки в сокет — E4-S3. WebView не персистит и соединений не открывает
- * (AD-27): весь бандл — один локальный документ в памяти страницы.
+ * Что здесь есть. Схема v1, отображение `Y.XmlFragment('body')` в ProseMirror
+ * через `y-prosemirror`, `Y.Text('title')`, панель форматирования, безопасная
+ * вставка из буфера и — с E4-S2 — мост `postMessage`: зеркало просит состояние
+ * нативного документа, применяет его и отправляет свои транзакции обратно.
+ *
+ * Почему редактор монтируется только после первой последовательности
+ * `document`. Пока состояние не пришло, локальная правка создала бы структуры
+ * под `clientID` зеркала с нулевым счётом, а затем нативное состояние принесло
+ * бы структуры того же писателя с теми же часами — Yjs смешал бы их (риск R6).
+ * Поэтому до документа не пишет никто: сначала `ready`, потом документ, потом
+ * ProseMirror.
  *
  * Почему вставка перехватывается вручную. `contentEditable` по умолчанию
- * вставляет HTML как HTML; схема v1 такого не разрешает (AC3). Поэтому `paste`
- * отменяется, а разметка из буфера проходит через `parseHtmlToDoc`: в документ
- * попадают только текст и четыре mark'а, а `<script>` не исполняется по
+ * вставляет HTML как HTML; схема v1 такого не разрешает (S1 AC3). Поэтому
+ * `paste` отменяется, а разметка из буфера проходит через `parseHtmlToDoc`: в
+ * документ попадают только текст и четыре mark'а, а `<script>` не исполняется по
  * построению — из чужой разметки DOM не строится вообще.
  */
 
 import { EditorState } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { ySyncPlugin } from 'y-prosemirror';
+import * as Y from 'yjs';
 import type { Text as YText } from 'yjs';
 
-import { createEditorDocument, canonicalizeEditorMarks, readTitle, replaceTitle } from './binding';
+import { canonicalizeEditorMarks, readTitle, replaceTitle } from './binding';
+import { createMirrorBridge } from './bridge';
+import { EDITOR_MIRROR_CLIENT_ID_GLOBAL } from '../../src/shared/config/editor';
 import {
   EDITOR_BODY_ROOT,
   EDITOR_TITLE_ROOT,
@@ -30,6 +38,23 @@ import {
 } from './schema';
 import { mountToolbar, type EditorToolbarHandle } from './toolbar';
 
+/** Куда WebView отдаёт сообщения нативной стороне (внедряет нативная обёртка). */
+interface NativeMessageHost {
+  postMessage?: (raw: string) => void;
+}
+
+/** Мост в нативную сторону: единственный канал, кроме DOM, у страницы нет. */
+function postToNative(raw: string): void {
+  const host = (window as unknown as { ReactNativeWebView?: NativeMessageHost }).ReactNativeWebView;
+
+  host?.postMessage?.(raw);
+}
+
+/** Значение, внедрённое нативной стороной до загрузки контента (E4-S2, AC3). */
+function readInjectedClientId(): unknown {
+  return (window as unknown as Record<string, unknown>)[EDITOR_MIRROR_CLIENT_ID_GLOBAL];
+}
+
 function main(): void {
   const editorParent = document.getElementById('editor');
   const toolbarParent = document.getElementById('toolbar-host');
@@ -37,10 +62,53 @@ function main(): void {
 
   if (editorParent === null || toolbarParent === null) return;
 
-  const ydoc = createEditorDocument();
+  // Локальный `Y.Doc` зеркала: владелец страницы, не нативного слоя.
+  const doc = new Y.Doc();
+  let mounted = false;
 
-  const body = ydoc.getXmlFragment(EDITOR_BODY_ROOT);
-  const title = ydoc.getText(EDITOR_TITLE_ROOT);
+  const bridge = createMirrorBridge({
+    doc,
+    post: postToNative,
+    injectedClientId: readInjectedClientId(),
+    onDocumentApplied: () => {
+      if (mounted) return;
+
+      mounted = true;
+      mountEditor(doc, editorParent, toolbarParent, titleInput);
+    },
+  });
+
+  // Android доставляет сообщение в `document`, iOS — в `window`; событие одного
+  // и того же сообщения приходит одним объектом, поэтому повтор отсекается по
+  // идентичности, а не по содержимому.
+  let lastEvent: unknown = null;
+
+  const onMessage = (event: Event): void => {
+    if (event === lastEvent) return;
+
+    lastEvent = event;
+
+    const data = (event as MessageEvent).data;
+    if (typeof data === 'string') bridge.handle(data);
+  };
+
+  window.addEventListener('message', onMessage);
+  (document as EventTarget).addEventListener('message', onMessage);
+
+  window.addEventListener('pagehide', () => {
+    bridge.dispose();
+  });
+}
+
+/** Монтирует ProseMirror поверх уже применённого нативного документа. */
+function mountEditor(
+  doc: Y.Doc,
+  editorParent: HTMLElement,
+  toolbarParent: HTMLElement,
+  titleInput: Element | null,
+): void {
+  const body = doc.getXmlFragment(EDITOR_BODY_ROOT);
+  const title = doc.getText(EDITOR_TITLE_ROOT);
 
   const state = EditorState.create({
     schema: editorSchema,
@@ -66,7 +134,7 @@ function main(): void {
   bindTitle(titleInput, title);
 
   // Перехват в capture-фазе: ProseMirror обрабатывает `paste` на своём DOM и
-  // вставил бы HTML как HTML раньше, чем всплыло бы до контейнера (AC3).
+  // вставил бы HTML как HTML раньше, чем всплыло бы до контейнера.
   editorParent.addEventListener(
     'paste',
     (event) => {

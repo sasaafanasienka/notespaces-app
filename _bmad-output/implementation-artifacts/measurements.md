@@ -1511,3 +1511,91 @@ AC5: сравниваются байты, а не размер.
   доказано тестами чистых функций; экран — приёмка S6.
 - Ни одного байта текста заметки, base64 и тикетов в выводе нет (AD-39): печатаются только длины, хеши
   и время.
+
+## E4-S2 — мост: конверт, чанки, clientID, перезагрузка (2026-11-13)
+
+Раздел добавлен стори E4-S2 (мост «нативный `Y.Doc` ↔ зеркало WebView»). Замеряются не ввод и не
+устройство, а протокол, гейты и нативная сборка: AC7 требует чисел, а не формулировки «собирается».
+Продуктовый код Epic 1–3, `src/protocol/`, `contracts/` и лимиты не менялись; § S1–S3.4, § E3H.*,
+§ G.1 и § E4-S1 не переписаны — рядом лежит новое измерение.
+
+### Стенд и методика
+
+| Параметр | Значение |
+| --- | --- |
+| Хост | рабочая станция разработчика, Windows, PowerShell 5.1; модель CPU не снималась |
+| Node | `v22.23.4`; npm `10.9.9` |
+| Прогон тестов | `vitest 5.1.0`, `environment: 'node'`, сеть в тестах бросает (`src/test/setup.ts`) |
+| Протокол | конверт `{v:1,type,b64}`, чанк `262 144` Б исходных байт (`src/shared/config/editor.ts`) |
+| Канал | фейковый `postMessage`: функция `post` и строки конверта; WebView не поднимается (NFR2) |
+| Натив | `react-native-webview 14.0.1`, release x86_64, `emulator-5554` |
+| Повторы | сборка ассета дважды; всё, кроме `*_MS`, совпало |
+
+### Числа: протокол и чанки
+
+| Метрика | Значение |
+| --- | --- |
+| `EDITOR_BRIDGE_CHUNK_BYTES` | 262 144 |
+| Чанков в состоянии 100 КиБ текста (§ G.1: 135 184 Б) | 1 |
+| Чанков в 300 000 Б | 2 (262 144 + 37 856) |
+| Чанков в 600 001 Б | 3 (262 144 + 262 144 + 75 713) |
+| Граница чанка на приёме | 262 144 Б проходит, 262 145 Б → `CHUNK_TOO_LARGE` |
+| Потолок последовательности `update` | `PROTOCOL_LIMITS.maxEncodedUpdateBytes` = 921 600 |
+| Потолок последовательности `document` | `PROTOCOL_LIMITS.maxEncodedDocumentBytes` = 524 288 |
+| Созданий зеркала в тесте `clientID` | 200; ни один не 1 и не равен нативному |
+| Правок до перезагрузки зеркала | 3 (текст, mark, новый блок); после — те же, дублей 0 |
+
+### Числа: ассет редактора
+
+| Метрика | Прогон A | Прогон B |
+| --- | --- | --- |
+| `EDITOR_BUNDLE_BYTES` (HTML, UTF-8) | **387 803** | 387 803 |
+| `EDITOR_BUNDLE_SHA256` (HTML) | `8d103138e5df08882f03fb656aa467799957c0c66dd7734d31d5226bb591a28f` | тот же |
+| `EDITOR_VITE_MS` | 400,6 | 267,4 |
+| `EDITOR_BUILD_MS` (сборка + инлайн + запись) | 423,5 | 280,7 |
+| `EDITOR_NETWORK_MARKERS` | `none` | `none` |
+| Прирост к S1 (378 876 Б) | **+8 927 Б** | — |
+
+Прирост — мост в бандле: конверт, чанки, `ready`/`end`, чтение внедрённого `clientID`. Сети в ассете
+по-прежнему нет: сборка рушится на сетевых маркерах, и она их не нашла.
+
+### Гейты
+
+| Команда | Код | Вывод |
+| --- | --- | --- |
+| `npx tsc --noEmit` | 0 | без вывода |
+| `npx oxlint` | 0 | `Found 0 warnings and 0 errors`, 327 файлов, 97 правил |
+| `npx steiger ./src` | 0 | `No problems found!` |
+| `npx vitest run src/shared/lib/content/bridge` | 0 | `Test Files 3 passed (3)`, `Tests 23 passed (23)` |
+| `npx vitest run src/widgets/editor-host` | 0 | `Test Files 2 passed (2)`, `Tests 15 passed (15)` |
+| `npx vitest run src/test/editor` | 0 | `Test Files 8 passed (8)`, `Tests 71 passed (71)` |
+| `npx vitest run src/entities/note/model/__tests__/editorBridge.test.ts` | 0 | `Test Files 1 passed (1)`, `Tests 7 passed (7)` |
+| `npx vitest run` | 0 | `Test Files 114 passed (114)`, `Tests 1256 passed (1256)` |
+| `npm run ci` | 0 | `typecheck` + `lint` + `steiger` + `test` |
+
+Прирост против базы E4-S1 (`107` файлов / `1202` теста): **+7** файлов, **+54** теста — весь мост.
+
+### Сборка натива
+
+| Метрика | Значение |
+| --- | --- |
+| Команда | `cd android; .\gradlew.bat :app:assembleRelease -PreactNativeArchitectures=x86_64 --console=plain` |
+| Итог | `BUILD SUCCESSFUL in 5m 57s` (код 0), `606 actionable tasks: 91 executed, 515 up-to-date` |
+| Время (wall clock) | **357 с** |
+| Модуль | `:react-native-webview:generateCodegenArtifactsFromSchema` и далее — нативный модуль собран |
+| APK | `android/app/build/outputs/apk/release/app-release.apk`, **42 667 221 Б** |
+| Установка | `adb -s emulator-5554 install -r …` → `Success` |
+| Холодный запуск | `Status: ok`, `LaunchState: COLD`, `TotalTime: 2612` мс; `adb logcat -b crash` пуст, `FATAL` нет |
+| Окружение | junction `C:\AndroidSdk`, `JAVA_HOME=C:\Program Files\Android\Android Studio\jbr`, Ninja 1.13.1 |
+
+### Что этот замер не доказывает
+
+- Ввод текста в WebView, IME, панель на устройстве и поведение при перезагрузке зеркала на экране: это
+  приёмка S6. Здесь доказаны протокол, восстановление состояния и то, что release с нативным модулем
+  собирается и ставится.
+- Стоимость base64-моста и кодирования документа на каждую правку не измерялась: числа производительности
+  правки — S3/S6 (риск R4).
+- Одновременные правки двух клиентов на устройстве не проверялись: сходимость — предмет эпика
+  синхронизации/конвергенции.
+- Текст заметки, байты апдейтов и base64 в выводе отсутствуют (AD-39): печатаются только длины, коды,
+  хеши и время.

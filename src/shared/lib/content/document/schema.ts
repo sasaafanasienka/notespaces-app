@@ -129,6 +129,20 @@ export function readDocumentShape(doc: Y.Doc): DocumentShape | null {
 }
 
 /**
+ * `meta.schemaVersion` открытого документа или `null`, если документ не по схеме.
+ *
+ * Нужен гейту редактора (E4-S2): странице нельзя импортировать движок (AD-50), а
+ * «известная схема» — это решение контентного слоя, а не страницы. Функция не
+ * материализует корни и ничего не «исправляет»: `null` означает «показывать
+ * read-only», а не «привести к v1».
+ */
+export function readDocumentSchemaVersion(doc: Y.Doc): number | null {
+  const shape = readDocumentShape(doc);
+
+  return shape === null ? null : shape.schemaVersion;
+}
+
+/**
  * Материализует пустые корни схемы v1 после применения state (AC5).
  *
  * Пустые `Y.Text`/`Y.XmlFragment`/`Y.Array` не попадают в закодированный state,
