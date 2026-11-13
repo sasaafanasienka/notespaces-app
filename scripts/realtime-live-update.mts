@@ -20,6 +20,15 @@
  * node --experimental-strip-types scripts/realtime-live-update.mts --note <noteId> --title "<text>"
  * ```
  *
+ * Режимы приёмки E3H-S5 (AC2, AC3): `--body` дописывает в тот же документ тело
+ * схемы v1 — абзац, заголовок раздела `level 2` и четыре marks
+ * (`bold`/`italic`/`underline`/`strike`) — и отправляет всё одним `SYNC`-апдейтом
+ * вместе с заголовком; `--idle` только открывает сокет, шлёт `sync-step-1` и
+ * молчит до закрытия сервером (`--idle-max-ms`, по умолчанию 180 000 мс), чтобы
+ * измерить простой без `PING`. Оба режима идут тем же кодеком и тем же путём
+ * ticket → upgrade: второго набора констант кадров нет. В выводе — длины, коды и
+ * времена; текст заметки, тикет, токены и пароль не печатаются (AD-39).
+ *
  * Про `.mts` и разрешение импортов. Расширение `.mts` не попадает под
  * `tsconfig.include` (там только файлы `.ts` и `.tsx`), поэтому
  * `allowImportingTsExtensions` не нужен и скрипт не участвует в `tsc`/`vitest`/CI.
@@ -65,6 +74,12 @@ const DV_TIMEOUT_MS = 5000;
 const TOTAL_TIMEOUT_MS = 25000;
 const STEP2_TIMEOUT_MS = 8000;
 
+/** Сколько молчим в режиме `--idle`, если лимит не задан явно (AC3). */
+const DEFAULT_IDLE_MAX_MS = 180_000;
+
+/** Запас поверх лимита простоя, чтобы скрипт не убил себя раньше сокета. */
+const IDLE_TIMEOUT_MARGIN_MS = 15_000;
+
 /**
  * Разрешение относительных импортов без расширения внутри `src/protocol`.
  *
@@ -99,24 +114,88 @@ registerHooks({
 });
 
 const protocol = (await import('../src/protocol/index.ts')) as unknown as ProtocolModule;
+
+/**
+ * Имена корней схемы v1 — из того же модуля, что у контентного слоя.
+ *
+ * `document/schema.ts` импортирует только `yjs`, поэтому Node читает его без
+ * сборщика и без RN-зависимостей. Второй литерал `'body'` здесь разошёлся бы со
+ * схемой молча; публичный `index.ts` контента для скрипта не годится — он тянет
+ * хранилище и `expo-sqlite`.
+ */
+const schema = (await import('../src/shared/lib/content/document/schema.ts')) as unknown as {
+  readonly TEXT_ROOT: string;
+  readonly TITLE_ROOT: string;
+};
+
+/** Текстовый прогон документа: ровно то, что читает `noteBody.ts`. */
+interface YText {
+  readonly length: number;
+  toString(): string;
+  delete(index: number, length: number): void;
+  insert(index: number, text: string, attributes?: Record<string, unknown>): void;
+}
+
+interface YXmlFragment {
+  readonly length: number;
+  insert(index: number, items: readonly unknown[]): void;
+}
+
+interface YXmlElement extends YXmlFragment {
+  setAttribute(name: string, value: unknown): void;
+}
+
+interface YDoc {
+  getText(name: string): YText;
+  getXmlFragment(name: string): YXmlFragment;
+  transact(fn: () => void): void;
+  destroy(): void;
+}
+
 const Y = (await import('yjs')) as unknown as {
-  Doc: new () => {
-    getText(name: string): { readonly length: number; toString(): string; delete(index: number, length: number): void; insert(index: number, text: string): void };
-    transact(fn: () => void): void;
-    destroy(): void;
-  };
+  Doc: new () => YDoc;
+  XmlElement: new (nodeName: string) => YXmlElement;
+  XmlText: new () => YText;
   encodeStateVector(doc: unknown): Uint8Array;
   encodeStateAsUpdate(doc: unknown, stateVector?: Uint8Array): Uint8Array;
 };
 
+/**
+ * Тело приёмки (AC2): абзац, заголовок раздела и четыре marks.
+ *
+ * Текст — фикстура приёмки, а не данные пользователя: он и попадает на экран, и
+ * печатается только длиной. Каждый mark — отдельный прогон `Y.XmlText`, потому
+ * что marks в схеме v1 живут атрибутами прогона, а не разметкой внутри строки.
+ */
+const BODY_PARAGRAPH_TEXT = 'Абзац приёмки: обычный текст.';
+const BODY_HEADING_TEXT = 'Раздел приёмки';
+const BODY_MARK_RUNS: readonly {
+  readonly text: string;
+  readonly attributes?: Record<string, unknown>;
+}[] = [
+  { text: 'жирный', attributes: { bold: true } },
+  { text: ' · ' },
+  { text: 'курсив', attributes: { italic: true } },
+  { text: ' · ' },
+  { text: 'подчёркнутый', attributes: { underline: true } },
+  { text: ' · ' },
+  { text: 'зачёркнутый', attributes: { strike: true } },
+];
+
 interface ScriptArgs {
   readonly noteId: string;
   readonly title: string;
+  readonly body: boolean;
+  readonly idle: boolean;
+  readonly idleMaxMs: number;
 }
 
 function parseArgs(argv: readonly string[]): ScriptArgs {
   let noteId = '';
   let title = '';
+  let body = false;
+  let idle = false;
+  let idleMaxMs = DEFAULT_IDLE_MAX_MS;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -126,20 +205,70 @@ function parseArgs(argv: readonly string[]): ScriptArgs {
     } else if (arg === '--title') {
       title = argv[index + 1] ?? '';
       index += 1;
+    } else if (arg === '--body') {
+      body = true;
+    } else if (arg === '--idle') {
+      idle = true;
+    } else if (arg === '--idle-max-ms') {
+      const parsed = Number(argv[index + 1] ?? '');
+      idleMaxMs = Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_IDLE_MAX_MS;
+      index += 1;
     }
   }
 
-  if (noteId === '' || title === '') {
-    fail(2, 'usage: --note <noteId> --title "<text>"');
+  if (noteId === '') {
+    fail(2, 'usage: --note <noteId> [--title "<text>"] [--body] [--idle [--idle-max-ms <ms>]]');
   }
 
-  return { noteId, title };
+  // Режим простоя заголовок не пишет вовсе: он только измеряет сокет.
+  if (!idle && title === '') {
+    fail(2, 'usage: --note <noteId> --title "<text>" [--body]');
+  }
+
+  return { noteId, title, body, idle, idleMaxMs };
 }
 
 /** Сообщения об ошибках — только код и класс, без значений секретов (AD-39). */
 function fail(code: number, message: string): never {
   process.stdout.write(`ERROR=${message.replace(/\s+/g, ' ')}\n`);
   process.exit(code);
+}
+
+/**
+ * Дописывает тело схемы v1 в `Y.XmlFragment('body')` (AC2).
+ *
+ * Ровно три блока, как в фикстуре приёмки: абзац, заголовок раздела `level 2` и
+ * абзац с четырьмя marks. Никакой разметки строками: marks — атрибуты
+ * `Y.XmlText`, поэтому каждый кусок вставляется со своим набором атрибутов.
+ * Смещение считается вручную: читать `length` у ещё не вставленного прогона
+ * нельзя.
+ */
+function writeBody(doc: YDoc): void {
+  const body = doc.getXmlFragment(schema.TEXT_ROOT);
+
+  const paragraph = new Y.XmlElement('paragraph');
+  const paragraphRun = new Y.XmlText();
+  paragraphRun.insert(0, BODY_PARAGRAPH_TEXT);
+  paragraph.insert(0, [paragraphRun]);
+
+  const heading = new Y.XmlElement('heading');
+  heading.setAttribute('level', 2);
+  const headingRun = new Y.XmlText();
+  headingRun.insert(0, BODY_HEADING_TEXT);
+  heading.insert(0, [headingRun]);
+
+  const marked = new Y.XmlElement('paragraph');
+  const markedRun = new Y.XmlText();
+  let offset = 0;
+
+  for (const { text, attributes } of BODY_MARK_RUNS) {
+    markedRun.insert(offset, text, attributes);
+    offset += text.length;
+  }
+
+  marked.insert(0, [markedRun]);
+
+  body.insert(body.length, [paragraph, heading, marked]);
 }
 
 /** Читает `.env.local` как `KEY=VALUE`; значения не печатаются и не логируются. */
@@ -215,7 +344,7 @@ if (origin === '' || email === '' || password === '') {
 const timeout = setTimeout(() => {
   process.stdout.write('ERROR=timeout\n');
   process.exit(7);
-}, TOTAL_TIMEOUT_MS);
+}, args.idle ? args.idleMaxMs + IDLE_TIMEOUT_MARGIN_MS : TOTAL_TIMEOUT_MS);
 
 // 1) login (fetch): печатается только HTTP-статус, не токены.
 const loginResponse = await fetch(`${origin}/auth/login`, {
@@ -294,6 +423,17 @@ let updateSent = false;
 let dvCountAtSend = 0;
 const frameOrder: string[] = [];
 
+// Наблюдение за закрытием (режим `--idle`, AC3): код и длина reason, без самого
+// reason — сервер кладёт туда контрактный код, а не текст для отчёта.
+let closeCode = -1;
+let closeReasonLen = 0;
+let closeAtMs = -1;
+let resolveClosed: (() => void) | null = null;
+
+const closed = new Promise<void>((resolve) => {
+  resolveClosed = resolve;
+});
+
 const step2Ready = new Promise<void>((resolve) => {
   resolveStep2 = resolve;
 });
@@ -343,7 +483,7 @@ socket.addEventListener('message', (event) => {
 
     if (messageType === protocol.SYNC_MESSAGE_TYPE.SYNC_STEP_2) {
       step2Bytes = frame.payload.length;
-      const incomingTitle = doc.getText('title');
+      const incomingTitle = doc.getText(schema.TITLE_ROOT);
       titleLenBefore = incomingTitle.length;
       if (frameOrder.length < 12) frameOrder.push('SYNC_STEP_2');
       resolveStep2?.();
@@ -381,14 +521,42 @@ socket.addEventListener('message', (event) => {
 
 socket.addEventListener('close', (event) => {
   const closeEvent = event as { readonly code?: number; readonly reason?: string };
+  closeCode = closeEvent.code ?? -1;
+  closeReasonLen = (closeEvent.reason ?? '').length;
+  closeAtMs = Date.now();
   process.stdout.write(
     `WS_CLOSE code=${String(closeEvent.code ?? '')} reason_len=${(closeEvent.reason ?? '').length}\n`,
   );
+  resolveClosed?.();
 });
 
 socket.addEventListener('error', () => {
   process.stdout.write('WS_ERROR=1\n');
 });
+
+// Режим простоя (AC3): один сокет, `sync-step-1` как у приложения, и дальше —
+// молчание. `PING` не отправляется вовсе; закрытие сервером фиксируется кодом и
+// временем от `open`. Если сервер не закрыл за лимит, печатается `CLOSE=none`, а
+// не выдуманный код.
+if (args.idle) {
+  const outcome = await Promise.race([
+    closed.then(() => 'server' as const),
+    new Promise<'none'>((resolve) => setTimeout(() => resolve('none'), args.idleMaxMs)),
+  ]);
+  const idleMs = (closeAtMs > 0 ? closeAtMs : Date.now()) - openedAt;
+
+  process.stdout.write(
+    `IDLE_MODE=1 IDLE_MAX_MS=${args.idleMaxMs} IDLE_MS=${idleMs} ` +
+      `IDLE_SECONDS=${(idleMs / 1000).toFixed(1)} CLOSE=${outcome} ` +
+      `CLOSE_CODE=${outcome === 'server' ? String(closeCode) : 'none'} ` +
+      `CLOSE_REASON_LEN=${outcome === 'server' ? String(closeReasonLen) : '0'} ` +
+      `PING_SENT=0 FRAMES_IN=${framesIn} FRAME_ORDER=${frameOrder.join(',')}\n`,
+  );
+
+  clearTimeout(timeout);
+  socket.close(1000, 'idle-done');
+  process.exit(0);
+}
 
 // Ждём `sync-step-2`: до него локальный документ пуст, и «удалить заголовок»
 // удалило бы ноль символов — правка наложилась бы поверх серверного текста.
@@ -409,15 +577,18 @@ await Promise.race([
   new Promise<void>((resolve) => setTimeout(resolve, 3000)),
 ]);
 
-// 5) Замена заголовка: delete + insert в одной транзакции (одно событие update).
+// 5) Заголовок (и, в режиме `--body`, тело): одна транзакция — один update.
 const stateVectorBefore = Y.encodeStateVector(doc);
-const title = doc.getText('title');
+const title = doc.getText(schema.TITLE_ROOT);
+const bodyBlocksBefore = doc.getXmlFragment(schema.TEXT_ROOT).length;
 
 doc.transact(() => {
+  if (args.body) writeBody(doc);
   if (title.length > 0) title.delete(0, title.length);
   title.insert(0, args.title);
 });
 
+const bodyBlocksAfter = doc.getXmlFragment(schema.TEXT_ROOT).length;
 const encodedUpdate = Y.encodeStateAsUpdate(doc, stateVectorBefore);
 const syncMessage = protocol.encodeSyncUpdate(encodedUpdate);
 
@@ -428,7 +599,11 @@ socket.send(protocol.encodeClientFrame({ frameType: 'SYNC', payload: syncMessage
 
 process.stdout.write(
   `SENT_AT=${sentAt} NOTE_ID=${args.noteId} TITLE_LEN=${args.title.length} ` +
-    `TITLE_LEN_BEFORE=${titleLenBefore} UPDATE_BYTES=${encodedUpdate.length} DV_BEFORE=${dvCountAtSend}\n`,
+    `TITLE_LEN_BEFORE=${titleLenBefore} UPDATE_BYTES=${encodedUpdate.length} DV_BEFORE=${dvCountAtSend} ` +
+    `BODY_SEEDED=${args.body ? 1 : 0} BODY_BLOCKS_BEFORE=${bodyBlocksBefore} ` +
+    `BODY_BLOCKS_AFTER=${bodyBlocksAfter} BODY_RUNS=${args.body ? BODY_MARK_RUNS.length : 0} ` +
+    `BODY_MARKS=${args.body ? BODY_MARK_RUNS.filter((run) => run.attributes !== undefined).length : 0} ` +
+    `PARAGRAPH_LEN=${BODY_PARAGRAPH_TEXT.length} HEADING_LEN=${BODY_HEADING_TEXT.length}\n`,
 );
 
 // 6) DV после собственного апдейта — подтверждение, что сервер его принял и

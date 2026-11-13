@@ -1198,3 +1198,106 @@ text="Байт в хвосте открытой заметки: 3594" resource-i
 сборки без переменной — то есть на бандле, в котором флага действительно нет. Это же поведение
 закреплено статическим стражем `src/test/__tests__/devContentRoute.test.ts`.
 
+## E3H.5 — страж delete set, засев одной заметки и простой сокета (2026-11-13)
+
+Раздел добавлен вместе с E3H-S5. Числа § S3.1–S3.4, § E3H.1 и § E3H.4 не переписаны: рядом лежат
+только новые измерения — страж компакции, засев тела одной заметки и простой сокета без `PING`.
+Данные — тот же приёмочный аккаунт staging (`notespaces.e2e.20261111215646@example.com`); пароль,
+тикеты и токены не печатались ни в одном прогоне (AD-39).
+
+### Страж delete set (AC1)
+
+Сцена: снапшот-основа `state` с одним абзацем; второй клиент вставляет второй абзац (структуры) и
+уже потом удаляет шесть символов первого абзаца. Удаление кодируется относительно state vector, в
+котором вставка уже есть, поэтому в апдейте нет ни одной структуры — только delete set.
+
+| Проверка | Значение |
+| --- | --- |
+| апдейт удаления: структуры / клиенты delete set | **0** / **1** (`Y.decodeUpdate`) |
+| `Y.diffUpdate(удаление, DV)` | структуры **0**, клиенты delete set **1** — удаление не исчезает |
+| `isCoveredByDurableStateVector(удаление, DV)` | **false** |
+| контроль: та же вставка без удаления, тот же DV | **true** (отказ вызван delete set, а не дырявым DV) |
+| `compactWithDurableStateVector` | `compacted = false`, `reason = DV_DOES_NOT_COVER` |
+| счётчики отказа | `maxSeq = 2`, `coveredUpdates = 2`, `uncoveredUpdates = 1`, `deletedRows = 0`, `appliedSeqBefore = appliedSeqAfter = 0` |
+| строки tail'а после отказа | `seq 1` и `seq 2`: `acked = 0`, `quarantined = 0` (обе на месте) |
+| снапшот после отказа | байты те же, `etag` тот же, `applied_seq = 0`, `last_used_at` тот же |
+| контроль: тот же tail без удаления | `COMPACTED`, 1 строка удалена, `applied_seq = 1`, tail пуст |
+
+Тест: `src/shared/lib/content/compaction/__tests__/deleteSetGuard.test.ts` — 6 тестов, все зелёные.
+Критерий не менялся: `src/shared/lib/content/compaction/durableStateVector.ts` в diff-е отсутствует,
+порог не вводился, «игнорировать удаления» не добавлялось. Запроса backend на подтверждение
+удалений нет ни новым файлом, ни правкой `contracts/`.
+
+### Засев одной заметки тела (AC2)
+
+Скрипт `scripts/realtime-live-update.mts` в режиме `--body`: login → `POST /notes/{id}/realtime-ticket`
+→ WebSocket `notespaces-yjs-v1` → `sync-step-1/2` → один `SYNC`-апдейт (тело + заголовок) → DV.
+Кодек тот же — `src/protocol/index.ts`; имена корней — `src/shared/lib/content/document/schema.ts`.
+Заметка: `01M76023N0PS90WDD974X8DS0A` (та же, что в § E3H.1). Остальные 24 не трогались.
+
+| Метрика | Значение |
+| --- | --- |
+| блоков тела до засева | **0** |
+| блоков тела после засева | **3**: `paragraph`, `heading level 2`, `paragraph` с marks |
+| прогонов текста с marks | 7 (4 marks + 3 разделителя ` · `); marks: `bold`, `italic`, `underline`, `strike` |
+| длина абзаца / заголовка раздела | 29 / 14 символов |
+| `UPDATE_BYTES` | **691** |
+| `STEP2_BYTES` | 489 |
+| `DV_AFTER_MS` | **146** |
+| `DV_BYTES` / `DV_COUNT` | 123 / 2 |
+| `FRAMES_IN` / `FRAME_ORDER` | 3 / `SYNC_STEP_2,DV,DV` |
+| заголовок заметки | 14 символов (`TITLE_LEN_BEFORE = 12`) |
+
+Устройство `emulator-5554`, release x86_64 из приёмки E3H-S4 (`adb install -r` не пересобирался),
+пакет `com.sasaafanasienka.notespacesapp`. Заметка открыта deep link
+`notespaces://note/01M76023N0PS90WDD974X8DS0A`; `uiautomator dump` подтверждает узлы:
+
+```text
+resource-id="note-title"          text="Приёмка E3H-S5"
+resource-id="note-body-block-0"   text="Абзац приёмки: обычный текст."
+resource-id="note-body-block-1"   text="Раздел приёмки"          (heading, выше строки)
+resource-id="note-body-block-2"   text="жирный · курсив · подчёркнутый · зачёркнутый"
+resource-id="note-connection-connected"  content-desc="Соединение: Подключено"
+```
+
+Скриншот: [evidence/E3H-S5-seeded-note.png](evidence/E3H-S5-seeded-note.png) — абзац, заголовок
+раздела и четыре пометки (жирный, курсив, подчёркивание, зачёркивание) на экране открытой заметки.
+
+Список заметок аккаунта после засева: `GET /workspaces/{id}/notes` → `NOTES_COUNT = 25`, у всех
+`lifecycle = READY`, `noteGeneration = 1`. Серверная проекция `notes.title` у всех 25 осталась пустой —
+заголовок живёт в документе и в клиентской колонке (AD-26, AD-47), поэтому изменение одной заметки
+видно по контенту, а не по метаданным списка. Backend-репозиторий не открывался.
+
+### Простой сокета без ping (AC3)
+
+Один сокет на заметку, `sync-step-1` отправлен, дальше — молчание: `PING` не отправлялся вовсе
+(`PING_SENT=0`). Лимит наблюдения 180 с.
+
+| Прогон | Простой до закрытия | Код закрытия | `reason_len` | Кадров до закрытия |
+| --- | --- | --- | --- | --- |
+| 1 | **146,1 с** (`IDLE_MS = 146051`) | **`1006`** (закрывающего кадра не было) | 0 | 2 (`SYNC_STEP_2`, `DV`) |
+| 2 (контрольный) | закрытия нет за **180,0 с** (`IDLE_MS = 180036`) | — | — | 2 (`SYNC_STEP_2`, `DV`) |
+
+`IDLE_MS` считается от создания сокета и включает upgrade: `WS_OPEN_MS` в выводе — 442 мс в первом
+прогоне и 454 мс во втором. То есть «чистый» простой после `open` на полсекунды меньше (145,6 с и
+179,6 с) и на решение по порогу 25 с не влияет; замер ровно от `open` не переснимался, чтобы не
+менять методику между прогонами одной серии.
+
+**Решение по `REALTIME_PING_INTERVAL_MS`.** Остаётся **25 000** мс: единственное закрытие случилось
+через **146,1 с**, то есть позже 25 с, а второй прогон не закрылся за 180 с вовсе. Порог «закрытие
+раньше 25 с» не сработал, значит и константа, и тесты, которые её ждут (`boundaries.test.ts`,
+`ping.test.ts`), не менялись. Код `1006` — не кадр контракта, а обрыв транспорта без close-кадра:
+клиент уже трактует его как `NETWORK_CLOSED` и переподключается по backoff (пост-фикс E3-S8,
+§ S3.4). Backoff `250…30 000` не менялся.
+
+**Команды (дословно, PowerShell 5.1):**
+
+```powershell
+node --experimental-strip-types scripts/realtime-live-update.mts --note 01M76023N0PS90WDD974X8DS0A --title "Приёмка E3H-S5" --body
+node --experimental-strip-types scripts/realtime-live-update.mts --note 01M76023N0PS90WDD974X8DS0A --idle --idle-max-ms 180000
+adb -s emulator-5554 shell am start -W -a android.intent.action.VIEW -d "notespaces://note/01M76023N0PS90WDD974X8DS0A" -n com.sasaafanasienka.notespacesapp/.MainActivity
+adb -s emulator-5554 shell uiautomator dump /sdcard/ui.xml
+cmd /c "adb -s emulator-5554 exec-out screencap -p > _bmad-output\implementation-artifacts\evidence\E3H-S5-seeded-note.png"
+```
+
+
