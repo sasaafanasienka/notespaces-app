@@ -23,7 +23,7 @@
  * отбрасывается здесь и не доходит до портов.
  */
 
-import { REALTIME_SUBPROTOCOL } from '../../config/realtime';
+import { PROTOCOL_LIMITS, REALTIME_SUBPROTOCOL } from '../../config/realtime';
 
 /** Состояния `readyState`; числа закреплены WebSocket API. */
 export const SOCKET_READY_STATE = {
@@ -81,7 +81,11 @@ export interface RealtimeSocketHandlers {
 export interface RealtimeSocket {
   readonly url: string;
   readonly readyState: number;
-  /** `true`, если кадр ушёл; `false` — сокет не `OPEN` или `send` бросил. */
+  /**
+   * `true`, если кадр ушёл; `false` — сокет не `OPEN`, `send` бросил или кадр
+   * длиннее `PROTOCOL_LIMITS.maxInboundFrameBytes` (тогда в сокет не уходит
+   * ничего).
+   */
   send(bytes: Uint8Array): boolean;
   close(code: number, reason: string): void;
   /** Снимает слушателей; сам сокет не закрывает. */
@@ -188,6 +192,14 @@ export function openRealtimeSocket(options: OpenSocketOptions): RealtimeSocket {
 
     send(bytes) {
       if (disposed || socket.readyState !== SOCKET_READY_STATE.OPEN) return false;
+
+      // Потолок кадра (E3H-S3, AC3; AD-5, AD-33): проверка до провода и до
+      // `socket.send`. Кадр сверх `maxInboundFrameBytes` не уходит вовсе —
+      // иначе сервер закрыл бы соединение кодом `1009`, а клиент на `1009` не
+      // переподключается. Лимит — из `PROTOCOL_LIMITS`, второй константы нет.
+      // Содержимое кадра не логируется (AD-39): ни байтов, ни их base64.
+      if (bytes.length > PROTOCOL_LIMITS.maxInboundFrameBytes) return false;
+
       try {
         socket.send(bytes);
         return true;

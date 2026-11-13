@@ -12,11 +12,15 @@ import type { NoteSessionPhase, NoteSessionUnavailableReason } from '@/entities/
 import type { SessionState } from '@/entities/session';
 import type { RealtimeConnectionStatus } from '@/entities/note';
 
+import { PROTOCOL_LIMITS } from '../../../../protocol/limits';
+
 import {
   NOTE_CONNECTION_LABELS,
   NOTE_CONNECTION_TEST_IDS,
   NOTE_VIEW_MIN_SKELETONS,
+  describeDocumentLimit,
   describeUnavailableReason,
+  formatByteCount,
   resolveNoteView,
   type NoteViewInput,
 } from '../noteViewState';
@@ -60,6 +64,7 @@ function input(overrides: Partial<NoteViewInput> = {}): NoteViewInput {
     connection: 'connected',
     unavailableReason: null,
     error: null,
+    documentLimit: null,
     ...overrides,
   };
 }
@@ -335,5 +340,65 @@ describe('resolveNoteView: подписи и testID (AC5)', () => {
     );
 
     expect(view.kind).toBe('sign-in');
+  });
+});
+
+/**
+ * Предел документа (E3H-S3, AC2).
+ *
+ * Число на экране — ровно `PROTOCOL_LIMITS.maxEncodedDocumentBytes`: спека
+ * запрещает второй литерал, поэтому ожидание строится из константы, а не из
+ * строки «524288».
+ */
+describe('resolveNoteView: предел документа (E3H-S3, AC2)', () => {
+  const limit = { reason: 'DOCUMENT_TOO_LARGE', limitBytes: PROTOCOL_LIMITS.maxEncodedDocumentBytes } as const;
+
+  it('вид остаётся content: причина — текст внутри, а не другой экран', () => {
+    const view = resolveNoteView(input({ documentLimit: limit }));
+
+    expect(view.kind).toBe('content');
+    expect(view.canRetry).toBe(false);
+    expect(view.unavailableText).toBeNull();
+    expect(view.errorText).toBeNull();
+    expect(view.documentLimitText).toBe(describeDocumentLimit(limit));
+  });
+
+  it('число на экране — предел из контракта, а не второй литерал', () => {
+    const view = resolveNoteView(input({ documentLimit: limit }));
+
+    expect(view.documentLimitText).toContain(formatByteCount(PROTOCOL_LIMITS.maxEncodedDocumentBytes));
+    expect(view.documentLimitText).toContain('байт');
+    // КиБ — производное от того же числа, а не отдельная константа.
+    expect(view.documentLimitText).toContain(
+      `${String(Math.round(PROTOCOL_LIMITS.maxEncodedDocumentBytes / 1024))} КиБ`,
+    );
+    expect(view.documentLimitText).toContain('Правка не принята');
+  });
+
+  it('пустое форматирование разрядов: 524288 → «524 288»', () => {
+    expect(formatByteCount(PROTOCOL_LIMITS.maxEncodedDocumentBytes)).toBe('524\u00A0288');
+  });
+
+  it('без отказа текста нет', () => {
+    expect(resolveNoteView(input()).documentLimitText).toBeNull();
+  });
+
+  it('unavailable и error причину предела не несут', () => {
+    for (const phase of ['unavailable', 'error', 'loading', 'idle'] as const) {
+      const view = resolveNoteView(
+        input({ phase, documentLimit: limit, unavailableReason: 'NOT_FOUND', error: 'сеть' }),
+      );
+
+      expect(view.documentLimitText).toBeNull();
+    }
+  });
+
+  it('причина не подменяет заголовок и тело', () => {
+    const withLimit = resolveNoteView(input({ documentLimit: limit, hasTitle: true }));
+    const withoutLimit = resolveNoteView(input({ hasTitle: true }));
+
+    expect(withLimit.kind).toBe(withoutLimit.kind);
+    expect(withLimit.showTitle).toBe(withoutLimit.showTitle);
+    expect(withLimit.skeletonCount).toBe(withoutLimit.skeletonCount);
   });
 });

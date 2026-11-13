@@ -82,6 +82,21 @@ export type NoteSessionUnavailableReason = NoteContentUnavailableReason | 'NOTE_
 /** Фаза загрузки открытой заметки (AC2). */
 export type NoteSessionPhase = 'idle' | 'loading' | 'ready' | 'error' | 'unavailable';
 
+/**
+ * Причина «правка не принята, документ стал бы слишком большим» (E3H-S3, AC2).
+ *
+ * Типизированный отказ контентного слоя (`rejected` + `DOCUMENT_TOO_LARGE`,
+ * AD-38), а не строка SQLite: причина живёт только пока открыт экран (AD-41) и
+ * снимается первым успешно применённым апдейтом. Число берётся ровно из того
+ * `limitBytes`, который `receiveRemoteUpdate` положил из
+ * `PROTOCOL_LIMITS.maxEncodedDocumentBytes`, — второй константы лимита нет.
+ */
+export interface NoteSessionDocumentLimit {
+  readonly reason: 'DOCUMENT_TOO_LARGE';
+  /** Предел документа из контракта, байт. */
+  readonly limitBytes: number;
+}
+
 /** Что именно показывает экран открытой заметки (AC2, AC3, AC4, AC5). */
 export interface NoteSessionView {
   readonly phase: NoteSessionPhase;
@@ -107,6 +122,13 @@ export interface NoteSessionView {
   readonly unavailableReason: NoteSessionUnavailableReason | null;
   /** Последний отказ; `null` — отказов не было. */
   readonly error: string | null;
+  /**
+   * Отказ по пределу документа; `null` — отказа нет (E3H-S3, AC2).
+   *
+   * Эфемерное состояние экрана: в SQLite не пишется (AD-41). Заголовок и тело
+   * остаются на месте, документа это состояние не отбирает.
+   */
+  readonly documentLimit: NoteSessionDocumentLimit | null;
   /** Состояние realtime-соединения: ровно четыре значения (AC5). */
   readonly connection: RealtimeConnectionStatus;
   /**
@@ -132,6 +154,7 @@ export const INITIAL_NOTE_SESSION_VIEW: NoteSessionView = {
   contentState: 'missing',
   unavailableReason: null,
   error: null,
+  documentLimit: null,
   connection: 'offline',
   connectionCode: null,
   accessRevoked: false,
@@ -257,6 +280,47 @@ function toErrorMessage(error: unknown): string {
     : 'Не удалось загрузить контент заметки';
 }
 
+/** Та же причина: сравнение по значению, иначе `publish` эмитит на каждый кадр. */
+function sameDocumentLimit(
+  left: NoteSessionDocumentLimit | null,
+  right: NoteSessionDocumentLimit | null,
+): boolean {
+  if (left === null || right === null) return left === right;
+
+  return left.reason === right.reason && left.limitBytes === right.limitBytes;
+}
+
+/**
+ * Читает исход приёма апдейта в объёме, который нужен экрану (E3H-S3, AC2).
+ *
+ * `deps.receiveUpdate` типизирован как `Promise<unknown>`: очередь не обязана
+ * знать форму контентного слоя (AD-50), а мок теста может вернуть что угодно.
+ * Поэтому отказ распознаётся по контракту `DOCUMENT_TOO_LARGE` (AD-38), а не
+ * приведением типа: неизвестный `reason` не становится причиной предела.
+ *
+ * Три исхода: отказ ставит причину, успешное применение её снимает (`null`), а
+ * карантин или пустой ответ не трогают (`undefined`): причина снимается только
+ * тем апдейтом, который действительно применён.
+ */
+function readDocumentLimit(result: unknown): NoteSessionDocumentLimit | null | undefined {
+  if (typeof result !== 'object' || result === null) return undefined;
+
+  const candidate = result as {
+    readonly applied?: unknown;
+    readonly rejected?: unknown;
+    readonly reason?: unknown;
+    readonly limitBytes?: unknown;
+  };
+
+  if (candidate.rejected === true && candidate.reason === 'DOCUMENT_TOO_LARGE') {
+    return typeof candidate.limitBytes === 'number'
+      ? { reason: 'DOCUMENT_TOO_LARGE', limitBytes: candidate.limitBytes }
+      : undefined;
+  }
+
+  return candidate.applied === true ? null : undefined;
+}
+
 /** Соединения нет и не будет: `REJECTED`/`LOGGED_OUT` — read-only (AC5). */
 function connectionForSession(state: NoteSessionState): RealtimeConnectionStatus {
   return state === 'REJECTED' || state === 'LOGGED_OUT' ? 'read-only' : 'offline';
@@ -292,6 +356,7 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
       next.contentState === view.contentState &&
       next.unavailableReason === view.unavailableReason &&
       next.error === view.error &&
+      sameDocumentLimit(next.documentLimit, view.documentLimit) &&
       next.connection === view.connection &&
       next.connectionCode === view.connectionCode &&
       next.accessRevoked === view.accessRevoked
@@ -407,14 +472,21 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
 
         // Порядок «persist → apply» внутри `receiveRemoteUpdate` (S4); экран не
         // применяет апдейты сам и не дублирует эту последовательность.
-        enqueue(session, () =>
-          deps.receiveUpdate({
+        // Результат читается (E3H-S3, AC2): отказ по пределу документа обязан
+        // дойти до экрана, иначе пользователь не узнает, что правка не принята.
+        enqueue(session, async () => {
+          const result = await deps.receiveUpdate({
             noteId: session.noteId,
             generation: meta.generation,
             update: bytes,
             doc,
-          }),
-        );
+          });
+          const documentLimit = readDocumentLimit(result);
+
+          if (documentLimit !== undefined) {
+            publishFor(session, { documentLimit });
+          }
+        });
       },
       onDurableStateVector: (bytes: Uint8Array, meta: RealtimeGenerationMeta) => {
         enqueue(session, () =>

@@ -66,6 +66,7 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
     connection: note.connection,
     unavailableReason: note.unavailableReason,
     error: note.error,
+    documentLimit: note.documentLimit,
   });
 
   /**
@@ -138,6 +139,25 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
       {view.kind === 'content' ? (
         <ScrollView className="flex-1" testID="note-view-content">
           <Box padding="md" gap="md">
+            {/*
+              Предел документа — полоска внутри контента (E3H-S3, AC2): заголовок
+              и тело остаются, вид не меняется, кнопки нет. Причина эфемерная и
+              снимается первым успешно применённым апдейтом.
+            */}
+            {view.documentLimitText === null ? null : (
+              <Box
+                padding="sm"
+                gap="sm"
+                radius="md"
+                border="subtle"
+                background="surface"
+                testID="note-view-document-too-large"
+              >
+                <Text variant="caption" tone="muted">
+                  {view.documentLimitText}
+                </Text>
+              </Box>
+            )}
             {view.showTitle ? <NoteTitle title={note.title} /> : null}
             <NoteBody blocks={note.blocks} />
             {view.showTitle || note.blocks.length > 0 ? null : (

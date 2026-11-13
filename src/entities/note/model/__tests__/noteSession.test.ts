@@ -25,6 +25,7 @@ import {
 } from '@/shared/lib/realtime';
 
 import { FakeWebSocket } from '../../../../test/webSocket';
+import { PROTOCOL_LIMITS } from '../../../../protocol/limits';
 import {
   createNoteSession,
   type NoteSessionAvailability,
@@ -790,6 +791,124 @@ describe('createNoteSession: очередь портов (AC4)', () => {
     expect(Array.from(vector ?? new Uint8Array())).toEqual(
       Array.from(Y.encodeStateVector(doc)),
     );
+  });
+});
+
+describe('createNoteSession: предел документа на экране (E3H-S3, AC2)', () => {
+  /** Отказ так, как его отдаёт `receiveRemoteUpdate`: `limitBytes` из константы. */
+  function tooLarge(): { applied: false; rejected: true; reason: 'DOCUMENT_TOO_LARGE'; limitBytes: number } {
+    return {
+      applied: false,
+      rejected: true,
+      reason: 'DOCUMENT_TOO_LARGE',
+      limitBytes: PROTOCOL_LIMITS.maxEncodedDocumentBytes,
+    };
+  }
+
+  it('отказ по пределу доходит до снимка экрана, вид остаётся `ready`', async () => {
+    const harness = createHarness({
+      overrides: { receiveUpdate: async () => tooLarge() },
+    });
+
+    await harness.controller.activate(activation());
+
+    // Подписка ставится после активации: считаем ровно те эмиссии, которые даёт
+    // отказ по пределу. Без них экран не перерисовался бы (AC2).
+    let notifications = 0;
+    const unsubscribe = harness.controller.subscribe(() => {
+      notifications += 1;
+    });
+
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([1]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+    unsubscribe();
+
+    const view = harness.controller.getView();
+
+    // Документ и контент на месте: предел ничего не отбирает у пользователя.
+    expect(view.phase).toBe('ready');
+    expect(view.hasDocument).toBe(true);
+    expect(view.contentState).toBe('loaded');
+    expect(view.unavailableReason).toBeNull();
+    // Причина типизирована и несёт то же число, что контракт (AC1, AC2).
+    expect(view.documentLimit).toEqual({
+      reason: 'DOCUMENT_TOO_LARGE',
+      limitBytes: PROTOCOL_LIMITS.maxEncodedDocumentBytes,
+    });
+    // Отказ по пределу — не ошибка загрузки: экрана `error` он не создаёт.
+    expect(view.error).toBeNull();
+    // Снимок действительно опубликован: без эмиссии React не увидел бы причину.
+    expect(notifications).toBe(1);
+  });
+
+  it('следующий успешно применённый апдейт причину снимает', async () => {
+    let next: unknown = tooLarge();
+    const harness = createHarness({ overrides: { receiveUpdate: async () => next } });
+
+    await harness.controller.activate(activation());
+
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([1]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+    expect(harness.controller.getView().documentLimit).not.toBeNull();
+
+    next = { applied: true, seq: 1 };
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([2]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+
+    expect(harness.controller.getView().documentLimit).toBeNull();
+  });
+
+  it('повторный такой же отказ оставляет причину, карантин её не трогает', async () => {
+    let next: unknown = tooLarge();
+    const harness = createHarness({ overrides: { receiveUpdate: async () => next } });
+
+    await harness.controller.activate(activation());
+
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([1]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+
+    const expected = {
+      reason: 'DOCUMENT_TOO_LARGE',
+      limitBytes: PROTOCOL_LIMITS.maxEncodedDocumentBytes,
+    };
+
+    next = tooLarge();
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([2]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+    expect(harness.controller.getView().documentLimit).toEqual(expected);
+
+    // Карантин — не успешное применение: причина остаётся, пока апдейт не применён.
+    next = { applied: false, quarantined: true, seq: 2, reason: 'GENERATION_MISMATCH' };
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([3]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+    expect(harness.controller.getView().documentLimit).toEqual(expected);
+
+    // Пустой исход порта — тоже «ничего не применилось»: причину не ставит и не снимает.
+    next = undefined;
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([4]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+    expect(harness.controller.getView().documentLimit).toEqual(expected);
   });
 });
 

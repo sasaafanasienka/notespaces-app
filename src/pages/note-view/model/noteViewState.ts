@@ -29,6 +29,7 @@
  */
 
 import type {
+  NoteSessionDocumentLimit,
   NoteSessionPhase,
   NoteSessionUnavailableReason,
   RealtimeConnectionStatus,
@@ -100,6 +101,13 @@ export interface NoteViewInput {
   readonly unavailableReason: NoteSessionUnavailableReason | null;
   /** Последний отказ загрузки; `null` — отказов не было. */
   readonly error: string | null;
+  /**
+   * Причина «документ стал бы слишком большим» (E3H-S3, AC2).
+   *
+   * `null` — отказа нет. Причина сильнее ошибки загрузки не бывает: документ уже
+   * открыт, поэтому вид остаётся `content`, а причина — полоска внутри него.
+   */
+  readonly documentLimit: NoteSessionDocumentLimit | null;
 }
 
 /** Решение экрана: что рисовать и что из этого следует (AC2, AC3, AC5). */
@@ -119,6 +127,13 @@ export interface NoteView {
   readonly unavailableText: string | null;
   /** Текст отказа для `error`; `null` — состояния нет. */
   readonly errorText: string | null;
+  /**
+   * Текст причины «правка не принята по пределу документа»; `null` — причины нет.
+   *
+   * Живёт только у вида `content`: предел не отбирает ни заголовок, ни тело и не
+   * превращает экран в `unavailable` или `error` (E3H-S3, AC2).
+   */
+  readonly documentLimitText: string | null;
 }
 
 /** Подписи причин «контент не загружен» (AC2, UX-DR2). */
@@ -138,6 +153,29 @@ const UNAVAILABLE_REASON_TEXT: Readonly<Record<NoteSessionUnavailableReason, str
 /** Причина недоступности человеческим языком; неизвестная — без подстановки. */
 export function describeUnavailableReason(reason: NoteSessionUnavailableReason): string {
   return UNAVAILABLE_REASON_TEXT[reason];
+}
+
+/**
+ * Байты с разделением разрядов: `524 288` (неразрывный пробел).
+ *
+ * Число приходит из контракта (`PROTOCOL_LIMITS.maxEncodedDocumentBytes` через
+ * `limitBytes` отказа), поэтому второй константы лимита в странице нет — только
+ * форматирование значения (E3H-S3, AC1, AC2).
+ */
+export function formatByteCount(bytes: number): string {
+  return String(Math.max(0, Math.trunc(bytes))).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0');
+}
+
+/**
+ * Текст причины предела документа (E3H-S3, AC2).
+ *
+ * Пользователь остаётся на тексте заметки: правка не принята, документ стал бы
+ * больше предела. Ни кнопки, ни второго экрана, ни обещания повтора.
+ */
+export function describeDocumentLimit(limit: NoteSessionDocumentLimit): string {
+  const kib = Math.round(limit.limitBytes / 1024);
+
+  return `Правка не принята: документ превысил бы предел ${formatByteCount(limit.limitBytes)} байт (${String(kib)} КиБ)`;
 }
 
 /** Текст отказа по умолчанию: пустая строка в ошибке была бы дырой в вёрстке. */
@@ -168,6 +206,7 @@ export function resolveNoteView(input: NoteViewInput): NoteView {
     canRetry: false,
     unavailableText: null,
     errorText: null,
+    documentLimitText: null,
   } as const;
 
   if (input.restoring) {
@@ -202,7 +241,15 @@ export function resolveNoteView(input: NoteViewInput): NoteView {
   }
 
   if (input.phase === 'ready' && input.hasDocument) {
-    return { ...base, kind: 'content', showTitle: input.hasTitle };
+    return {
+      ...base,
+      kind: 'content',
+      showTitle: input.hasTitle,
+      // Предел — полоска внутри уже открытого контента (E3H-S3, AC2): вид,
+      // заголовок и тело не меняются, кнопки повтора нет.
+      documentLimitText:
+        input.documentLimit === null ? null : describeDocumentLimit(input.documentLimit),
+    };
   }
 
   // `idle` (заметка ещё не активирована) и `loading` — одно и то же для

@@ -69,6 +69,7 @@ export type {
   NoteSessionAvailability,
   NoteSessionController,
   NoteSessionDeps,
+  NoteSessionDocumentLimit,
   NoteSessionNote,
   NoteSessionPhase,
   NoteSessionRealtimePort,

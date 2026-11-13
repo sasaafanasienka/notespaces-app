@@ -58,3 +58,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/epic-3/stories/E3-S7-conformance-convergence-and-limits.md`
   summary: Проверять лимит 1 MiB в `RealtimeSocket.send`, а не только в кодеке, чтобы будущий продюсер кадров не обошёл лимит.
   evidence: `openRealtimeSocket.send` принимает любые байты и не сверяет длину; сегодня все продюсеры (`encodeSyncStep1Frame`, `encodeSyncUpdateFrame`, `encodePing`, `commitLocalUpdate`) кодируют кадр кодеком, а `encodeFrame` отвергает > 1 MiB до `send`, поэтому тест S7 доказывает «0 кадров» для существующих путей. Запрета на прямой `send` сырых байтов нет; awareness-отправителя в эпике нет (awareness-UI вне объёма).
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-e3h-s3-document-limit-and-frame-ceiling.md`
+  summary: Покрыть тестом проводку причины предела из `noteSession` в `resolveNoteView` и саму полоску `note-view-document-too-large`: рендерера в закреплённом стеке нет, поэтому ни размещение внутри `note-view-content`, ни отсутствие кнопки автоматически не проверяются.
+  evidence: `NoteViewPage.tsx` передаёт `documentLimit: note.documentLimit`, а полоска рисуется только по `view.documentLimitText`. Тесты `noteSession.test.ts` и `noteViewState.test.ts` покрывают обе стороны по отдельности, но ошибка в самой передаче (например, `documentLimit: null`) типобезопасна и останется зелёной: `react-test-renderer` и `@testing-library/react-native` в `package.json` отсутствуют, а вносить зависимость стори запрещает. Нужен либо рендерер в стеке, либо статический страж разметки на уровне сборки.
