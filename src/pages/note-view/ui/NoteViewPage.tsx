@@ -69,6 +69,10 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
     unavailableReason: note.unavailableReason,
     error: note.error,
     documentLimit: note.documentLimit,
+    // Правка включена ровно тогда, когда `entities/note` отдала порт моста:
+    // гейт «`TEXT` + известная схема» уже решён там (E4-S3, AC5; AD-43, AD-50).
+    editable: note.editor !== null,
+    hasBlocks: note.blocks.length > 0,
   });
 
   /**
@@ -163,11 +167,16 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
               )}
               {view.showTitle ? <NoteTitle title={note.title} /> : null}
               <NoteBody blocks={note.blocks} />
-              {view.showTitle || note.blocks.length > 0 ? null : (
+              {/*
+                Пустое состояние решает `resolveNoteView` (E4-S3, AC5): в правке
+                надписи нет — пустой документ там показывает пустой параграф с
+                курсором внутри бандла редактора (UX-DR5).
+              */}
+              {view.showEmptyNote ? (
                 <Text variant="caption" tone="muted" testID="note-view-empty">
                   Заметка пуста
                 </Text>
-              )}
+              ) : null}
             </Box>
           </ScrollView>
         ) : (

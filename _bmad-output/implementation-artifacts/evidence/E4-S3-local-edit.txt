@@ -1,0 +1,52 @@
+E4-S3 — правка персистится и уходит в сокет: гейты и замер (текстовый лог)
+================================================================================
+Все значения — коды, числа и длины. Текста заметки, байтов апдейтов, base64, тикетов
+и токенов не печаталось (AD-39).
+Дата: 2026-11-13. Стенд: Windows, PowerShell 5.1, Node v22.23.4, npm 10.9.9,
+vitest 5.1.0 (environment: node). Сети и устройства в этой стори нет: база — SQLite
+во временном каталоге, сокет — фейковый handle, таймеры — фейковые.
+
+1) Гейты (все код 0)
+--------------------
+npx tsc --noEmit                         -> 0 (без вывода)
+npx oxlint                               -> 0 (Found 0 warnings and 0 errors, 328 файлов, 97 правил)
+npx steiger ./src                        -> 0 (No problems found!)
+npx vitest run src/entities/note/model/__tests__/noteSession.test.ts -> 0 (1 файл / 48 тестов)
+npx vitest run src/shared/lib/content/tail -> 0 (5 файлов / 40 тестов)
+npx vitest run src/widgets/editor-host   -> 0 (2 файла / 15 тестов, файлы S2 без изменений)
+npx vitest run src/test/local-edit       -> 0 (2 файла / 4 теста)
+npx vitest run src/shared/lib/content/title -> 0 (1 файл / 14 тестов)
+npx vitest run src/pages/note-view       -> 0 (3 файла / 30 тестов)
+npx vitest run                           -> 0 (117 файлов / 1278 тестов; было 114/1256)
+npm run ci                               -> 0 (typecheck + lint + steiger + test)
+
+2) Диф границ (пусто)
+---------------------
+git diff --stat 6f94841631adaa6f4570396257a27904722877e6 -- contracts/ \
+  _bmad-output/planning-artifacts/architecture \
+  src/shared/api/transport.ts src/protocol steiger.config.ts editor-web src/widgets/editor-host
+-> пусто
+
+3) Замер стоимости правки (строка stdout теста, повторена дословно)
+--------------------------------------------------------------------
+Команда: npx vitest run src/shared/lib/content/tail --reporter=verbose
+[E4-S3] {"edits":100,"blocks":120,"documentBytes":34266,"textChars":18940,
+"updateBytesMedian":16,"updateBytesMax":16,"frameBytesMedian":19,
+"bridgeMessagesMedian":2,"bridgeCharsMedian":85,"encodeMsMedian":0.038,
+"bridgeMsMedian":0.016,"commitMsMedian":1.071,"commitMsMax":6.342,
+"fullEncodeMsMedian":0.78,"titleDebounceMs":300,"rows":100,"rowsUnacked":100,
+"sendCalls":100,"rejectedLimitBytes":921600,"rejectedCode":"MESSAGE_TOO_LARGE",
+"rejectedRowsAdded":0,"rejectedSendCalls":0,"rejectedMs":0,"straySendBytes":0}
+(в файле строка разбита для читаемости; в выводе она одна)
+
+4) Что доказывают числа
+-----------------------
+- 100 правок -> ровно 100 строк yjs_updates, все acked = 0, ровно 100 вызовов send,
+  лишних кадров нет: на правку — одна строка и один кадр (AC1, AC2).
+- Апдейт 921 601 Б -> MESSAGE_TOO_LARGE, +0 строк, +0 кадров (AC3).
+- Кадр 16-байтового апдейта — 19 Б; потолок кадра 1 048 576 недостижим через мост
+  (921 600 Б апдейта дают 921 606 Б кадра), поэтому проверка кадра — защитная,
+  а RealtimeSocket.send сохраняет свой потолок (socketFrameCeiling.test.ts).
+- Дороже всего запись строки: медиана 1,071 мс, максимум 6,342 мс; Yjs-кодирование
+  инкремента 0,038 мс, base64-мост 0,016 мс. Полное кодирование 34 266 Б — 0,78 мс
+  (это цена проверки предела в S5, а не каждой транзакции).

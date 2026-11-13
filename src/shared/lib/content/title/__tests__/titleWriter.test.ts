@@ -16,6 +16,9 @@
  */
 
 import * as Y from 'yjs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Db, SqlDriver } from '@/shared/lib/storage';
@@ -305,6 +308,75 @@ describe('titleWriter: recovery after a crash in the debounce window (AC6)', () 
     await writer.flush();
 
     expect(await readTitle(database)).toBe('После падения');
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* E4-S3: у колонки один писатель — контентный слой                    */
+/* ------------------------------------------------------------------ */
+
+// Корень проекта: файл лежит в `src/shared/lib/content/title/__tests__`, то есть
+// на пять каталогов ниже `src`, поэтому подъёмов шесть.
+const PROJECT_ROOT = fileURLToPath(new URL('../../../../../../', import.meta.url));
+const SOURCE_EXTENSIONS = ['.ts', '.tsx'];
+
+function walk(directory: string): string[] {
+  const files: string[] = [];
+
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.name === 'node_modules') continue;
+
+    const fullPath = join(directory, entry.name);
+    if (entry.isDirectory()) files.push(...walk(fullPath));
+    else files.push(fullPath);
+  }
+
+  return files;
+}
+
+/** Файлы `src` без тестов: писатель — это продуктовый код, а не ожидания. */
+function sourceFiles(): string[] {
+  return walk(join(PROJECT_ROOT, 'src'))
+    .filter((file) => SOURCE_EXTENSIONS.some((extension) => file.endsWith(extension)))
+    .filter((file) => !file.includes('__tests__'));
+}
+
+function readSource(file: string): string {
+  return readFileSync(file, 'utf8');
+}
+
+function projectPath(file: string): string {
+  return relative(PROJECT_ROOT, file).replaceAll('\\', '/');
+}
+
+describe('titleWriter: единственный писатель колонки (E4-S3, AC4; AD-26)', () => {
+  it('меняет notes.title только контентный слой: `SET title` есть в одном файле', () => {
+    // Ищем именно запись колонки: `SET title` в `UPDATE`. Ни экран, ни мост, ни
+    // sync не могут записать производную колонку, не написав этот SQL.
+    const writers = sourceFiles().filter((file) => /\bSET\s+title\b/i.test(readSource(file)));
+
+    expect(writers.map(projectPath)).toEqual([
+      'src/shared/lib/content/title/titleWriter.ts',
+    ]);
+  });
+
+  it('проекция из сервера не перезаписывает title при upsert', () => {
+    const sql = readSource(
+      join(PROJECT_ROOT, 'src', 'shared', 'lib', 'storage', 'repositories', 'notesRepository.ts'),
+    );
+    const conflict = /ON CONFLICT\(id\) DO UPDATE SET([\s\S]*?)`/.exec(sql)?.[1] ?? '';
+
+    // Блок обязан существовать: иначе тест прошёл бы на пустом совпадении.
+    expect(conflict.length).toBeGreaterThan(0);
+    expect(conflict).not.toMatch(/\btitle\b/);
+  });
+
+  it('вставляет строки проекции только репозиторий: второго писателя колонки нет', () => {
+    const inserters = sourceFiles().filter((file) => /INSERT\s+INTO\s+notes/i.test(readSource(file)));
+
+    expect(inserters.map(projectPath)).toEqual([
+      'src/shared/lib/storage/repositories/notesRepository.ts',
+    ]);
   });
 });
 

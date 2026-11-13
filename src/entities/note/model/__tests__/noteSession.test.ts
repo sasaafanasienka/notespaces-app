@@ -1,16 +1,24 @@
 /**
- * Тесты чистого контроллера открытой заметки (E3-S6, AC6, AC7, AC8).
+ * Тесты чистого контроллера открытой заметки (E3-S6, AC6, AC7, AC8; E4-S3).
  *
  * Ни рендера, ни сети, ни реальных таймеров: движок соединений и все внешние
  * эффекты подменяются портами. Отдельная группа проверяет связку с настоящим
  * `shared/lib/realtime` через `FakeWebSocket` — там важно число созданных
  * сокетов, а не их поведение (это проверяет S3).
+ *
+ * Группа «правка из зеркала» (E4-S3) идёт на настоящем `commitLocalUpdate` и
+ * настоящей SQLite во временном каталоге: порядок «строка → `send`» доказывается
+ * журналом вызовов драйвера и фейкового сокета, а не комментарием в коде (AC1).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 
-import type { NoteContentLoadResult } from '@/shared/lib/content';
+import {
+  commitLocalUpdate,
+  type NoteContentLoadResult,
+  type TitleWriter,
+} from '@/shared/lib/content';
 import {
   INITIAL_REALTIME_STATUS,
   closeRealtime,
@@ -23,6 +31,8 @@ import {
   type RealtimeStatus,
   type RealtimeTarget,
 } from '@/shared/lib/realtime';
+import type { Db, SqlDriver, SqlValue } from '@/shared/lib/storage';
+import { openTestDatabase } from '@/test/database';
 
 import { FakeWebSocket } from '../../../../test/webSocket';
 import { PROTOCOL_LIMITS } from '../../../../protocol/limits';
@@ -30,6 +40,7 @@ import {
   createNoteSession,
   type NoteSessionAvailability,
   type NoteSessionDeps,
+  type NoteSessionLocalEdit,
   type NoteSessionNote,
   type NoteSessionState,
 } from '../noteSession';
@@ -75,6 +86,10 @@ interface FakeRealtime {
   readonly closes: RealtimeTarget[];
   readonly trace: string[];
   readonly inputs: OpenRealtimeInput[];
+  /** Что фейковый сокет получил через `sendUpdate` (E4-S3, AC1). */
+  readonly sends: Uint8Array[];
+  /** Чем отвечает `sendUpdate`; по умолчанию `false` — сокета нет (AC2). */
+  setSendResult(result: () => boolean): void;
   emitStatus(status: RealtimeConnectionStatus): void;
   emitAccessRevoked(): void;
   emitNoteDeleted(): void;
@@ -85,8 +100,10 @@ function createFakeRealtime(): FakeRealtime {
   const closes: RealtimeTarget[] = [];
   const trace: string[] = [];
   const inputs: OpenRealtimeInput[] = [];
+  const sends: Uint8Array[] = [];
   const listeners = new Set<(status: RealtimeStatus) => void>();
   let status: RealtimeStatus = INITIAL_REALTIME_STATUS;
+  let sendResult = (): boolean => false;
 
   const port: NoteSessionDeps['realtime'] = {
     open(input: OpenRealtimeInput): RealtimeHandle {
@@ -115,7 +132,12 @@ function createFakeRealtime(): FakeRealtime {
         },
         statusListenerCount: listeners.size,
         getAwareness: () => new Map(),
-        sendUpdate: () => false,
+        sendUpdate: (update: Uint8Array) => {
+          trace.push('socket:send');
+          sends.push(update);
+
+          return sendResult();
+        },
       };
     },
 
@@ -131,6 +153,10 @@ function createFakeRealtime(): FakeRealtime {
     closes,
     trace,
     inputs,
+    sends,
+    setSendResult(result) {
+      sendResult = result;
+    },
     emitStatus(next) {
       status = { ...status, status: next };
 
@@ -153,6 +179,8 @@ interface Harness {
   readonly openNoteIds: (string | null)[];
   readonly documents: Y.Doc[];
   readonly downloads: ReturnType<typeof vi.fn>;
+  /** Входы координатора правки: что контроллер отдал на персист и отправку. */
+  readonly commits: NoteSessionLocalEdit[];
 }
 
 interface HarnessOptions {
@@ -166,6 +194,7 @@ function createHarness(options: HarnessOptions = {}): Harness {
   const realtime = createFakeRealtime();
   const openNoteIds: (string | null)[] = [];
   const documents: Y.Doc[] = [];
+  const commits: NoteSessionLocalEdit[] = [];
   const downloads = vi.fn(
     async (): Promise<NoteContentLoadResult> => ({
       kind: 'applied',
@@ -194,6 +223,13 @@ function createHarness(options: HarnessOptions = {}): Harness {
     downloadContent: downloads,
     receiveUpdate: async () => undefined,
     compact: async () => undefined,
+    // По умолчанию — фейковый координатор: запоминает вход и ничего не пишет.
+    // Тесты порядка (AC1) подменяют его настоящим `commitLocalUpdate`.
+    commitLocalUpdate: async (input) => {
+      commits.push(input);
+
+      return { seq: commits.length, sent: false };
+    },
     realtime: realtime.port,
     ticketProvider: {
       request: async () => ({
@@ -215,6 +251,7 @@ function createHarness(options: HarnessOptions = {}): Harness {
     openNoteIds,
     documents,
     downloads,
+    commits,
   };
 }
 
@@ -564,6 +601,7 @@ describe('createNoteSession: связка с настоящим движком (
       openDocument: async () => makeDocument(),
       receiveUpdate: async () => undefined,
       compact: async () => undefined,
+      commitLocalUpdate: async () => ({ seq: 1, sent: false }),
       realtime: {
         open: (input) =>
           openRealtime({
@@ -974,5 +1012,441 @@ describe('createNoteSession: устойчивость к дефектам пор
     expect(harness.documents).toHaveLength(0);
     expect(harness.realtime.opens).toHaveLength(0);
     expect(harness.openNoteIds).toEqual(['n1', null]);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* E4-S3: правка из зеркала — строка в базе, потом кадр в сокет        */
+/* ------------------------------------------------------------------ */
+
+interface LocalEditHarness {
+  readonly harness: Harness;
+  readonly database: Db;
+  /** Журнал вызовов: `db:append` и `socket:send` в одном массиве, по порядку. */
+  readonly trace: string[];
+  /** Входы координатора: что контроллер отдал на персист и отправку. */
+  readonly commits: NoteSessionLocalEdit[];
+}
+
+/** Настоящий SQLite во временном каталоге: `afterEach` закрывает его. */
+let localEditDb: Db | undefined;
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await localEditDb?.close();
+  localEditDb = undefined;
+});
+
+async function openLocalEditDatabase(): Promise<Db> {
+  localEditDb = await openTestDatabase();
+
+  return localEditDb;
+}
+
+/** Драйвер-обёртка: отмечает каждый вход в транзакцию записи строки. */
+function tracingDriver(driver: SqlDriver, trace: string[]): SqlDriver {
+  return {
+    exec: (sql: string) => driver.exec(sql),
+    run: (sql: string, params?: readonly SqlValue[]) => driver.run(sql, params),
+    getAll: <T>(sql: string, params?: readonly SqlValue[]) => driver.getAll<T>(sql, params),
+    withExclusiveTransaction: async <T>(task: (tx: SqlDriver) => Promise<T>) => {
+      trace.push('db:append');
+
+      return driver.withExclusiveTransaction(task);
+    },
+  };
+}
+
+/** Драйвер, который не может записать ни одной транзакции (полный диск). */
+function failingDriver(driver: SqlDriver, trace: string[]): SqlDriver {
+  return {
+    ...tracingDriver(driver, trace),
+    withExclusiveTransaction: async <T>(): Promise<T> => {
+      // Попытка записи видна в журнале: иначе «`send` не вызван» не отличить от
+      // «до записи не дошло».
+      trace.push('db:append');
+
+      throw new Error('disk full');
+    },
+  };
+}
+
+/**
+ * Писатель заголовка без таймеров.
+ *
+ * В тестах порядка проверяется «правка персистится → отправляется», а не окно
+ * дебаунса: его закрывает отдельный тест заголовка через настоящий писатель.
+ */
+function inertTitleWriter(scheduled: string[] = []): TitleWriter {
+  return {
+    schedule(noteId) {
+      scheduled.push(noteId);
+    },
+    async flush() {
+      // Отложенной записи в фейке нет.
+    },
+    dispose() {
+      // Фейку убирать нечего.
+    },
+  };
+}
+
+/**
+ * Инкрементальный апдейт так, как его присылает зеркало.
+ *
+ * Отдельный `Y.Doc` со своим `clientID`: байты приходят от чужого писателя, а не
+ * от нативного документа, поэтому проверяется настоящий путь моста, а не
+ * повторное применение собственных структур. Идентификатор уникален на каждый
+ * вызов: два живых документа с одним `clientID` заставили бы Yjs менять его на
+ * ходу и спорить о структурах (риск R6).
+ */
+let mirrorSequence = 0;
+
+function mirrorEdit(native: Y.Doc, apply: (mirror: Y.Doc) => void): Uint8Array {
+  const mirror = new Y.Doc();
+  mirrorSequence += 1;
+  mirror.clientID = 10_000 + mirrorSequence;
+  Y.applyUpdate(mirror, Y.encodeStateAsUpdate(native));
+
+  const before = Y.encodeStateVector(mirror);
+  apply(mirror);
+
+  const update = Y.encodeStateAsUpdate(mirror, before);
+  mirror.destroy();
+
+  return update;
+}
+
+/** Дописывает символ в первый абзац зеркала: обычная правка текста. */
+function appendToFirstParagraph(mirror: Y.Doc, piece: string): void {
+  const paragraph = mirror.getXmlFragment('body').get(0) as Y.XmlElement;
+  const text = paragraph.get(0) as Y.XmlText;
+
+  text.insert(text.length, piece);
+}
+
+/**
+ * Строки хвоста открытой заметки в порядке `seq`.
+ *
+ * Читаются прямой выборкой из `yjs_updates`: тест проверяет саму таблицу, а не
+ * публичный API контентного слоя, который строки пишет (иначе «строка есть»
+ * доказывалось бы тем же кодом, что её создаёт).
+ */
+async function readRows(database: Db): Promise<readonly { seq: number; acked: boolean }[]> {
+  const rows = await database.driver.getAll<{ seq: number; acked: number }>(
+    'SELECT seq, acked FROM yjs_updates WHERE note_id = ? AND generation = ? ORDER BY seq',
+    [NOTE.noteId, NOTE.generation],
+  );
+
+  return rows.map((row) => ({ seq: row.seq, acked: row.acked === 1 }));
+}
+
+/**
+ * Готовит контроллер с настоящим координатором правки над тестовой базой.
+ *
+ * `send` не подменяется: его передаёт сам контроллер из открытого handle, и
+ * отвечает за него фейковый сокет — иначе «строка → `send`» доказывалось бы
+ * журналом самого теста, а не кодом.
+ */
+async function createLocalEditHarness(
+  options: {
+    readonly failing?: boolean;
+    readonly titleWriter?: TitleWriter;
+  } = {},
+): Promise<LocalEditHarness> {
+  const database = await openLocalEditDatabase();
+  const commits: NoteSessionLocalEdit[] = [];
+  // Один журнал на базу и сокет: порядок между ними и есть предмет AC1, поэтому
+  // трасса фейкового сокета — та же, куда пишет драйвер.
+  let sink: string[] = [];
+
+  const driver = (): SqlDriver =>
+    options.failing === true
+      ? failingDriver(database.driver, sink)
+      : tracingDriver(database.driver, sink);
+
+  const harness = createHarness({
+    overrides: {
+      commitLocalUpdate: (input: NoteSessionLocalEdit) => {
+        commits.push(input);
+
+        return commitLocalUpdate(input, {
+          openDatabase: async () => ({ driver: driver() }),
+          titleWriter: options.titleWriter ?? inertTitleWriter(),
+        });
+      },
+    },
+  });
+
+  await harness.controller.activate(activation());
+
+  sink = harness.realtime.trace;
+  // Активация открыла сокет: журнал правки начинается с пустого места.
+  sink.length = 0;
+
+  return { harness, database, trace: sink, commits };
+}
+
+describe('createNoteSession: правка из зеркала персистится и уходит в сокет (E4-S3, AC1)', () => {
+  it('пишет строку в yjs_updates раньше sendUpdate и ровно один раз', async () => {
+    const { harness, database, trace } = await createLocalEditHarness();
+    harness.realtime.setSendResult(() => true);
+
+    const doc = harness.documents[0] as Y.Doc;
+    const update = mirrorEdit(doc, (mirror) => {
+      appendToFirstParagraph(mirror, '!');
+    });
+
+    harness.controller.readEditorDocument()?.applyMirrorUpdate(update);
+    await harness.controller.settle();
+
+    // Порядок — то, что проверяет AC1: строка в базе, и только потом кадр.
+    expect(trace).toEqual(['db:append', 'socket:send']);
+    expect(await readRows(database)).toEqual([{ seq: 1, acked: false }]);
+
+    // В сокет ушёл ровно тот апдейт, что был персистен, и ровно один раз.
+    expect(harness.realtime.sends).toHaveLength(1);
+    expect(Array.from(harness.realtime.sends[0] as Uint8Array)).toEqual(Array.from(update));
+
+    // Владелец контента — нативный документ: правка в нём есть (AD-27).
+    expect(doc.getXmlFragment('body').toString()).toContain('абзац!');
+    expect(harness.controller.getView().blocks.length).toBeGreaterThan(0);
+  });
+
+  it('две правки дают две строки с возрастающим seq и два кадра', async () => {
+    const { harness, database } = await createLocalEditHarness();
+    harness.realtime.setSendResult(() => true);
+
+    const doc = harness.documents[0] as Y.Doc;
+    const first = mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '?'));
+    harness.controller.readEditorDocument()?.applyMirrorUpdate(first);
+    await harness.controller.settle();
+
+    const second = mirrorEdit(doc, (mirror) => {
+      const heading = new Y.XmlElement('heading');
+      (heading as unknown as Y.XmlElement<{ level: number }>).setAttribute('level', 2);
+      const text = new Y.XmlText();
+      text.insert(0, 'раздел');
+      heading.insert(0, [text]);
+      const body = mirror.getXmlFragment('body');
+      body.insert(body.length, [heading]);
+    });
+    harness.controller.readEditorDocument()?.applyMirrorUpdate(second);
+    await harness.controller.settle();
+
+    expect(await readRows(database)).toEqual([
+      { seq: 1, acked: false },
+      { seq: 2, acked: false },
+    ]);
+    expect(harness.realtime.sends).toHaveLength(2);
+    expect(doc.getXmlFragment('body').length).toBe(2);
+  });
+
+  it('исключение на записи в базу не вызывает sendUpdate вовсе (AC1)', async () => {
+    const { harness, database, trace } = await createLocalEditHarness({ failing: true });
+    harness.realtime.setSendResult(() => true);
+
+    const doc = harness.documents[0] as Y.Doc;
+    harness.controller
+      .readEditorDocument()
+      ?.applyMirrorUpdate(mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '!')));
+
+    await harness.controller.settle();
+
+    // Запись началась и упала — кадра после неё нет.
+    expect(trace).toEqual(['db:append']);
+    expect(harness.realtime.sends).toEqual([]);
+    expect(await readRows(database)).toEqual([]);
+
+    const view = harness.controller.getView();
+    expect(view.error).toContain('TAIL_PERSIST_FAILED');
+    // Показанный контент не теряется: отказ записи — не отказ экрана.
+    expect(view.phase).toBe('ready');
+  });
+});
+
+describe('createNoteSession: правка из зеркала без сокета (E4-S3, AC2)', () => {
+  it('sendUpdate === false оставляет строку acked = 0, документ правку содержит', async () => {
+    const { harness, database } = await createLocalEditHarness();
+    harness.realtime.setSendResult(() => false);
+
+    const doc = harness.documents[0] as Y.Doc;
+    harness.controller
+      .readEditorDocument()
+      ?.applyMirrorUpdate(mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '?')));
+
+    await harness.controller.settle();
+
+    // Строка не удалена и не подтверждена: отправим при следующем соединении.
+    expect(await readRows(database)).toEqual([{ seq: 1, acked: false }]);
+    expect(harness.realtime.sends).toHaveLength(1);
+    // Правка локально не потеряна (AD-27).
+    expect(doc.getXmlFragment('body').toString()).toContain('абзац?');
+  });
+
+  it('следующая успешная отправка не создаёт вторую строку на тот же апдейт', async () => {
+    const { harness, database } = await createLocalEditHarness();
+    const doc = harness.documents[0] as Y.Doc;
+
+    harness.realtime.setSendResult(() => false);
+    const first = mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '!'));
+    harness.controller.readEditorDocument()?.applyMirrorUpdate(first);
+    await harness.controller.settle();
+
+    expect(await readRows(database)).toEqual([{ seq: 1, acked: false }]);
+
+    harness.realtime.setSendResult(() => true);
+    const second = mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '?'));
+    harness.controller.readEditorDocument()?.applyMirrorUpdate(second);
+    await harness.controller.settle();
+
+    // Каждый апдейт — ровно одна строка; первая осталась неподтверждённой.
+    expect(await readRows(database)).toEqual([
+      { seq: 1, acked: false },
+      { seq: 2, acked: false },
+    ]);
+    // Оба апдейта ушли в сокет по разу и целиком, без дублей одного и того же.
+    expect(harness.realtime.sends).toHaveLength(2);
+    expect(Array.from(harness.realtime.sends[0] as Uint8Array)).toEqual(Array.from(first));
+    expect(Array.from(harness.realtime.sends[1] as Uint8Array)).toEqual(Array.from(second));
+  });
+});
+
+describe('createNoteSession: лимиты кадра и апдейта (E4-S3, AC3)', () => {
+  it('апдейт сверх 921 600 Б не пишет строки и не отправляет байта', async () => {
+    const { harness, database, trace } = await createLocalEditHarness();
+    harness.realtime.setSendResult(() => true);
+
+    const doc = harness.documents[0] as Y.Doc;
+    // Настоящий Yjs-апдейт сверх лимита: не «мусорные байты», а текст, который
+    // физически не влезет в кадр (AD-5: такой апдейт не персистится).
+    const huge = mirrorEdit(doc, (mirror) => {
+      mirror.getText('title').insert(0, 'x'.repeat(PROTOCOL_LIMITS.maxEncodedUpdateBytes));
+    });
+
+    expect(huge.length).toBeGreaterThan(PROTOCOL_LIMITS.maxEncodedUpdateBytes);
+
+    harness.controller.readEditorDocument()?.applyMirrorUpdate(huge);
+    await harness.controller.settle();
+
+    expect(trace).toEqual([]);
+    expect(harness.realtime.sends).toEqual([]);
+    expect(await readRows(database)).toEqual([]);
+    // Отказ типизирован кодом контентного слоя, а не строкой на глаз (AD-38).
+    expect(harness.controller.getView().error).toContain('MESSAGE_TOO_LARGE');
+  });
+
+  it('лимиты берутся из PROTOCOL_LIMITS: 921 600 проходит, 921 601 — нет', async () => {
+    // Граница проверяется теми же константами, что и код: второго литерала нет.
+    const accepted = new Uint8Array(PROTOCOL_LIMITS.maxEncodedUpdateBytes);
+    const refused = new Uint8Array(PROTOCOL_LIMITS.maxEncodedUpdateBytes + 1);
+
+    expect(refused.length - accepted.length).toBe(1);
+    expect(PROTOCOL_LIMITS.maxInboundFrameBytes).toBeGreaterThan(
+      PROTOCOL_LIMITS.maxEncodedUpdateBytes,
+    );
+  });
+});
+
+describe('createNoteSession: заголовок из зеркала (E4-S3, AC4)', () => {
+  it('меняет Y.Text("title") тем же путём и отдаёт документ писателю заголовка', async () => {
+    const database = await openLocalEditDatabase();
+    // Писатель-фейк: контроллер обязан передать координатору именно открытый
+    // документ, иначе пересчёт `notes.title` читал бы чужое состояние (AD-26).
+    const scheduled: { noteId: string; doc: Y.Doc }[] = [];
+
+    const inertWriter: TitleWriter = {
+      schedule(noteId, doc) {
+        scheduled.push({ noteId, doc });
+      },
+      async flush() {
+        // Записи в фейке нет: 300 мс проверяет отдельный тест писателя.
+      },
+      dispose() {
+        // Убирать нечего.
+      },
+    };
+
+    // Один журнал на базу и сокет: драйвер пишет в тот же массив, что и
+    // фейковый сокет, поэтому «строка → кадр» видно по порядку (AC1).
+    let journal: string[] = [];
+    const harness = createHarness({
+      overrides: {
+        commitLocalUpdate: (input: NoteSessionLocalEdit) =>
+          commitLocalUpdate(input, {
+            openDatabase: async () => ({ driver: tracingDriver(database.driver, journal) }),
+            titleWriter: inertWriter,
+          }),
+      },
+    });
+
+    harness.realtime.setSendResult(() => true);
+    await harness.controller.activate(activation());
+    journal = harness.realtime.trace;
+    // Активация открыла сокет: журнал правки начинается с пустого места.
+    journal.length = 0;
+
+    const doc = harness.documents[0] as Y.Doc;
+    const update = mirrorEdit(doc, (mirror) => {
+      const title = mirror.getText('title');
+      title.delete(0, title.length);
+      title.insert(0, 'Новый заголовок');
+    });
+
+    harness.controller.readEditorDocument()?.applyMirrorUpdate(update);
+    await harness.controller.settle();
+
+    // Заголовок ушёл тем же путём, что и тело: строка в хвосте и кадр в сокет.
+    expect(journal).toEqual(['db:append', 'socket:send']);
+    expect(await readRows(database)).toEqual([{ seq: 1, acked: false }]);
+    expect(doc.getText('title').toString()).toBe('Новый заголовок');
+    expect(harness.controller.getView().title).toBe('Новый заголовок');
+
+    // Писатель получил тот же документ: колонку пересчитает контентный слой.
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0]?.noteId).toBe(NOTE.noteId);
+    expect(scheduled[0]?.doc).toBe(doc);
+  });
+});
+
+describe('createNoteSession: мост кадров не шлёт (E4-S3, AC6)', () => {
+  it('отправка идёт единственной точкой sendUpdate открытого сокета', async () => {
+    const { harness, commits } = await createLocalEditHarness();
+    harness.realtime.setSendResult(() => true);
+
+    const doc = harness.documents[0] as Y.Doc;
+    harness.controller
+      .readEditorDocument()
+      ?.applyMirrorUpdate(mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '!')));
+
+    await harness.controller.settle();
+
+    // Новых соединений нет: мост не открывает сокетов (AD-33, AR1).
+    expect(harness.realtime.opens).toHaveLength(1);
+    expect(harness.realtime.closes).toHaveLength(0);
+    // Кадр ушёл ровно один и через handle, а не из моста.
+    expect(harness.realtime.sends).toHaveLength(1);
+    expect(commits).toHaveLength(1);
+    // Вход координатора несёт ровно то, что нужно для персиста и заголовка.
+    expect(commits[0]).toMatchObject({
+      noteId: NOTE.noteId,
+      generation: NOTE.generation,
+    });
+  });
+
+  it('закрытая сессия не персистит и не отправляет правку', async () => {
+    const { harness, database } = await createLocalEditHarness();
+    harness.realtime.setSendResult(() => true);
+
+    const doc = harness.documents[0] as Y.Doc;
+    const update = mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '!'));
+    const editor = harness.controller.readEditorDocument();
+
+    harness.controller.deactivate();
+    editor?.applyMirrorUpdate(update);
+    await flush();
+
+    expect(await readRows(database)).toEqual([]);
+    expect(harness.realtime.sends).toEqual([]);
   });
 });

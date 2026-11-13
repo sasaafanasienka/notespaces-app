@@ -108,6 +108,21 @@ export interface NoteViewInput {
    * открыт, поэтому вид остаётся `content`, а причина — полоска внутри него.
    */
   readonly documentLimit: NoteSessionDocumentLimit | null;
+  /**
+   * Правка включена: документ открыт в редакторе, а не в нативном read-only
+   * (E4-S3, AC5; UX-DR5).
+   *
+   * Признак приходит от гейта `entities/note` (`editor !== null`), а не решается
+   * страницей: схема и тип заметки — понятие контентного слоя (AD-43, AD-50).
+   */
+  readonly editable: boolean;
+  /**
+   * В теле есть хотя бы один блок.
+   *
+   * Нужен только для пустого состояния: в правке пустой документ — это пустой
+   * параграф с курсором, в read-only — надпись «Заметка пуста» (UX-DR4, UX-DR5).
+   */
+  readonly hasBlocks: boolean;
 }
 
 /** Решение экрана: что рисовать и что из этого следует (AC2, AC3, AC5). */
@@ -134,6 +149,15 @@ export interface NoteView {
    * превращает экран в `unavailable` или `error` (E3H-S3, AC2).
    */
   readonly documentLimitText: string | null;
+  /**
+   * Показывать ли надпись «Заметка пуста» (UX-DR4, UX-DR5).
+   *
+   * Пустой документ в правке — не надпись, а пустой параграф с курсором внутри
+   * редактора: надпись стояла бы поверх области ввода и читалась бы как «писать
+   * некуда». В нативном read-only надпись остаётся единственным объяснением
+   * пустого экрана (E4-S3, AC5).
+   */
+  readonly showEmptyNote: boolean;
 }
 
 /** Подписи причин «контент не загружен» (AC2, UX-DR2). */
@@ -207,6 +231,7 @@ export function resolveNoteView(input: NoteViewInput): NoteView {
     unavailableText: null,
     errorText: null,
     documentLimitText: null,
+    showEmptyNote: false,
   } as const;
 
   if (input.restoring) {
@@ -249,6 +274,9 @@ export function resolveNoteView(input: NoteViewInput): NoteView {
       // заголовок и тело не меняются, кнопки повтора нет.
       documentLimitText:
         input.documentLimit === null ? null : describeDocumentLimit(input.documentLimit),
+      // Пустое тело объясняется по-разному: в правке — пустым параграфом с
+      // курсором, в read-only — надписью (UX-DR4, UX-DR5; E4-S3, AC5).
+      showEmptyNote: !input.hasTitle && !input.hasBlocks && !input.editable,
     };
   }
 

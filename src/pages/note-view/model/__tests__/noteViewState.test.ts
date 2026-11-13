@@ -65,6 +65,8 @@ function input(overrides: Partial<NoteViewInput> = {}): NoteViewInput {
     unavailableReason: null,
     error: null,
     documentLimit: null,
+    editable: false,
+    hasBlocks: true,
     ...overrides,
   };
 }
@@ -152,6 +154,43 @@ describe('resolveNoteView: все комбинации', () => {
 
     expect(view.kind).toBe('loading');
     expect(view.skeletonCount).toBeGreaterThanOrEqual(NOTE_VIEW_MIN_SKELETONS);
+  });
+});
+
+describe('resolveNoteView: пустое тело в правке (E4-S3, AC5; UX-DR5)', () => {
+  it('в правке надписи «Заметка пуста» нет — там пустой параграф с курсором', () => {
+    const view = resolveNoteView(input({ hasTitle: false, hasBlocks: false, editable: true }));
+
+    // Вид не меняется: заголовка нет, тело пустое, но экран — контент.
+    expect(view.kind).toBe('content');
+    expect(view.showEmptyNote).toBe(false);
+    // Полоска предела и повтор к пустому состоянию отношения не имеют.
+    expect(view.canRetry).toBe(false);
+    expect(view.documentLimitText).toBeNull();
+  });
+
+  it('в нативном read-only пустая заметка по-прежнему объясняется надписью (UX-DR4)', () => {
+    const view = resolveNoteView(input({ hasTitle: false, hasBlocks: false, editable: false }));
+
+    expect(view.kind).toBe('content');
+    expect(view.showEmptyNote).toBe(true);
+  });
+
+  it('заголовок или непустое тело надпись не показывают ни в правке, ни в чтении', () => {
+    for (const editable of [true, false]) {
+      expect(resolveNoteView(input({ editable, hasBlocks: true })).showEmptyNote).toBe(false);
+      expect(
+        resolveNoteView(input({ editable, hasTitle: true, hasBlocks: false })).showEmptyNote,
+      ).toBe(false);
+    }
+  });
+
+  it('надпись живёт только у вида content: у loading/error/unavailable её нет', () => {
+    for (const phase of PHASES) {
+      const view = resolveNoteView(input({ phase, hasTitle: false, hasBlocks: false }));
+
+      if (view.kind !== 'content') expect(view.showEmptyNote).toBe(false);
+    }
   });
 });
 

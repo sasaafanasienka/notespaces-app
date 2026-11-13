@@ -31,7 +31,8 @@
  * - **защита от вытеснения** (AD-55): `setOpenNoteId(noteId)` ставится до
  *   чтения контента и снимается при уходе с экрана.
  *
- * Чего контроллер не делает: не пишет в базу, не кодирует кадры, не решает,
+ * Чего контроллер не делает: не пишет в базу и не кодирует кадры сам (правку из
+ * зеркала он отдаёт `commitLocalUpdate` контентного слоя портом), не решает,
  * компактить ли tail (это S4/S5), не показывает UI и не импортирует React или
  * React Native. Все внешние эффекты приходят зависимостями, поэтому тест
  * проверяет порядок и ключи, а не рендер.
@@ -119,10 +120,43 @@ export interface NoteSessionEditorDocument {
   readonly clientId: number;
   /** Полное состояние нативного документа (`Y.encodeStateAsUpdate`). */
   readState(): Uint8Array;
-  /** Апдейт зеркала → нативный `Y.Doc`; в базу не пишет (это S3). */
+  /**
+   * Апдейт зеркала → нативный `Y.Doc`, а затем строка в `yjs_updates` и
+   * `sendUpdate` (E4-S3; AD-5, AD-26, AD-34).
+   *
+   * Применение синхронное (владелец контента — документ, AD-27), персист и
+   * отправка идут очередью портов: мост остаётся без базы и без сокета.
+   */
   applyMirrorUpdate(update: Uint8Array): void;
   /** Подписка на живые обновления нативного документа; результат — отписка. */
   subscribeUpdates(listener: (update: Uint8Array) => void): () => void;
+}
+
+/**
+ * Локальная правка: что персистится и чем отправляется (E4-S3, AC1).
+ *
+ * Порядок «сначала база, потом сокет» задан не здесь, а в `commitLocalUpdate`
+ * контентного слоя: контроллер передаёт байты, документ и точку отправки и не
+ * повторяет ни проверку лимитов кадра и апдейта, ни планирование заголовка —
+ * второго пути правки не появляется (AD-5, AD-26, AD-34).
+ */
+export interface NoteSessionLocalEdit {
+  readonly noteId: string;
+  /**
+   * Поколение открытого документа: строка хвоста скоупится по
+   * `(note_id, generation, seq)`, и `openNoteDocument` открывает документ
+   * поколением из проекции (AD-34, AD-35).
+   */
+  readonly generation: number;
+  /** Байты Yjs-апдейта, уже применённого к `Y.Doc` (AD-27). */
+  readonly update: Uint8Array;
+  /** Документ-владелец: из него единственный писатель читает `notes.title` (AD-26). */
+  readonly doc: Y.Doc;
+  /**
+   * `RealtimeHandle.sendUpdate`: `false` — кадр не ушёл, строка остаётся
+   * `acked = 0` и не удаляется (AC2).
+   */
+  readonly send: (update: Uint8Array) => boolean;
 }
 
 /** Что именно показывает экран открытой заметки (AC2, AC3, AC4, AC5). */
@@ -247,6 +281,15 @@ export interface NoteSessionDeps {
     readonly generation: number;
     readonly durableStateVector: Uint8Array;
   }) => Promise<unknown>;
+  /**
+   * «Сначала база, потом сокет» для правки из зеркала (E4-S3, AC1).
+   *
+   * Порт, а не импорт: контроллер не открывает базу сам, а тест подменяет
+   * координатор фейковой базой и фейковым сокетом. В приложении сюда приходит
+   * `commitLocalUpdate` контентного слоя — он же проверяет лимиты кадра и
+   * апдейта до записи и планирует пересчёт заголовка (AD-5, AD-26, AD-34).
+   */
+  readonly commitLocalUpdate: (input: NoteSessionLocalEdit) => Promise<unknown>;
   readonly realtime: NoteSessionRealtimePort;
   readonly ticketProvider: TicketProvider;
   readonly appState?: AppStateLike;
@@ -868,9 +911,32 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
         clientId: doc.clientID,
         readState: () => Y.encodeStateAsUpdate(doc),
         applyMirrorUpdate: (update: Uint8Array) => {
-          // Апдейт зеркала применяется как любая транзакция документа, но с
-          // меткой: база и сокет — дело S3, здесь только `Y.Doc` (AC6).
+          // Сессия уже закрыта: апдейт не применяется и не персистится, иначе
+          // строка хвоста пережила бы документ, к которому относится.
+          if (session.closing || active !== session) return;
+
+          // Владелец контента — нативный документ (AD-27): апдейт зеркала
+          // применяется как любая транзакция, но с меткой, чтобы наблюдатель не
+          // вернул его зеркалу тем же путём.
           Y.applyUpdate(doc, update, EDITOR_MIRROR_ORIGIN);
+
+          // Правка персистится и уходит в сокет тем же путём, что входящая
+          // (AD-5, AD-34): `commitLocalUpdate` пишет строку в `yjs_updates` и
+          // только после успешной записи зовёт `send`. Проверки лимитов и
+          // дебаунс заголовка живут там же — второго пути правки нет (AC1).
+          enqueue(session, () =>
+            deps.commitLocalUpdate({
+              noteId: session.noteId,
+              generation: session.generation,
+              update,
+              doc,
+              // Сокет читается в момент отправки, а не применения: он мог ещё не
+              // открыться (`false` — строка остаётся `acked = 0`, AC2), мог быть
+              // закрыт или принадлежать чужому `epoch` — движок вернёт `false`
+              // сам (AD-33, AD-36). Бросать отсюда нельзя: это путь правки.
+              send: (bytes: Uint8Array) => session.handle?.sendUpdate(bytes) ?? false,
+            }),
+          );
         },
         subscribeUpdates: (listener: (update: Uint8Array) => void) => {
           const handler = (update: Uint8Array, origin: unknown): void => {

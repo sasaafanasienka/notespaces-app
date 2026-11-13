@@ -28,6 +28,7 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 
 import { createApiClient, createFetchTransport, type ApiClient, type HttpTransport } from '@/shared/api';
 import {
+  commitLocalUpdate,
   compactWithDurableStateVector,
   loadNoteContent,
   openNoteDocument,
@@ -203,6 +204,13 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
             generation: input.generation,
             durableStateVector: input.durableStateVector,
           }),
+
+        // Правка из зеркала идёт тем же координатором, что и локальная правка
+        // контентного слоя (E4-S3, AC1): порядок «строка в `yjs_updates` →
+        // `sendUpdate`», лимиты кадра и апдейта и дебаунс заголовка — его, а не
+        // контроллера. Здесь только проводка: без неё путь правки остался бы
+        // мёртвым кодом (AD-5, AD-26, AD-34).
+        commitLocalUpdate: async (input) => commitLocalUpdate(input),
 
         realtime: { open: openRealtime, close: closeRealtime },
         ticketProvider: withTicketDiagnostics(createApiTicketProvider(client)),
