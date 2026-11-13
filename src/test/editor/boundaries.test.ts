@@ -1,0 +1,135 @@
+/**
+ * Границы слоёв и объявленные зависимости (E4-S1, AC9, AC10; AD-50, AD-52, AD-53).
+ *
+ * `editor-web/` — сборка, а не слой FSD: из `src/` вне `src/test/` не должно быть
+ * ни одного импорта её исходников, наружу идёт только сгенерированный ассет.
+ * `react-native-webview` — предмет E4-S2, поэтому его отсутствие в этой стори
+ * тоже проверяется тестом, а не обещанием. Панель и шаблон не содержат сырых hex
+ * и `StyleSheet` (AD-53), зависимостей сверх AR13 нет.
+ */
+
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { describe, expect, it } from 'vitest';
+
+const PROJECT_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+const HEX_COLOR = /#[0-9a-fA-F]{3,8}\b/g;
+
+function walk(directory: string): string[] {
+  const files: string[] = [];
+
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.name === 'node_modules') continue;
+
+    const fullPath = join(directory, entry.name);
+    if (entry.isDirectory()) files.push(...walk(fullPath));
+    else files.push(fullPath);
+  }
+
+  return files;
+}
+
+function sourceFiles(directory: string, extensions: readonly string[]): string[] {
+  return walk(join(PROJECT_ROOT, directory)).filter((file) =>
+    extensions.some((extension) => file.endsWith(extension)),
+  );
+}
+
+function read(file: string): string {
+  return readFileSync(file, 'utf8');
+}
+
+describe('границы слоёв', () => {
+  it('ни один файл src вне src/test не импортирует editor-web', () => {
+    const offenders = sourceFiles('src', ['.ts', '.tsx'])
+      .filter((file) => !relative(join(PROJECT_ROOT, 'src'), file).startsWith('test'))
+      .filter((file) => /editor-web/.test(read(file)))
+      .map((file) => relative(PROJECT_ROOT, file));
+
+    expect(offenders).toEqual([]);
+  });
+
+  it('editor-web не импортирует приложение и React Native', () => {
+    const offenders: string[] = [];
+    const forbidden = [
+      "from '@/",
+      'from "@/',
+      "react-native-webview",
+      "expo-asset",
+      "expo-file-system",
+      "heroui",
+      "StyleSheet",
+      "from 'src/",
+      'from "src/',
+    ];
+
+    for (const file of sourceFiles('editor-web', ['.ts'])) {
+      const content = read(file);
+      for (const needle of forbidden) {
+        if (content.includes(needle)) offenders.push(`${relative(PROJECT_ROOT, file)}: ${needle}`);
+      }
+    }
+
+    expect(offenders).toEqual([]);
+  });
+
+  it('панель и шаблон не содержат сырых hex', () => {
+    const offenders: string[] = [];
+
+    for (const file of sourceFiles('editor-web', ['.ts', '.html'])) {
+      const matches = read(file).match(HEX_COLOR) ?? [];
+      for (const match of matches) offenders.push(`${relative(PROJECT_ROOT, file)}: ${match}`);
+    }
+
+    expect(offenders).toEqual([]);
+  });
+
+  it('шаблон страницы не тянет внешних ресурсов', () => {
+    const html = read(join(PROJECT_ROOT, 'editor-web', 'index.html'));
+
+    expect(html).not.toMatch(/<script\b[^>]*\bsrc=/i);
+    expect(html).not.toMatch(/<link\b/i);
+    expect(html).not.toMatch(/https?:\/\//i);
+  });
+});
+
+describe('объявленные зависимости', () => {
+  const manifest = JSON.parse(read(join(PROJECT_ROOT, 'package.json'))) as {
+    readonly scripts: Record<string, string>;
+    readonly dependencies: Record<string, string>;
+    readonly devDependencies: Record<string, string>;
+  };
+
+  it('содержит ровно зависимости AR13 с точными версиями', () => {
+    expect(manifest.dependencies['y-prosemirror']).toBe('1.3.7');
+    expect(manifest.dependencies['prosemirror-model']).toBe('1.25.13');
+    expect(manifest.dependencies['prosemirror-view']).toBe('1.42.9');
+    expect(manifest.dependencies['prosemirror-state']).toBe('1.4.4');
+    expect(manifest.devDependencies.vite).toBe('8.3.8');
+  });
+
+  it('не добавляет зависимостей следующих стори и OQ2', () => {
+    const all = { ...manifest.dependencies, ...manifest.devDependencies };
+
+    expect(all['react-native-webview']).toBeUndefined();
+    expect(all['expo-asset']).toBeUndefined();
+    expect(all['expo-file-system']).toBeUndefined();
+    expect(all['@react-native-community/netinfo']).toBeUndefined();
+    expect(all['prettier']).toBeUndefined();
+  });
+
+  it('содержит команду сборки редактора', () => {
+    expect(manifest.scripts['editor:build']).toBe('node scripts/build-editor-web.mjs');
+  });
+
+  it('ассет лежит в assets, а не в dist', () => {
+    const gitignore = read(join(PROJECT_ROOT, '.gitignore'));
+
+    expect(gitignore).toMatch(/^dist\/$/m);
+    expect(read(join(PROJECT_ROOT, 'assets', 'editor', 'editor-web.bundle.ts'))).toContain(
+      'EDITOR_WEB_BUNDLE_HTML',
+    );
+  });
+});

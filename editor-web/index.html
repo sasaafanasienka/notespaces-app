@@ -1,0 +1,136 @@
+<!doctype html>
+<!--
+  Шаблон страницы бандла редактора (E4-S1, AC6/AC7).
+
+  Это не дев-сервер: `npm run editor:build` читает файл, подставляет на место
+  маркера `editor-web:bundle` единственный собранный JS и пишет результат
+  TS-модулем в `assets/editor/editor-web.bundle.ts`. Поэтому внешних источников
+  скриптов и стилей здесь быть не может: стили лежат в этом же файле.
+
+  Цвета — системные (`Canvas`, `CanvasText`, `ButtonFace`, `Highlight`), поэтому
+  сырых hex нет ни в разметке, ни в панели (AD-53), а страница сама следует
+  светлой и тёмной теме WebView.
+-->
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>NoteSpaces</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, sans-serif;
+        font-size: 16px;
+      }
+
+      html,
+      body {
+        height: 100%;
+      }
+
+      body {
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        background: Canvas;
+        color: CanvasText;
+      }
+
+      .editor-title {
+        box-sizing: border-box;
+        width: 100%;
+        margin: 0;
+        padding: 0.75rem 1rem 0.25rem;
+        border: 0;
+        background: Canvas;
+        color: CanvasText;
+        font: inherit;
+        font-size: 1.375rem;
+        font-weight: 600;
+        outline: none;
+      }
+
+      .editor-title::placeholder {
+        color: GrayText;
+      }
+
+      .editor-toolbar-host {
+        border-block: 1px solid color-mix(in srgb, CanvasText 16%, Canvas);
+      }
+
+      .editor-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.25rem;
+        padding: 0.375rem 0.75rem;
+      }
+
+      .editor-toolbar__button {
+        min-width: 2.25rem;
+        min-height: 2.25rem;
+        padding: 0 0.5rem;
+        border: 1px solid color-mix(in srgb, CanvasText 24%, Canvas);
+        border-radius: 0.5rem;
+        background: ButtonFace;
+        color: ButtonText;
+        font: inherit;
+        font-weight: 600;
+        line-height: 1;
+      }
+
+      .editor-toolbar__button[aria-pressed='true'] {
+        border-color: Highlight;
+        background: Highlight;
+        color: HighlightText;
+      }
+
+      #editor {
+        flex: 1 1 auto;
+        overflow: auto;
+      }
+
+      .ProseMirror {
+        box-sizing: border-box;
+        min-height: 100%;
+        padding: 0.75rem 1rem 4rem;
+        outline: none;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      .ProseMirror p {
+        margin: 0 0 0.75em;
+      }
+
+      .ProseMirror h1 {
+        margin: 0.5em 0 0.5em;
+        font-size: 1.5rem;
+      }
+
+      .ProseMirror h2 {
+        margin: 0.5em 0 0.5em;
+        font-size: 1.25rem;
+      }
+
+      .ProseMirror p:first-child,
+      .ProseMirror h1:first-child,
+      .ProseMirror h2:first-child {
+        margin-top: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <input
+      id="title-input"
+      class="editor-title"
+      type="text"
+      autocomplete="off"
+      autocapitalize="sentences"
+      placeholder="Заголовок"
+      aria-label="Заголовок заметки"
+    />
+    <div id="toolbar-host" class="editor-toolbar-host"></div>
+    <main id="editor" aria-label="Текст заметки"></main>
+    <!-- editor-web:bundle -->
+  </body>
+</html>
