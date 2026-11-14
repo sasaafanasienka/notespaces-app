@@ -1,17 +1,18 @@
 /**
- * Публичный API движка синхронизации (E2-S3, E6-S3; AD-50).
+ * Публичный API движка синхронизации (E2-S3, E6-S3, E6-S4; AD-50).
  *
  * Наружу — только то, что нужно читающему и отправляющему слою: функции резолва
  * и выгрузки проекции, фабрика движка проекции, движок push (`runPush`,
- * `createPushRunner`) и их типы. Внутренние предохранители (`assertSameEpoch`,
- * разбор отказов) остаются внутри: подписаться на них снаружи нельзя, иначе
- * `entities/workspace` начнёт зависеть от устройства движка, а не от его
+ * `createPushRunner`) и pull (`pullPages`, `createPullRunner`) вместе с их
+ * состояниями и типами. Внутренние предохранители (`assertSameEpoch`, разбор
+ * отказов, SQL `sync_state`) остаются внутри: подписаться на них снаружи нельзя,
+ * иначе `entities/workspace` начнёт зависеть от устройства движка, а не от его
  * контракта.
  *
  * Сессии здесь нет и быть не может: `shared/lib/sync` не импортирует
  * `shared/lib/session` (кросс-импорт между срезами одного слоя запрещён), а
- * получает поколение и разрешение на запуск аргументами. Поэтому же push не
- * знает о realtime и Yjs — порядок шагов выстраивает оркестратор (S7).
+ * получает поколение, личность и разрешение на запуск аргументами. Поэтому же
+ * pull не знает о realtime и Yjs — порядок шагов выстраивает оркестратор (S7).
  */
 
 export {
@@ -48,3 +49,45 @@ export {
   type PushRunResult,
   type PushRunner,
 } from './push';
+
+export {
+  applyNoteUpsert,
+  applyPageInTransaction,
+  applyTombstoneChange,
+  CHANGES_ERROR_CODES,
+  ChangesError,
+  classifyChange,
+  classifyPage,
+  type ChangeClass,
+  type ChangesErrorCode,
+  type PageApplyInput,
+  type PageApplyResult,
+  type PagePlan,
+} from './changes';
+
+export {
+  EMPTY_SYNC_STATE,
+  readSyncState,
+  resetCursorInTransaction,
+  SYNC_STATE_ERROR_CODES,
+  SyncStateError,
+  writeSyncStateInTransaction,
+  type SyncState,
+  type SyncStateErrorCode,
+  type SyncStateWrite,
+} from './state';
+
+export {
+  createPullRunner,
+  PULL_ERROR_CODES,
+  PULL_MAX_PAGES,
+  PULL_MAX_SNAPSHOT_RESTARTS,
+  PullError,
+  pullPages,
+  type PullClient,
+  type PullErrorCode,
+  type PullPageEvent,
+  type PullPorts,
+  type PullRunResult,
+  type PullRunner,
+} from './pull';

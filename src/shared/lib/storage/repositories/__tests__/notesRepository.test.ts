@@ -651,8 +651,14 @@ describe('note mapping', () => {  it('marks unknown enum values as UNSUPPORTED i
 
 describe('storage public API', () => {
   it('exposes the repository functions and nothing "for the future" (AC9, AD-50)', () => {
+    // Переписано в E6-S4: применение страницы change feed требует двух писателей
+    // строки (`upsertProjectionNote` с version-guard, `applyTombstone`) и чистого
+    // слияния полей tombstone (`mergeTombstone`). Это не «на будущее»: у каждого
+    // есть потребитель в `shared/lib/sync/changes.ts`, а страница и курсор
+    // обязаны писаться одной транзакцией.
     expect(Object.keys(storageApi).sort()).toEqual([
       'SchemaNewerThanAppError',
+      'applyTombstone',
       'count',
       'forgetRejectedAppDatabase',
       'insertMany',
@@ -660,8 +666,10 @@ describe('storage public API', () => {
       'listAfter',
       'listByIds',
       'listByWorkspace',
+      'mergeTombstone',
       'openAppDatabase',
       'upsertMany',
+      'upsertProjectionNote',
     ]);
   });
 });

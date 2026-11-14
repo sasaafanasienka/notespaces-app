@@ -1,0 +1,110 @@
+# E6-S4 — evidence: гейты, сканы и границы (pull: страница, курсор, watermark)
+
+Стенд: Windows, PowerShell 5.1.26100.9444, Node `v22.23.4` (`C:\nvm4w\nodejs\node.exe`),
+настоящий SQLite (`openTestDatabase`, временный файл, WAL), `FakeTransport` вместо сети.
+Сети, staging, устройства и эмулятора в этой стори нет. В файле нет ни текста заметок, ни `raw_json`,
+ни курсора, ни `watermark`, ни токенов, ни тикетов (AD-39): только коды, счётчики, имена файлов и длины.
+
+Baseline: `278a204dfa2cb0a804559bc44991cbe4a1ec407f` (`git rev-parse HEAD`, дерево чистое).
+
+## 1. Гейты (фактические)
+
+| Команда | Код | Вывод |
+| --- | --- | --- |
+| `npx tsc --noEmit` | 0 | без вывода |
+| `npx oxlint` | 0 | `Found 0 warnings and 0 errors`, 369 файлов, 97 правил |
+| `npx steiger ./src` | 0 | `No problems found!` |
+| `npx vitest run` | 0 | `Test Files 138 passed (138)`, `Tests 1559 passed (1559)` |
+| `npm run ci` | 0 | `typecheck` + `lint` + `steiger` + `test`; 138 файлов / 1559 тестов |
+
+## 2. Точечные прогоны стори
+
+| Команда | Код | Файлов / тестов |
+| --- | --- | --- |
+| `npx vitest run src/shared/lib/sync/__tests__/state.test.ts` | 0 | 1 / 6 |
+| `npx vitest run src/shared/lib/sync/__tests__/changes.test.ts` | 0 | 1 / 20 |
+| `npx vitest run src/shared/lib/sync/__tests__/pull.test.ts` | 0 | 1 / 26 |
+| `npx vitest run src/shared/lib/sync/__tests__/watermark.test.ts` | 0 | 1 / 8 |
+| `npx vitest run src/shared/api/__tests__/client.test.ts` | 0 | 1 / 48 (раздел `api client pull` — 18) |
+| `npx vitest run src/test/contract` | 0 | 3 / 19 (из них `pullFixtures.test.ts` — 5) |
+
+Прирост против HEAD: **+5 файлов, +83 теста** (было 133/1476 по отчёту S3, стало 138/1559).
+
+## 3. Одна транзакция и отсутствие второго курсора
+
+```text
+Select-String -Path src\shared\lib\sync\pull.ts,src\shared\lib\sync\changes.ts -Pattern 'withExclusiveTransaction|nextCursor|watermark'
+```
+
+Найдено: в `changes.ts` — ровно один `withExclusiveTransaction` (транзакция страницы) и ровно один вызов
+`writeSyncStateInTransaction` с `input.nextCursor`/`input.watermark`/`input.authorizationGeneration` последней
+строкой транзакции; в `pull.ts` — `withExclusiveTransaction` только в двух местах сброса (`400` и смена
+`watermark`), оба — `resetCursorInTransaction`, ни одной записи курсора помимо `changes.ts`.
+
+```text
+Select-String -Path src\shared\lib\sync\*.ts -Pattern 'default:'
+```
+
+Результат: **пусто** (ни одного `default:`), то есть ветки, молча пропускающей неизвестный `kind`, нет.
+
+Порядок и откат доказаны тестами, а не сканом:
+
+- `pull.test.ts` → «writes changes before the cursor inside one transaction»: обёртка-драйвер записывает SQL;
+  индекс `INSERT INTO notes` меньше индекса `INSERT INTO sync_state`; открыта **ровно одна** транзакция.
+- `pull.test.ts` → «rolls the whole page back when the cursor write fails»: инъекция ошибки на записи
+  `sync_state` → `notes` = 0 строк, `sync_state` = 0 строк.
+- `pull.test.ts` → «rolls the whole page back when a change write fails»: падение на втором изменении → ни
+  одной строки `notes`, ни курсора.
+
+## 4. Границы (без diff)
+
+```text
+git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+```
+
+Оба вывода пусты. `contracts/` (включая 1.1.0), `ARCHITECTURE-SPINE.md`, `src/shared/api/transport.ts`,
+`src/protocol/`, `package.json` не тронуты; новых зависимостей нет.
+
+Дополнительно: `src/shared/lib/sync` не импортирует `shared/lib/session` (порты `getUserId`/`getEpoch`);
+`pages`/`widgets` не менялись; `steiger ./src` — 0, правило `local/pages-no-shared-lib` не ослаблено.
+
+## 5. Изменённые файлы (продукт и тесты)
+
+```text
+ M src/shared/api/client.ts
+ M src/shared/api/endpoints.ts
+ M src/shared/api/index.ts
+ M src/shared/api/types.ts
+ M src/shared/lib/storage/index.ts
+ M src/shared/lib/storage/repositories/notesRepository.ts
+ M src/shared/lib/storage/repositories/__tests__/notesRepository.test.ts
+ M src/shared/lib/sync/index.ts
+ M src/shared/api/__tests__/client.test.ts
+?? src/shared/lib/sync/state.ts
+?? src/shared/lib/sync/changes.ts
+?? src/shared/lib/sync/pull.ts
+?? src/shared/lib/sync/__tests__/state.test.ts
+?? src/shared/lib/sync/__tests__/changes.test.ts
+?? src/shared/lib/sync/__tests__/pull.test.ts
+?? src/shared/lib/sync/__tests__/watermark.test.ts
+?? src/shared/lib/sync/__tests__/pullSupport.ts
+?? src/test/contract/pullFixtures.test.ts
+```
+
+## 6. Переписанные старые ожидания
+
+Одно: `src/shared/lib/storage/repositories/__tests__/notesRepository.test.ts` → «storage public API».
+Причина: у применения страницы change feed появился потребитель двух новых писателей строки
+(`upsertProjectionNote`, `applyTombstone`) и чистого слияния полей (`mergeTombstone`), поэтому список
+публичных функций `shared/lib/storage` изменился по существу, а не «для будущего». Тест переписан с
+комментарием; поведение E1–E5 не менялось.
+
+## 7. Conformance
+
+`src/test/contract/pullFixtures.test.ts`: секции `sync` и `noteLifecycle` из `contracts/fixtures.yaml`
+транскрибированы построчно (2 + 2 трассы, счётчик трасс сверяется). Исполнено: «expired cursor after missed
+revoke» (400 → сброс курсора + `INITIAL_SYNC_REQUIRED`, поколение сохранено, следующий проход без курсора) и
+«delete then restore» (`TOMBSTONE` → `TOMBSTONED`, следующий `NOTE_UPSERT` → `READY`, `noteGeneration` 6).
+Не исполнено и названо данным: «authorization generation transition» (барьер — E6-S5) и «purge retry after
+actor erase» (`PURGING`/`PURGED` — E6-S5/E6-S8).

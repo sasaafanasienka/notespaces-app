@@ -2,7 +2,7 @@
 story: E6-S4
 epic: E6
 title: "Pull: страница, курсор, watermark и одна транзакция"
-status: ready
+status: done
 baseline_commit: f10f4dfae1504f88596620e01170b7c7ba185aa5
 depends_on: [E6-S1, E6-S2]
 ad: [AD-7, AD-25, AD-30, AD-32, AD-38]
@@ -228,16 +228,112 @@ git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.
 
 ## Задачи (чеклист)
 
-- [ ] `syncPaths.pull` и `pullSyncChanges`; валидация страницы и `limit = 200`.
-- [ ] `sync_state` читается/пишется только по `user_id`; курсор не парсится.
-- [ ] Initial snapshot: watermark, проверка неизменности, отказ от продолжения при смене.
-- [ ] Одна транзакция: изменения + курсор + watermark + generation; тест с инъекцией ошибки.
-- [ ] `NOTE_UPSERT` с version-guard, `title` не трогается, `raw_json` целиком.
-- [ ] `TOMBSTONE`: lifecycle, `deletedAt`, `purgeAfter` в `raw_json`; идемпотентность.
-- [ ] Дедупликация `changeId` в странице; повтор страницы — no-op.
-- [ ] `WORKSPACE_LIFECYCLE` — остановка, без чистки; неизвестный `kind` — `Unsupported`, страница не применена.
-- [ ] `ACCESS_REVOKED` — типизированная остановка, курсор не двигается (полный purge — S5).
-- [ ] `authorizationGeneration`: атомарный переход, отказ на меньшей; `400` → сброс курсора, `InitialSyncRequired`.
-- [ ] Фикстуры `noteLifecycle`/`sync`; гейты 0; границы без diff. Коммит `feat(E6-S4): …` делает разработчик.
+- [x] `syncPaths.pull` и `pullSyncChanges`; валидация страницы и `limit = 200`.
+- [x] `sync_state` читается/пишется только по `user_id`; курсор не парсится.
+- [x] Initial snapshot: watermark, проверка неизменности, отказ от продолжения при смене.
+- [x] Одна транзакция: изменения + курсор + watermark + generation; тест с инъекцией ошибки.
+- [x] `NOTE_UPSERT` с version-guard, `title` не трогается, `raw_json` целиком.
+- [x] `TOMBSTONE`: lifecycle, `deletedAt`, `purgeAfter` в `raw_json`; идемпотентность.
+- [x] Дедупликация `changeId` в странице; повтор страницы — no-op.
+- [x] `WORKSPACE_LIFECYCLE` — остановка, без чистки; неизвестный `kind` — `Unsupported`, страница не применена.
+- [x] `ACCESS_REVOKED` — типизированная остановка, курсор не двигается (полный purge — S5).
+- [x] `authorizationGeneration`: атомарный переход, отказ на меньшей; `400` → сброс курсора, `InitialSyncRequired`.
+- [x] Фикстуры `noteLifecycle`/`sync`; гейты 0; границы без diff. Коммит `feat(E6-S4): …` делает разработчик.
 
 ## Отчёт по сборке
+
+**Статус:** `done`. **Спека:** `_bmad-output/implementation-artifacts/spec-e6-s4-pull-changes-page-and-cursor.md`
+(создана и закоммичена), evidence — `_bmad-output/implementation-artifacts/evidence/E6-S4-pull-gates.txt`.
+Baseline `278a204dfa2cb0a804559bc44991cbe4a1ec407f`; один коммит `feat(E6-S4): …` (его хеш в самом файле
+содержаться не может — он назван в `git log`).
+
+### Что изменено
+
+| Файл | Что появилось |
+| --- | --- |
+| `src/shared/api/endpoints.ts` | `syncPaths.pull = '/sync/pull'`; шапка больше не обещает pull «потом» |
+| `src/shared/api/types.ts` | `SyncPullPage`, `SyncChange`, `SyncChangeKind`, `PullSyncChangesInput` — алиасы поверх контракта |
+| `src/shared/api/client.ts` | `SYNC_PULL_PAGE_LIMIT = 200`, `SYNC_CURSOR_MAX_LENGTH = 2048`, `pullSyncChanges()` и валидатор страницы (`INVALID_SYNC_PAGE`) |
+| `src/shared/api/index.ts` | экспорт константы, метода и типов |
+| `src/shared/lib/storage/repositories/notesRepository.ts` | `upsertProjectionNote` (version-guard, `title` не пишется), `applyTombstone`, `mergeTombstone` |
+| `src/shared/lib/storage/index.ts` | экспорт трёх функций и их типов |
+| `src/shared/lib/sync/state.ts` | `readSyncState`, `writeSyncStateInTransaction`, `resetCursorInTransaction`; `sync_state` только по `user_id`; generation только растёт |
+| `src/shared/lib/sync/changes.ts` | `classifyChange` (без `default`), `classifyPage` (дедуп, барьер, `Unsupported`), `applyNoteUpsert`, `applyTombstoneChange`, `applyPageInTransaction` |
+| `src/shared/lib/sync/pull.ts` | `pullPages` (initial snapshot, watermark, generation, `400`, epoch/identity-гейт, счётчики), `createPullRunner` (single-flight, остановленные workspace) |
+| `src/shared/lib/sync/index.ts` | публичный API pull |
+| тесты | `sync/__tests__/{state,changes,pull,watermark}.test.ts`, `sync/__tests__/pullSupport.ts`, `api/__tests__/client.test.ts` (раздел pull), `test/contract/pullFixtures.test.ts` |
+
+Одна транзакция на страницу: изменения в порядке массива, затем `nextCursor`, `watermark` и
+`authorization_generation` — доказано тестом порядка SQL и двумя тестами с инъекцией ошибки (падение на
+изменении и на записи курсора откатывает всё). Второго пути записи курсора нет: `pull.ts` открывает транзакцию
+только для сброса (`400` и смена `watermark`), страницу пишет `changes.ts`.
+
+### Переписанные старые ожидания
+
+Одно: `src/shared/lib/storage/repositories/__tests__/notesRepository.test.ts` → «storage public API».
+Причина: у применения страницы change feed появился потребитель трёх новых функций (`upsertProjectionNote`,
+`applyTombstone`, `mergeTombstone`), поэтому список публичного API среза изменился по существу, а не «на
+будущее». Поведение E1–E5 не менялось; тест переписан с комментарием.
+
+### Гейты (фактические, 2026-11-14, Windows PowerShell 5.1, Node v22.23.4)
+
+| Команда | Код | Вывод |
+| --- | --- | --- |
+| `npx tsc --noEmit` | 0 | без вывода |
+| `npx oxlint` | 0 | `Found 0 warnings and 0 errors`, 369 файлов, 97 правил |
+| `npx steiger ./src` | 0 | `No problems found!` |
+| `npx vitest run src/shared/lib/sync/__tests__/state.test.ts` | 0 | 1 / 6 |
+| `npx vitest run src/shared/lib/sync/__tests__/changes.test.ts` | 0 | 1 / 20 |
+| `npx vitest run src/shared/lib/sync/__tests__/pull.test.ts` | 0 | 1 / 26 |
+| `npx vitest run src/shared/lib/sync/__tests__/watermark.test.ts` | 0 | 1 / 8 |
+| `npx vitest run src/shared/api/__tests__/client.test.ts` | 0 | 1 / 48 (pull — 18) |
+| `npx vitest run src/test/contract` | 0 | 3 / 19 (`pullFixtures` — 5) |
+| `npx vitest run` | 0 | `Test Files 138 passed (138)`, `Tests 1559 passed (1559)` |
+| `npm run ci` | 0 | `typecheck` + `lint` + `steiger` + `test`; 138/1559 |
+
+Прирост против HEAD: **+5 файлов, +83 теста**. `git status --porcelain contracts ARCHITECTURE-SPINE.md
+src/shared/api/transport.ts src/protocol package.json` пуст; новых зависимостей нет. Скан
+`Select-String -Path src\shared\lib\sync\*.ts -Pattern 'default:'` — пусто.
+
+### Отклонения
+
+1. **`sync_state` пишется `INSERT … ON CONFLICT DO UPDATE`, а не литеральным `UPDATE … SET`** из AC3: у нового
+   пользователя строки нет, `UPDATE` записал бы ноль строк и первый курсор не сохранился бы. Семантика AC
+   соблюдена (та же транзакция, после изменений) и доказана тестом порядка SQL.
+2. **`changes.ts` экспортирует `applyTombstoneChange`, а не `applyTombstone`:** в репозитории уже есть
+   `applyTombstone` (запись строки по полям); два одинаковых имени с разными обязанностями путались бы.
+3. **Conformance вынесен в отдельный `src/test/contract/pullFixtures.test.ts`**, а не дописан в
+   `fixtures.test.ts` — тот файл про `realtimeFrames`/`yjsSchema`. Прецедент — S3 (`syncFixtures.test.ts`).
+4. **Появились коды движка `PULL_ERROR_CODES` и предохранители `PULL_MAX_PAGES = 1000`,
+   `PULL_MAX_SNAPSHOT_RESTARTS = 1`.** Это не коды контракта (как `INVALID_SYNC_RESULT` в S3): они не
+   подменяют `Problem.code` и нужны, чтобы бесконечный `hasMore: true` и «переезжающий» `watermark` не крутили
+   прогон вечно.
+5. **Клиентская ошибка формы страницы превращается движком в `PullError('INVALID_SYNC_PAGE')`** (AC1 называет
+   именно этот код), а не остаётся `ApiError(INVALID_REQUEST)`: S7 получает один словарь ошибок.
+6. **`TOMBSTONE` идёт без version-guard**: AC4 даёт guard только `NOTE_UPSERT`; идемпотентность сделана по
+   содержимому. Следствие названо: восстановление приходит `NOTE_UPSERT` с версией выше локальной, версию
+   клиент не синтезирует.
+7. **`measurements.md` не тронут:** замер § `[E6]` — AC стори E6-S7; в этой стори измерений нет.
+8. **Спека — ≈4100 токенов при ориентире 900–1600**; в автономном режиме оставлена полной (единственная цель,
+   разделять нечего), риск context-rot назван в ней же.
+9. **Ревью проведено саморевью** (глубина делегирования исчерпана): 14 находок и вердикты — в `## Review
+   Triage Log` спеки; `medium`-находка (код `INVALID_SYNC_PAGE`) исправлена, `low`-пробелы покрыты тестами.
+
+### Conformance
+
+`contracts/fixtures.yaml`: секции `sync` (2 трассы) и `noteLifecycle` (2 трассы) транскрибированы построчно.
+Исполнено: «expired cursor after missed revoke» (400 → сброс `cursor`/`watermark`, поколение сохранено,
+следующий проход без курсора) и «delete then restore» (`TOMBSTONE` → `TOMBSTONED`, следующий `NOTE_UPSERT` →
+`READY`, `noteGeneration` 6). Не исполнено и названо: «authorization generation transition» (барьер — E6-S5) и
+«purge retry after actor erase» (`PURGING`/`PURGED` — E6-S5/E6-S8).
+
+### Открытые вопросы
+
+- **`ACCESS_REVOKED` останавливает без обработки** — так и задумано: S5 заменит `applyPageInTransaction`-барьер
+  вызовом purge в строгом порядке, а не добавит второй путь применения страницы.
+- **Статус «остановленного» workspace не переживает рестарт** — таблицы `workspaces` в схеме нет; ограничение
+  названо в AC6 и в коде, а не замаскировано.
+- **Поведение при бесконечном `hasMore: true`** — типизированный `PULL_PAGE_LIMIT`; нужен ли ретрай/пауза,
+  решает S7 (в этой стори прогон просто завершается отказом).
+- **Гонка двух pull вне single-flight** даёт `SyncStateError` (поколение пошло назад) — громкий отказ на
+  нарушении инварианта; единственный владелец pull по AD-30 — оркестратор S7.

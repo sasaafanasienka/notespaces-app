@@ -14,10 +14,11 @@
  * - фильтр жизненного цикла есть у `listByWorkspace` и у `count`, и по
  *   умолчанию это `READY` (AD-46): `PURGING` в обычных списках не показывается,
  *   а сумма страниц обязана совпадать с `count`;
- * - публичная поверхность — ровно четыре функции (AD-50): чтение страницы,
- *   подсчёт, идемпотентная вставка сида (`insertMany`) и сходящаяся к серверу
- *   запись проекции (`upsertMany`, E2-S3). Ни поиска, ни `getById`, ни
- *   транзакционных обёрток «на будущее»: у них нет потребителя в этом эпике.
+ * - публичная поверхность — чтение страницы, подсчёт, идемпотентная вставка сида
+ *   (`insertMany`), сходящаяся к серверу запись проекции (`upsertMany`, E2-S3) и
+ *   два писателя строки для change feed (`upsertProjectionNote`, `applyTombstone`,
+ *   E6-S4). Ни поиска, ни `getById`, ни транзакционных обёрток «на будущее»: у них
+ *   нет потребителя.
  */
 
 import type { SqlDriver, SqlValue } from '../db/driver';
@@ -456,4 +457,156 @@ async function writeNotesInChunks(
       }
     }
   });
+}
+
+/**
+ * Жизненный цикл удалённой заметки: корзина, а не терминальное состояние (AD-46).
+ *
+ * Строкой, а не литералом по месту: удаление пишется в двух местах (`applyTombstone`
+ * и сравнение идемпотентности), и разойтись они не должны.
+ */
+const TOMBSTONED_LIFECYCLE: NoteLifecycle = 'TOMBSTONED';
+
+/** Текущая версия строки: guard применения `NOTE_UPSERT` (E6-S4, AC4). */
+const SELECT_NOTE_VERSION_SQL = 'SELECT version FROM notes WHERE id = ?';
+
+/** Строка для tombstone: жизненный цикл и `raw_json`, который надо слить. */
+const SELECT_TOMBSTONE_ROW_SQL = 'SELECT lifecycle, raw_json FROM notes WHERE id = ?';
+
+/**
+ * Применение `TOMBSTONE` (E6-S4, AC4).
+ *
+ * `title` не трогается (AD-26), новых колонок нет: `deletedAt` и `purgeAfter`
+ * живут внутри `raw_json`, как и все остальные поля ответа (AD-38),
+ * `updated_at` берётся из изменения. Строка для неизвестной локально заметки не
+ * создаётся: `TOMBSTONE` без `NOTE_UPSERT` не подтверждает существование заметки.
+ */
+const TOMBSTONE_SQL =
+  'UPDATE notes SET lifecycle = ?, raw_json = ?, updated_at = ? WHERE id = ?';
+
+/** Что стало со строкой проекции при записи изменения (E6-S4, AC4, AC5). */
+export interface ProjectionWriteOutcome {
+  /** Строка записана (вставлена или обновлена). */
+  readonly written: boolean;
+  /** Строка уже была до записи. */
+  readonly existed: boolean;
+}
+
+/** Поля tombstone-изменения, которые попадают в строку проекции (E6-S4, AC4). */
+export interface TombstoneInput {
+  /** Идентификатор заметки: `entityId` изменения. */
+  readonly noteId: string;
+  /** Когда сущность удалена (RFC 3339 из изменения). */
+  readonly deletedAt: string;
+  /** Когда сервер вправе стереть (RFC 3339 из изменения) — показывается, не вычисляется (AD-46). */
+  readonly purgeAfter: string;
+  /** Метка изменения: единственный источник `updated_at` (AC4). */
+  readonly updatedAt: string;
+}
+
+/**
+ * Сливает `deletedAt`/`purgeAfter` в `raw_json`, не теряя неизвестных полей.
+ *
+ * `null` — исходная строка не JSON-объект. Это не повод стирать её: неизвестное
+ * содержимое сохраняется как есть, а жизненный цикл всё равно переходит в
+ * `TOMBSTONED`. Выдумывать JSON вместо испорченного значило бы потерять данные,
+ * которых клиент не понимает (AD-38).
+ */
+export function mergeTombstone(
+  rawJson: string,
+  fields: { readonly deletedAt: string; readonly purgeAfter: string },
+): string | null {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+
+  // Спред сохраняет порядок и известных, и неизвестных полей, а два поля
+  // замещаются на месте, поэтому повторное применение даёт те же байты.
+  return JSON.stringify({
+    ...(parsed as Readonly<Record<string, unknown>>),
+    deletedAt: fields.deletedAt,
+    purgeAfter: fields.purgeAfter,
+  });
+}
+
+/**
+ * Применяет `NOTE_UPSERT` к проекции внутри уже открытой транзакции (AC4).
+ *
+ * Принимает `tx`, а не драйвер: страница применяется одной эксклюзивной
+ * транзакцией (AD-25), а вложенных транзакций в очереди писателя нет — вызов
+ * `withExclusiveTransaction` из колбэка был бы ожиданием самого себя.
+ *
+ * Строка пишется только если `version` изменения больше локальной или строки ещё
+ * нет: монотонность версии и есть идемпотентность повторной доставки (AC5).
+ * `title` не пишется никогда — единственный писатель контентный слой (AD-26).
+ */
+export async function upsertProjectionNote(
+  tx: SqlDriver,
+  note: NoteInput,
+): Promise<ProjectionWriteOutcome> {
+  const row = toNoteRow(note);
+  const existing = await tx.getAll<{ version: number }>(SELECT_NOTE_VERSION_SQL, [row.id]);
+  const current = existing[0];
+
+  if (current === undefined) {
+    await tx.run(UPSERT_NOTE_SQL, toSqlValues(row));
+
+    return { written: true, existed: false };
+  }
+
+  if (note.version > current.version) {
+    await tx.run(UPSERT_NOTE_SQL, toSqlValues(row));
+
+    return { written: true, existed: true };
+  }
+
+  return { written: false, existed: true };
+}
+
+/**
+ * Применяет `TOMBSTONE` к проекции внутри уже открытой транзакции (AC4, AC5).
+ *
+ * Идемпотентность — по содержимому: если строка уже `TOMBSTONED` и слитый
+ * `raw_json` совпал с текущим, записи нет вовсе (ни `updated_at`, ни `raw_json`
+ * не переписываются). Версия здесь не сравнивается: порядок изменений задан
+ * страницей, а version-guard для tombstone ослабил бы удаление, не будучи
+ * объявленным в AC.
+ */
+export async function applyTombstone(
+  tx: SqlDriver,
+  input: TombstoneInput,
+): Promise<ProjectionWriteOutcome> {
+  const rows = await tx.getAll<{ lifecycle: string; raw_json: string }>(
+    SELECT_TOMBSTONE_ROW_SQL,
+    [input.noteId],
+  );
+  const row = rows[0];
+
+  if (row === undefined) {
+    return { written: false, existed: false };
+  }
+
+  const merged = mergeTombstone(row.raw_json, input);
+  const rawJson = merged ?? row.raw_json;
+
+  if (row.lifecycle === TOMBSTONED_LIFECYCLE && rawJson === row.raw_json) {
+    return { written: false, existed: true };
+  }
+
+  await tx.run(TOMBSTONE_SQL, [
+    TOMBSTONED_LIFECYCLE,
+    rawJson,
+    input.updatedAt,
+    input.noteId,
+  ]);
+
+  return { written: true, existed: true };
 }

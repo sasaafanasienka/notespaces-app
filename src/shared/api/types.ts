@@ -122,6 +122,50 @@ export type SyncPushResult =
   operations['pushSyncCommands']['responses'][200]['content']['application/json'];
 
 /**
+ * Страница change feed `GET /sync/pull` (E6-S4, AC1; AD-7, AD-25, AD-30).
+ *
+ * Ровно схема контракта: `changes[]`, `nextCursor` (непустая строка), `hasMore`,
+ * `snapshot`, `watermark` (непустая строка) и `authorizationGeneration` (целое
+ * ≥ 1). Локальной копии полей нет: страница — то, что обязано быть применено
+ * целиком и записано одной транзакцией, и разойтись с контрактом ей негде.
+ */
+export type SyncPullPage = components['schemas']['SyncPullPage'];
+
+/**
+ * Одно изменение страницы (E6-S4, AC4, AC6; AD-38).
+ *
+ * `oneOf` из восьми видов с дискриминатором `kind`. Неизвестный `kind` не
+ * отбрасывается клиентом: он доезжает до движка, который отвечает типизированным
+ * `Unsupported`, а не пропускает изменение молча.
+ */
+export type SyncChange = components['schemas']['SyncChange'];
+
+/**
+ * Вид изменения из контракта 1.1.0 (E6-S4, AC6).
+ *
+ * Не отдельный enum, а `kind` самого объединения: если контракт добавит вид,
+ * изменится и этот тип, и `switch` движка перестанет покрывать все случаи —
+ * вместо тихого пропуска появится ошибка компиляции.
+ */
+export type SyncChangeKind = SyncChange['kind'];
+
+/**
+ * Вход `pullSyncChanges` (E6-S4, AC1).
+ *
+ * `cursor` передаётся только для продолжения ленты: `null`/`undefined` — первый
+ * запрос initial sync, и тогда параметра в URL нет вовсе. `limit` — размер
+ * страницы из `SYNC_PULL_PAGE_LIMIT`; отсутствие — значение по умолчанию
+ * клиента, а не сервера.
+ */
+export interface PullSyncChangesInput {
+  /** Сохранённый курсор `sync_state`; `null`/`undefined` — initial sync. */
+  readonly cursor?: string | null;
+  /** Размер страницы; по умолчанию — `SYNC_PULL_PAGE_LIMIT`. */
+  readonly limit?: number;
+  readonly signal?: AbortSignal;
+}
+
+/**
  * `MetadataConflict` из `CONFLICT`-результата (E6-S3, AC5; AD-31).
  *
  * `entityId`, `currentVersion` и `fields[]` с `path`/`base`/`local`/`remote`.

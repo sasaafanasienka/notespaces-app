@@ -703,3 +703,191 @@ describe('api client push (E6-S3)', () => {
     });
   });
 });
+
+/**
+ * `GET /sync/pull` (E6-S4, AC1).
+ *
+ * Проверяется ровно транспорт: путь и query из контракта, `cursor` отсутствует
+ * вовсе при initial sync, `limit` — константа `SYNC_PULL_PAGE_LIMIT`, ответ
+ * валидируется как `SyncPullPage` до применения. Семантика страницы (watermark,
+ * транзакция, generation) — в тестах движка.
+ */
+
+const PULL_ORIGIN = 'https://api.test/v1';
+
+const PULL_CHANGE = {
+  changeId: 'change-1',
+  kind: 'NOTE_UPSERT',
+  entityId: '01JNOTE00000000000000000001',
+  version: 2,
+  changedAt: '2026-11-14T10:00:00.000Z',
+  data: {
+    id: '01JNOTE00000000000000000001',
+    workspaceId: '01JWORKSPACE0000000000000A',
+    type: 'TEXT',
+    lifecycle: 'READY',
+    noteGeneration: 1,
+    contentSchemaVersion: 1,
+    version: 2,
+    createdBy: '01JUSER000000000000000000A',
+    createdAt: '2026-11-14T09:00:00.000Z',
+    updatedAt: '2026-11-14T10:00:00.000Z',
+    deletedAt: null,
+  },
+};
+
+const PULL_PAGE_BODY = {
+  changes: [PULL_CHANGE],
+  nextCursor: 'cursor-2',
+  hasMore: true,
+  snapshot: false,
+  watermark: 'watermark-1',
+  authorizationGeneration: 3,
+};
+
+function pullHarness(
+  steps: ConstructorParameters<typeof FakeTransport>[0],
+  options: Partial<ApiClientOptions> = {},
+) {
+  const transport = new FakeTransport(steps);
+  const client = createApiClient({
+    transport,
+    apiOrigin: PULL_ORIGIN,
+    getAccessToken: () => 'access-pull',
+    // Пауза между попытками инъектируется: тест не ждёт реального таймера (NFR2).
+    random: () => 0.5,
+    sleep: async () => undefined,
+    ...options,
+  });
+
+  return { transport, client };
+}
+
+describe('api client pull (E6-S4)', () => {
+  it('asks without a cursor for initial sync and sends the contract page size (AC1)', async () => {
+    const { transport, client } = pullHarness([
+      { status: 200, body: JSON.stringify(PULL_PAGE_BODY) },
+    ]);
+
+    const page = await client.pullSyncChanges();
+
+    expect(transport.requests).toHaveLength(1);
+    const request = transport.requests[0];
+
+    expect(request?.method).toBe('GET');
+    expect(request?.url).toBe(`${PULL_ORIGIN}/sync/pull?limit=200`);
+    expect(request?.url).not.toContain('cursor=');
+    expect(request?.headers['Authorization']).toBe('Bearer access-pull');
+    expect(request?.url).not.toContain('access-pull');
+
+    expect(page.changes).toHaveLength(1);
+    expect(page.nextCursor).toBe('cursor-2');
+    expect(page.authorizationGeneration).toBe(3);
+  });
+
+  it('passes a saved cursor as one encoded query value', async () => {
+    const cursor = 'cursor/with&special=chars+plus';
+    const { transport, client } = pullHarness([
+      { status: 200, body: JSON.stringify(PULL_PAGE_BODY) },
+    ]);
+
+    await client.pullSyncChanges({ cursor });
+
+    expect(transport.requests[0]?.url).toBe(
+      `${PULL_ORIGIN}/sync/pull?limit=200&cursor=${encodeURIComponent(cursor)}`,
+    );
+  });
+
+  it('uses the requested page size instead of the default (AC1)', async () => {
+    const { transport, client } = pullHarness([
+      { status: 200, body: JSON.stringify(PULL_PAGE_BODY) },
+    ]);
+
+    await client.pullSyncChanges({ limit: 500 });
+
+    expect(transport.requests[0]?.url).toBe(`${PULL_ORIGIN}/sync/pull?limit=500`);
+  });
+
+  it.each([
+    ['missing changes', { ...PULL_PAGE_BODY, changes: undefined }],
+    ['missing nextCursor', { ...PULL_PAGE_BODY, nextCursor: undefined }],
+    ['empty nextCursor', { ...PULL_PAGE_BODY, nextCursor: '' }],
+    ['nextCursor above maxLength', { ...PULL_PAGE_BODY, nextCursor: 'c'.repeat(2049) }],
+    ['missing watermark', { ...PULL_PAGE_BODY, watermark: undefined }],
+    ['empty watermark', { ...PULL_PAGE_BODY, watermark: '' }],
+    ['missing hasMore', { ...PULL_PAGE_BODY, hasMore: undefined }],
+    ['missing snapshot', { ...PULL_PAGE_BODY, snapshot: undefined }],
+    ['generation below one', { ...PULL_PAGE_BODY, authorizationGeneration: 0 }],
+    ['fractional generation', { ...PULL_PAGE_BODY, authorizationGeneration: 1.5 }],
+    ['change without base fields', { ...PULL_PAGE_BODY, changes: [{ kind: 'NOTE_UPSERT' }] }],
+    ['unknown kind with bad data', { ...PULL_PAGE_BODY, changes: [{ ...PULL_CHANGE, data: null }] }],
+  ])('rejects a page with %s as INVALID_SYNC_PAGE (AC1)', async (_name, body) => {
+    const { client } = pullHarness([{ status: 200, body: JSON.stringify(body) }]);
+
+    await expect(client.pullSyncChanges()).rejects.toMatchObject({
+      kind: 'invalid-response',
+      code: 'INVALID_REQUEST',
+      retryable: false,
+    });
+  });
+
+  it('keeps an unknown change kind on the page for the engine to refuse (AD-38)', async () => {
+    const body = {
+      ...PULL_PAGE_BODY,
+      changes: [{ ...PULL_CHANGE, kind: 'FUTURE_KIND' }],
+    };
+    const { client } = pullHarness([{ status: 200, body: JSON.stringify(body) }]);
+
+    const page = await client.pullSyncChanges();
+
+    expect((page.changes[0] as { kind: string }).kind).toBe('FUTURE_KIND');
+  });
+
+  it('does not retry a 400 and reports the typed problem (AC8)', async () => {
+    const { transport, client } = pullHarness([
+      {
+        status: 400,
+        headers: { 'Content-Type': 'application/problem+json' },
+        body: JSON.stringify({
+          type: 'about:blank',
+          title: 'Cursor rejected',
+          status: 400,
+          code: 'INITIAL_SYNC_REQUIRED',
+          traceId: 'trace-400',
+        }),
+      },
+    ]);
+
+    await expect(client.pullSyncChanges({ cursor: 'cursor-1' })).rejects.toMatchObject({
+      kind: 'problem',
+      code: 'INITIAL_SYNC_REQUIRED',
+      status: 400,
+      retryable: false,
+    });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('retries a GET pull on 503 with the same request (AC8)', async () => {
+    const { transport, client } = pullHarness([
+      {
+        status: 503,
+        headers: { 'Retry-After': '2' },
+        body: JSON.stringify({
+          type: 'about:blank',
+          title: 'Unavailable',
+          status: 503,
+          code: 'SERVICE_UNAVAILABLE',
+          traceId: 'trace-503',
+        }),
+      },
+      { status: 200, body: JSON.stringify(PULL_PAGE_BODY) },
+    ]);
+
+    const page = await client.pullSyncChanges({ cursor: 'cursor-1' });
+
+    expect(page.nextCursor).toBe('cursor-2');
+    expect(transport.requests).toHaveLength(2);
+    expect(transport.requests[1]?.url).toBe(transport.requests[0]?.url);
+  });
+});

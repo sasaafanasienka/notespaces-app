@@ -18,12 +18,17 @@ export { forgetRejectedAppDatabase, openAppDatabase } from './db/openDatabase';
 export { isSchemaNewerThanAppError, SchemaNewerThanAppError } from './db/driver';
 export type { Db, SqlDriver, SqlValue } from './db/driver';
 export {
+  applyTombstone,
   count,
   insertMany,
   listAfter,
   listByIds,
   listByWorkspace,
+  mergeTombstone,
   upsertMany,
+  upsertProjectionNote,
+  type ProjectionWriteOutcome,
+  type TombstoneInput,
 } from './repositories/notesRepository';
 export type {
   CountNotesOptions,

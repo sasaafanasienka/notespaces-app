@@ -61,9 +61,12 @@ import type {
   NoteMetadata,
   NoteMetadataPage,
   PasswordAuthInput,
+  PullSyncChangesInput,
   RealtimeTicketBody,
   RefreshTokenInput,
+  SyncChange,
   SyncCommandResult,
+  SyncPullPage,
   SyncPushResult,
   ValidatedRealtimeTicket,
   Workspace,
@@ -79,6 +82,25 @@ import type {
  * параметр запроса к API, а не лимит хранилища.
  */
 export const PROJECTION_PAGE_SIZE = 100;
+
+/**
+ * Размер страницы change feed по умолчанию (E6-S4, AC1).
+ *
+ * Двести, а не сто: контракт объявляет `limit` в диапазоне 1…500 и значение по
+ * умолчанию 200 (`openapi.yaml:793–795`), и эпик повторяет именно это число
+ * («страница pull 200»). Второй литерал запрещён: и клиент, и движок обязаны
+ * брать эту константу, иначе «200» станет двумя разными размерами страницы.
+ */
+export const SYNC_PULL_PAGE_LIMIT = 200;
+
+/**
+ * Максимальная длина курсора по контракту (E6-S4, AC1).
+ *
+ * `maxLength: 2048` у query-параметра `cursor`. Курсор длиннее — не «большой
+ * курсор», а нарушение контракта: сервер объявил границу, и клиент не имеет
+ * права отправлять значение, которое она запрещает.
+ */
+const SYNC_CURSOR_MAX_LENGTH = 2048;
 
 /** Пауза между попытками; заменяется в тестах на записывающую (AC5). */
 export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -218,6 +240,26 @@ export interface ApiClient {
    * single-flight refresh и одна переигровка **того же** тела.
    */
   pushSyncCommands(input: PushSyncCommandsInput): Promise<SyncPushResult>;
+  /**
+   * `GET /sync/pull` — одна страница change feed (E6-S4, AC1; AD-7).
+   *
+   * `cursor` не передаётся вовсе при `null`: только первый запрос initial sync
+   * обходится без него, а saved-курсор уходит как одно закодированное значение
+   * (не парсится, не синтезируется). `limit` по умолчанию —
+   * `SYNC_PULL_PAGE_LIMIT`.
+   *
+   * Ответ проверяется по форме `SyncPullPage` до того, как его увидит движок:
+   * страница без обязательного поля, с пустым `nextCursor`/`watermark`, с
+   * `authorizationGeneration < 1` или с курсором длиннее 2048 — это не
+   * «страница с особенностями», а ответ, который нельзя применить частично.
+   * Такой ответ становится `ApiError` (`kind: 'invalid-response'`), и движок не
+   * двигает курсор.
+   *
+   * Повтор GET по сети/`429`/`503` и один refresh на `401` — политика клиента
+   * (`send`); `400` не ретраится: испорченный или просроченный курсор лечится
+   * новым проходом, а не тем же запросом (AD-30).
+   */
+  pullSyncChanges(input?: PullSyncChangesInput): Promise<SyncPullPage>;
 }
 
 interface SendOptions {
@@ -530,6 +572,180 @@ function parseSyncPushResult(transport: HttpResponse): SyncPushResult {
   const results: SyncCommandResult[] = rawResults;
 
   return { results };
+}
+
+/**
+ * Поля `ChangeBase`, которые читает любое изменение (E6-S4, AC1).
+ *
+ * `kind` проверяется как непустая строка, а не как значение enum контракта:
+ * неизвестный вид обязан доехать до движка, который ответит типизированным
+ * `Unsupported` (AD-38), а отказ разбора на нём потерял бы само изменение и
+ * превратил бы «мы такого не знаем» в «сервер прислал мусор».
+ */
+function isSyncChangeBase(value: unknown): value is Readonly<Record<string, unknown>> {
+  if (!isRecord(value)) return false;
+
+  const version = value['version'];
+
+  return (
+    typeof value['changeId'] === 'string' &&
+    value['changeId'].length > 0 &&
+    typeof value['kind'] === 'string' &&
+    value['kind'].length > 0 &&
+    typeof value['entityId'] === 'string' &&
+    typeof version === 'number' &&
+    Number.isInteger(version) &&
+    version >= 1 &&
+    typeof value['changedAt'] === 'string'
+  );
+}
+
+/**
+ * `data` известного вида: проверяется ровно то, что движок будет читать.
+ *
+ * Глубокая сверка с контрактом здесь была бы вредна: страница содержит и виды,
+ * которые эта сборка не потребляет (`WORKSPACE_UPSERT`, `SCHEDULE_UPSERT`, …), и
+ * отвергать её из-за их полей значило бы останавливать синхронизацию на данных,
+ * которых мы не касаемся. Для потребляемых видов проверяются поля, без которых
+ * строку проекции нельзя записать честно: идентификатор, workspace, версия,
+ * жизненный цикл и метка времени.
+ */
+function isConsumedChangeData(
+  kind: unknown,
+  data: Readonly<Record<string, unknown>>,
+): boolean {
+  switch (kind) {
+    case 'NOTE_UPSERT': {
+      const generation = data['noteGeneration'];
+      const version = data['version'];
+
+      return (
+        typeof data['id'] === 'string' &&
+        data['id'].length > 0 &&
+        typeof data['workspaceId'] === 'string' &&
+        data['workspaceId'].length > 0 &&
+        typeof data['type'] === 'string' &&
+        typeof data['lifecycle'] === 'string' &&
+        typeof generation === 'number' &&
+        Number.isInteger(generation) &&
+        generation >= 1 &&
+        typeof version === 'number' &&
+        Number.isInteger(version) &&
+        version >= 1 &&
+        typeof data['updatedAt'] === 'string'
+      );
+    }
+    case 'TOMBSTONE':
+      return (
+        typeof data['workspaceId'] === 'string' &&
+        data['workspaceId'].length > 0 &&
+        typeof data['entityType'] === 'string' &&
+        typeof data['deletedAt'] === 'string' &&
+        typeof data['purgeAfter'] === 'string'
+      );
+    case 'WORKSPACE_LIFECYCLE':
+      return (
+        typeof data['id'] === 'string' &&
+        data['id'].length > 0 &&
+        typeof data['lifecycle'] === 'string'
+      );
+    default:
+      return true;
+  }
+}
+
+/** Одно изменение страницы: `ChangeBase` плюс `data`-объект (E6-S4, AC1). */
+function isSyncChange(value: unknown): boolean {
+  if (!isSyncChangeBase(value)) return false;
+
+  const data = value['data'];
+
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+    return false;
+  }
+
+  return isConsumedChangeData(value['kind'], data as Readonly<Record<string, unknown>>);
+}
+
+/**
+ * Разбирает `200` ответ `GET /sync/pull` (E6-S4, AC1).
+ *
+ * Отсутствие любого обязательного поля — `INVALID_SYNC_PAGE` у движка; здесь это
+ * `ApiError` с `kind: 'invalid-response'`, потому что страницу нельзя применить
+ * частично и нельзя выдумать `nextCursor`. `nextCursor` длиннее 2048 не
+ * обрезается: контракт объявляет `maxLength`, и обрезанный курсор был бы другим
+ * курсором.
+ */
+function parseSyncPullPage(transport: HttpResponse): SyncPullPage {
+  const parsed = parseJsonBody(transport, 'sync pull');
+
+  if (!isRecord(parsed)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'INVALID_SYNC_PAGE: sync pull body is not an object',
+    );
+  }
+
+  const rawChanges = parsed['changes'];
+  if (!Array.isArray(rawChanges) || !rawChanges.every(isSyncChange)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'INVALID_SYNC_PAGE: changes do not match SyncChange',
+    );
+  }
+
+  const rawNextCursor = parsed['nextCursor'];
+  if (
+    typeof rawNextCursor !== 'string' ||
+    rawNextCursor.length === 0 ||
+    rawNextCursor.length > SYNC_CURSOR_MAX_LENGTH
+  ) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'INVALID_SYNC_PAGE: nextCursor is not a non-empty string within maxLength',
+    );
+  }
+
+  const rawWatermark = parsed['watermark'];
+  if (typeof rawWatermark !== 'string' || rawWatermark.length === 0) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'INVALID_SYNC_PAGE: watermark is not a non-empty string',
+    );
+  }
+
+  if (typeof parsed['hasMore'] !== 'boolean') {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'INVALID_SYNC_PAGE: hasMore is not a boolean',
+    );
+  }
+
+  if (typeof parsed['snapshot'] !== 'boolean') {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'INVALID_SYNC_PAGE: snapshot is not a boolean',
+    );
+  }
+
+  const generation = parsed['authorizationGeneration'];
+  if (typeof generation !== 'number' || !Number.isInteger(generation) || generation < 1) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'INVALID_SYNC_PAGE: authorizationGeneration is not an integer >= 1',
+    );
+  }
+
+  const changes: SyncChange[] = rawChanges;
+
+  return {
+    changes,
+    nextCursor: rawNextCursor,
+    hasMore: parsed['hasMore'],
+    snapshot: parsed['snapshot'],
+    watermark: rawWatermark,
+    authorizationGeneration: generation,
+  };
 }
 
 /**
@@ -1053,6 +1269,27 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       });
 
       return parseSyncPushResult(response);
+    },
+
+    async pullSyncChanges(
+      input: PullSyncChangesInput = {},
+    ): Promise<SyncPullPage> {
+      // Без курсора query не содержит параметра вовсе: `pageQuery` пропускает
+      // `null`, а первый запрос initial sync обязан обойтись без курсора
+      // (иначе сервер принял бы пустую строку за значение).
+      const query = pageQuery({
+        cursor: input.cursor ?? null,
+        limit: input.limit ?? SYNC_PULL_PAGE_LIMIT,
+      });
+
+      // Ровно один GET: повтор по сети/`429`/`503` и одна переигровка после
+      // `401` — политика `send`. `400` не ретраится: испорченный курсор лечится
+      // новым проходом (AD-30).
+      const response = await send('GET', `${syncPaths.pull}${query}`, {
+        signal: input.signal,
+      });
+
+      return parseSyncPullPage(response);
     },
   };
 }
