@@ -113,6 +113,13 @@ export const OUTBOX_ERROR_CODES = {
   entityMismatch: 'OUTBOX_ENTITY_MISMATCH',
   /** Тип команды есть в контракте, но потребителя у него нет (AD-38). */
   unsupportedCommand: 'OUTBOX_UNSUPPORTED_COMMAND',
+  /**
+   * Доступ к сущности отозван: команда не ставится и не попадает в базу (E6-S5).
+   *
+   * Код контрактный (`Problem.code`), а не локальный: экран обязан показать
+   * «доступ отозван», а не «очередь отказала» (AD-38).
+   */
+  accessRevoked: 'ACCESS_REVOKED',
 } as const;
 
 /** Код типизированной ошибки очереди. */

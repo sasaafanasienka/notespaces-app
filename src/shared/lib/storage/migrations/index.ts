@@ -12,6 +12,7 @@ import { migration as migration0001 } from './0001_init';
 import { migration as migration0002 } from './0002_yjs_snapshot';
 import { migration as migration0003 } from './0003_yjs_updates';
 import { migration as migration0004 } from './0004_outbox';
+import { migration as migration0005 } from './0005_access_revocations';
 
 export interface Migration {
   /** Версия схемы после применения этой миграции. */
@@ -27,6 +28,7 @@ export const MIGRATIONS: readonly Migration[] = [
   migration0002,
   migration0003,
   migration0004,
+  migration0005,
 ];
 
 /** Максимальная версия схемы, известная этой сборке приложения. */

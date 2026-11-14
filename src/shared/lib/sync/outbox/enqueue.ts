@@ -23,6 +23,7 @@
  */
 
 import { createUlid } from '../../core/ulid';
+import { isNoteFenced, isWorkspaceFenced } from '../../content';
 import type { SqlDriver } from '../../storage';
 import {
   assertDerivedColumns,
@@ -126,16 +127,52 @@ export function buildOutboxCommand(
 }
 
 /**
+ * Проверяет fence до постановки команды (E6-S5, AC2).
+ *
+ * `CREATE_NOTE` — по workspace из payload: черновик ещё не имеет строки
+ * проекции, поэтому «заметка отозвана» для него не проверяется, а workspace —
+ * проверяется. `DELETE_NOTE`/`RESTORE_NOTE` — по `noteId`: команда адресована
+ * существующей заметке, и её принадлежность отозванному workspace уже
+ * зафиксирована набором fence'а.
+ *
+ * Экспортируется, потому что коалесценция — тоже вставка команды в очередь: без
+ * этой проверки замена неотправленной команды на отозванной сущности обошла бы
+ * запрет, который держит обычная постановка.
+ */
+export function assertCommandAllowed(input: EnqueueCommandInput): void {
+  const revoked =
+    input.type === 'CREATE_NOTE'
+      ? isWorkspaceFenced(input.workspaceId)
+      : isNoteFenced(input.noteId);
+
+  if (!revoked) {
+    return;
+  }
+
+  throw new OutboxError(
+    OUTBOX_ERROR_CODES.accessRevoked,
+    input.type === 'CREATE_NOTE'
+      ? 'workspace of the command has revoked access'
+      : 'entity of the command has revoked access',
+  );
+}
+
+/**
  * Ставит команду в очередь и возвращает сохранённую строку (AC2).
  *
  * `state = PENDING`, `attempts = 0`, `conflict_json = NULL` — состояние «ещё не
  * отправлялась». `commandId` по умолчанию — общий монотонный ULID процесса.
+ *
+ * Fence проверяется **до** сборки строки и до `INSERT`: отозванный доступ не
+ * должен оставить в очереди команду, которую нельзя отправить (E6-S5, AC2).
  */
 export async function enqueueCommand(
   driver: SqlDriver,
   input: EnqueueCommandInput,
   options: OutboxCommandIdSource = {},
 ): Promise<OutboxCommand> {
+  assertCommandAllowed(input);
+
   const createCommandId = options.createCommandId ?? createUlid;
   const row = buildOutboxCommand(input, createCommandId());
 

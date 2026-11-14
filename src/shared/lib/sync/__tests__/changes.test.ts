@@ -4,16 +4,16 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { SyncChange } from '@/shared/api';
+import { resetFenceForTests } from '@/shared/lib/content';
 import { insertMany, type Db } from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
 
 import {
-  CHANGES_ERROR_CODES,
-  ChangesError,
   applyPageInTransaction,
   classifyChange,
   classifyPage,
 } from '../changes';
+import { PURGE_STEPS } from '../purge';
 import { readSyncState } from '../state';
 import {
   CHANGED_AT,
@@ -40,9 +40,9 @@ import {
  * Что доказывается:
  * 1. **Виды.** `NOTE_UPSERT` и `TOMBSTONE` применяются; workspace/membership/
  *    schedule/occurrence считаются и строк не создают; `ACCESS_REVOKED` —
- *    типизированный барьер; неизвестный вид — типизированный `Unsupported`.
- *    `default`-ветки, которая молча пропускает изменение, нет — и это проверяется
- *    чтением исходников, а не обещанием.
+ *    барьер, который исполняется целиком (E6-S5); неизвестный вид —
+ *    типизированный `Unsupported`. `default`-ветки, которая молча пропускает
+ *    изменение, нет — и это проверяется чтением исходников, а не обещанием.
  * 2. **Проекция.** `raw_json` пишется целиком (неизвестные поля сохранены),
  *    `title` не трогается, version-guard не даёт переписать строку старой версией.
  * 3. **Tombstone.** Жизненный цикл, `deletedAt`/`purgeAfter` внутри `raw_json`,
@@ -59,6 +59,9 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  // Барьер оставляет fence и в памяти процесса: без сброса следующий тест
+  // увидел бы отозванный workspace там, где его никто не отзывал.
+  resetFenceForTests();
   await db.close();
 });
 
@@ -155,7 +158,9 @@ describe('classifyPage (E6-S4, AC5, AC6)', () => {
     ).toMatchObject({ kind: 'workspace-stopped' });
     expect(classifyChange(accessRevokedChange({ changeId: 'c' }))).toMatchObject({
       kind: 'barrier',
+      workspaceId: TEST_WORKSPACE_ID,
       authorizationGeneration: 2,
+      invalidates: ['WORKSPACE'],
     });
   });
 
@@ -354,23 +359,29 @@ describe('TOMBSTONE (E6-S4, AC4, AC5)', () => {
 });
 
 describe('остановка страницы (E6-S4, AC6)', () => {
-  it('stops the whole page on ACCESS_REVOKED without applying earlier changes', async () => {
+  it('executes ACCESS_REVOKED as a full barrier instead of stopping the page (E6-S5)', async () => {
     const page = [
       noteUpsertChange({ changeId: 'change-1', noteId: NOTE_ID, version: 1 }),
       accessRevokedChange({ changeId: 'change-2' }),
     ];
 
-    await expect(applyPage(page)).rejects.toMatchObject({
-      code: CHANGES_ERROR_CODES[0],
-    });
-    await expect(applyPage(page)).rejects.toBeInstanceOf(ChangesError);
+    const result = await applyPage(page, { authorizationGeneration: 2 });
 
-    // Ни одного изменения страницы: даже того, что стояло до барьера.
+    // Ни одного изменения отозванного workspace: fence стоит до применения (AC1).
+    expect(result).toMatchObject({ applied: 0, fenced: 1 });
+    expect(result.purges).toHaveLength(1);
+    expect(result.purges[0]).toMatchObject({
+      workspaceId: TEST_WORKSPACE_ID,
+      authorizationGeneration: 2,
+      trace: [...PURGE_STEPS],
+    });
+
     expect(await readNoteRows(db)).toHaveLength(0);
     expect(await readSyncState(db.driver, TEST_USER_ID)).toMatchObject({
-      cursor: null,
-      watermark: null,
+      cursor: 'cursor-1',
+      authorizationGeneration: 2,
     });
+    expect(await tableCount(db, 'access_revocations')).toBe(1);
   });
 
   it('stops the whole page on an unknown kind without applying earlier changes', async () => {

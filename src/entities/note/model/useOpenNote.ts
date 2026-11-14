@@ -48,6 +48,7 @@ import { listByIds, openAppDatabase, type Db } from '@/shared/lib/storage';
 
 import { deviceAppState } from './deviceAppState';
 import { createEditorBridge, type EditorBridgePort } from './editorBridge';
+import { withFenceGuard } from './ticketFence';
 import {
   createNoteSession,
   type NoteSessionAvailability,
@@ -213,7 +214,13 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
         commitLocalUpdate: async (input) => commitLocalUpdate(input),
 
         realtime: { open: openRealtime, close: closeRealtime },
-        ticketProvider: withTicketDiagnostics(createApiTicketProvider(client)),
+        // Fence снаружи диагностики (E6-S5, AC3): заметка отозванного workspace
+        // получает типизированный `ACCESS_REVOKED` из набора fence'а, и запрос
+        // тикета не уходит в сеть вовсе. Обратный порядок означал бы, что отказ
+        // сначала выглядит как сетевой отказ тикета, — то есть ложь о причине.
+        ticketProvider: withFenceGuard(
+          withTicketDiagnostics(createApiTicketProvider(client)),
+        ),
         appState,
         getEpoch: () => auth.getEpoch(),
         setOpenNoteId,

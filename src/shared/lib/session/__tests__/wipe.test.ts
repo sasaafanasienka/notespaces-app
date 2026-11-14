@@ -22,6 +22,7 @@ import {
   insertMany,
   type Db,
 } from '@/shared/lib/storage';
+import { fenceNotes, isNoteFenced, resetFenceForTests } from '@/shared/lib/content';
 import { createSessionApi } from '@/shared/lib/session/api';
 import { wipeSessionData } from '@/shared/lib/session';
 import { createSessionController } from '@/shared/lib/session/controller';
@@ -35,6 +36,7 @@ let db: Db | undefined;
 
 afterEach(async () => {
   resetRealtimeForTests();
+  resetFenceForTests();
   await db?.close();
   db = undefined;
 });
@@ -54,13 +56,14 @@ async function countRows(database: Db, table: string): Promise<number> {
 }
 
 describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
-  it('includes yjs_updates in the session-scoped tables', () => {
+  it('includes yjs_updates and the revocation marker in the session-scoped tables', () => {
     expect(SESSION_SCOPED_TABLES).toEqual([
       'notes',
       'yjs_snapshot',
       'yjs_updates',
       'sync_state',
       'outbox',
+      'access_revocations',
     ]);
   });
 
@@ -102,6 +105,14 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
       'INSERT INTO outbox (command_id, entity_id, type, payload_json, state, attempts) VALUES (?, ?, ?, ?, ?, ?)',
       ['01JCMD', 'note-1', 'DELETE_NOTE', '{}', 'PENDING', 0],
     );
+    // Маркер «доступ отозван» — тоже пользовательская строка (E6-S5, AC6).
+    await database.driver.run(
+      'INSERT INTO access_revocations (workspace_id, authorization_generation, purged_at) VALUES (?, ?, ?)',
+      ['workspace-1', 8, 1_760_000_000_000],
+    );
+    const fencedNoteId = 'note-1';
+    fenceNotes([fencedNoteId]);
+    expect(isNoteFenced(fencedNoteId)).toBe(true);
 
     await wipeSessionData(database);
 
@@ -110,9 +121,13 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
     expect(await countRows(database, 'yjs_updates')).toBe(0);
     expect(await countRows(database, 'sync_state')).toBe(0);
     expect(await countRows(database, 'outbox')).toBe(0);
+    expect(await countRows(database, 'access_revocations')).toBe(0);
+    // Fence сбрасывается вместе с маркером: иначе после входа другого
+    // пользователя workspace остался бы запертым без строки-доказательства.
+    expect(isNoteFenced(fencedNoteId)).toBe(false);
   });
 
-  it('survives a second wipe and leaves the schema in place', async () => {
+  it('leaves the schema and the six user tables in place after a wipe', async () => {
     const database = await openTestDatabase();
     db = database;
 
@@ -123,13 +138,14 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
     );
     expect(tables.map(({ name }) => name)).toEqual([
+      'access_revocations',
       'notes',
       'outbox',
       'sync_state',
       'yjs_snapshot',
       'yjs_updates',
     ]);
-    expect(database.schemaVersion).toBe(4);
+    expect(database.schemaVersion).toBe(5);
   });
 });
 

@@ -24,7 +24,7 @@
 
 import { createUlid } from '../../core/ulid';
 import type { SqlDriver } from '../../storage';
-import { buildOutboxCommand } from './enqueue';
+import { assertCommandAllowed, buildOutboxCommand } from './enqueue';
 import { insertCommandInTransaction } from './repository';
 import {
   OUTBOX_STATE,
@@ -93,6 +93,11 @@ export async function coalesceCommand(
   input: EnqueueCommandInput,
   options: OutboxCommandIdSource = {},
 ): Promise<CoalesceResult> {
+  // Fence — до сборки строки: коалесценция вставляет команду в очередь так же,
+  // как обычная постановка, и обходить запрет отозванного доступа ей нельзя
+  // (E6-S5, AC2).
+  assertCommandAllowed(input);
+
   const createCommandId = options.createCommandId ?? createUlid;
   const row = buildOutboxCommand(input, createCommandId());
   const command: OutboxCommand = {

@@ -63,12 +63,18 @@ import { getTitleWriter, type TitleWriter } from './title/titleWriter';
  * первый — апдейт/кадр не проходит лимиты 900 KiB/1 MiB и поэтому не
  * персистится и не отправляется (AC3), второй — `yjs_updates` не записала
  * строку, и вызывающий обязан знать, что правка не durable.
+ *
+ * `ACCESS_REVOKED` (E6-S5, AC2) — запись заметки отвергнута fence'ом: доступ к её
+ * workspace отозван, и строка `yjs_updates` не должна появиться ни при каком
+ * прогрессе. Код отдельный, а не `INVALID_CONTENT_BODY`: вызывающий обязан
+ * показать «доступ отозван», а не «неверные байты».
  */
 export type ContentErrorCode =
   | 'CONTENT_TOO_LARGE'
   | 'INVALID_CONTENT_BODY'
   | 'MESSAGE_TOO_LARGE'
-  | 'TAIL_PERSIST_FAILED';
+  | 'TAIL_PERSIST_FAILED'
+  | 'ACCESS_REVOKED';
 
 /** Типизированный отказ контентного слоя. */
 export class ContentError extends Error {

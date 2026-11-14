@@ -13,9 +13,10 @@
  *   → pull → тикеты → Yjs → компакция) выстраивает S7. Движок получает базу,
  *   клиент и `getUserId`/`getEpoch` портами и не импортирует
  *   `shared/lib/session` (AD-50): иначе кросс-импорт между срезами одного слоя.
- * - **обработки барьера.** `ACCESS_REVOKED` здесь останавливает страницу
- *   типизированно и не двигает курсор; fence, сокеты, вычищение, команды и
- *   маркер — E6-S5.
+ * - **остановки на барьере.** `ACCESS_REVOKED` больше не останавливает страницу
+ *   (E6-S5): барьер исполняется строгим порядком AD-32 внутри той же транзакции,
+ *   а результат purge возвращается вызывающему счётчиками и трассой. Отказ
+ *   применения остаётся только у неизвестного вида (AC6 S4).
  * - **второго пути применения страницы.** Курсор, `watermark` и generation
  *   пишет только `applyPageInTransaction`; `pull.ts` открывает транзакцию ровно
  *   один раз — для сброса курсора по `400`/смене `watermark` (AC8, AC2).
@@ -36,6 +37,7 @@ import {
   applyPageInTransaction,
   classifyPage,
 } from './changes';
+import type { AccessRevokedOutcome } from './purge';
 import {
   readSyncState,
   resetCursorInTransaction,
@@ -106,8 +108,20 @@ export interface PullPageEvent {
   readonly classified: number;
   /** Сколько пропущено из-за остановленного workspace. */
   readonly skipped: number;
+  /** Сколько пропущено из-за отозванного доступа (AC8 S5). */
+  readonly fenced: number;
   /** Сколько повторов `changeId` в странице. */
   readonly duplicates: number;
+  /** Сколько барьеров исполнено на этой странице (AC1 S5). */
+  readonly purgedWorkspaces: number;
+  /** Сколько строк проекции вычищено барьерами. */
+  readonly purgedNotes: number;
+  /** Сколько строк контента вычищено барьерами. */
+  readonly purgedContentRows: number;
+  /** Сколько команд отброшено барьерами. */
+  readonly purgedCommands: number;
+  /** Сколько сокетов закрыто барьерами (AC3 S5). */
+  readonly closedSockets: number;
   /** Число изменений по видам. */
   readonly countsByKind: Readonly<Record<string, number>>;
   /** Флаг сервера «страницы ещё есть». */
@@ -148,6 +162,8 @@ export interface PullPorts {
   readonly maxSnapshotRestarts?: number;
   /** Уже остановленные workspace: их изменения не применяются (AC6). */
   readonly stoppedWorkspaces?: ReadonlySet<string>;
+  /** Момент маркера барьера; инъектируется тестом (AC6 S5). */
+  readonly now?: () => number;
   /** Наблюдаемость: только счётчики, виды и флаги (AD-39). */
   readonly onPage?: (event: PullPageEvent) => void;
 }
@@ -173,6 +189,7 @@ export type PullRunResult = PullRunBase &
         readonly ignored: number;
         readonly classified: number;
         readonly skipped: number;
+        readonly fenced: number;
         readonly duplicates: number;
         /** Сохранённый курсор: последний `nextCursor`, не обнуляется (AC3). */
         readonly cursor: string;
@@ -182,6 +199,10 @@ export type PullRunResult = PullRunBase &
         readonly snapshot: boolean;
         /** `snapshot: true` и `hasMore: false` на последней странице (AC2). */
         readonly snapshotCompleted: boolean;
+        /** Что вычищено барьерами за прогон, в порядке страниц (AC1 S5). */
+        readonly purges: readonly AccessRevokedOutcome[];
+        /** Workspace, с которых прогон снял маркер (AC6 S5). */
+        readonly unfenced: readonly string[];
       }
     /** `400` на отправленный курсор: курсор сброшен, дальше — initial sync (AC8). */
     | { readonly outcome: 'initial-sync-required'; readonly cursor: string }
@@ -190,13 +211,6 @@ export type PullRunResult = PullRunBase &
         readonly outcome: 'stale-generation';
         readonly localGeneration: number;
         readonly pageGeneration: number;
-      }
-    /** Барьер авторизации: страница не применена, курсор не двинулся (AC6). */
-    | {
-        readonly outcome: 'barrier';
-        readonly changeId: string;
-        readonly workspaceId: string;
-        readonly authorizationGeneration: number;
       }
     /** Неизвестный вид: страница не применена, курсор не двинулся (AC6). */
     | { readonly outcome: 'unsupported'; readonly changeId: string; readonly changeKind: string }
@@ -276,10 +290,13 @@ export async function pullPages(ports: PullPorts): Promise<PullRunResult> {
   let ignored = 0;
   let classified = 0;
   let skipped = 0;
+  let fenced = 0;
   let duplicates = 0;
   let restarts = 0;
   let snapshotSeen = false;
   let lastPage: SyncPullPage | null = null;
+  const purges: AccessRevokedOutcome[] = [];
+  const unfenced: string[] = [];
 
   for (;;) {
     if (pages >= maxPages) {
@@ -405,8 +422,8 @@ export async function pullPages(ports: PullPorts): Promise<PullRunResult> {
 
     const plan = classifyPage(page.changes);
 
-    // Барьер и неизвестный вид останавливают страницу до транзакции: ни одно
-    // изменение не применяется, курсор не двигается (AC6).
+    // Барьер больше не останавливает страницу: `applyPageInTransaction`
+    // исполняет его целиком (E6-S5), а неизвестный вид по-прежнему отказывает.
     try {
       const result = await applyPageInTransaction(ports.driver, {
         userId,
@@ -415,18 +432,30 @@ export async function pullPages(ports: PullPorts): Promise<PullRunResult> {
         watermark: page.watermark,
         authorizationGeneration: page.authorizationGeneration,
         stoppedWorkspaces: stopped,
+        now: ports.now,
       });
 
       applied += result.applied;
       ignored += result.ignored;
       classified += result.classified;
       skipped += result.skipped;
+      fenced += result.fenced;
       duplicates += plan.duplicates;
       addCounts(countsByKind, plan.countsByKind);
 
       for (const workspaceId of result.stoppedWorkspaces) {
         stopped.add(workspaceId);
       }
+
+      for (const purge of result.purges) {
+        purges.push(purge);
+      }
+
+      for (const workspaceId of result.unfenced) {
+        unfenced.push(workspaceId);
+      }
+
+      const pagePurges = result.purges;
 
       ports.onPage?.({
         page: pages,
@@ -435,7 +464,16 @@ export async function pullPages(ports: PullPorts): Promise<PullRunResult> {
         ignored: result.ignored,
         classified: result.classified,
         skipped: result.skipped,
+        fenced: result.fenced,
         duplicates: plan.duplicates,
+        purgedWorkspaces: pagePurges.length,
+        purgedNotes: pagePurges.reduce((total, purge) => total + purge.counts.notes, 0),
+        purgedContentRows: pagePurges.reduce(
+          (total, purge) => total + purge.counts.contentRows,
+          0,
+        ),
+        purgedCommands: pagePurges.reduce((total, purge) => total + purge.counts.commands, 0),
+        closedSockets: pagePurges.reduce((total, purge) => total + purge.counts.socketsClosed, 0),
         countsByKind: plan.countsByKind,
         hasMore: page.hasMore,
         snapshot: page.snapshot,
@@ -446,22 +484,10 @@ export async function pullPages(ports: PullPorts): Promise<PullRunResult> {
         throw error;
       }
 
-      const entry = plan.barrier ?? plan.unsupported;
+      const entry = plan.unsupported;
 
       if (entry === null) {
         throw error;
-      }
-
-      if (entry.kind === 'barrier') {
-        return {
-          outcome: 'barrier',
-          pages,
-          changeId: entry.changeId,
-          workspaceId: entry.workspaceId,
-          authorizationGeneration: entry.authorizationGeneration,
-          stoppedWorkspaces: [...stopped],
-          countsByKind,
-        };
       }
 
       return {
@@ -495,6 +521,7 @@ export async function pullPages(ports: PullPorts): Promise<PullRunResult> {
         ignored,
         classified,
         skipped,
+        fenced,
         duplicates,
         cursor: finished.nextCursor,
         watermark: finished.watermark,
@@ -503,6 +530,8 @@ export async function pullPages(ports: PullPorts): Promise<PullRunResult> {
         snapshotCompleted: snapshotSeen && finished.snapshot && !finished.hasMore,
         stoppedWorkspaces: [...stopped],
         countsByKind,
+        purges,
+        unfenced,
       };
     }
   }

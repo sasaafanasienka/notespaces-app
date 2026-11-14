@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { ApiError, SYNC_PULL_PAGE_LIMIT, type SyncPullPage } from '@/shared/api';
+import { resetFenceForTests } from '@/shared/lib/content';
+import { resetRealtimeForTests } from '@/shared/lib/realtime';
 
 import { PullError, createPullRunner } from '../pull';
 import {
@@ -37,8 +39,9 @@ import {
  *    инъекция ошибки на записи курсора не оставляет ни строк, ни курсора.
  * 4. **Идемпотентность.** Повторная страница и дубли `changeId` не дают второго
  *    эффекта: проекция и `sync_state` побайтово те же.
- * 5. **Остановки.** Барьер и неизвестный вид не применяют страницу и не двигают
- *    курсор; мёртвое поколение сессии не применяется.
+ * 5. **Остановки.** Неизвестный вид не применяет страницу и не двигает курсор;
+ *    мёртвое поколение сессии не применяется; `ACCESS_REVOKED` больше не
+ *    остановка — барьер исполняется и возвращается счётчиками (E6-S5, AC1).
  * 6. **400.** При отправленном курсоре — сброс `cursor`/`watermark` одной
  *    транзакцией и типизированный `InitialSyncRequired`; без курсора — отказ
  *    запроса, а не бесконечный цикл.
@@ -47,6 +50,10 @@ import {
 let fixture: PullFixture | undefined;
 
 afterEach(async () => {
+  // Барьер оставляет fence и в памяти процесса: без сброса следующий тест
+  // увидел бы отозванный workspace там, где его никто не отзывал.
+  resetFenceForTests();
+  resetRealtimeForTests();
   await fixture?.db.close();
   fixture = undefined;
 });
@@ -473,7 +480,7 @@ describe('400 и InitialSyncRequired (E6-S4, AC8)', () => {
 });
 
 describe('типизированные остановки (E6-S4, AC6)', () => {
-  it('stops on ACCESS_REVOKED without applying the page or moving the cursor', async () => {
+  it('executes ACCESS_REVOKED: the page applies, the workspace is purged, the cursor moves (E6-S5)', async () => {
     fixture = await openPullFixture({
       steps: [
         pullResponse(
@@ -487,17 +494,26 @@ describe('типизированные остановки (E6-S4, AC6)', () => {
           }),
         ),
       ],
+      now: () => 1_760_000_000_000,
     });
 
     const result = await fixture.run();
 
-    expect(result.outcome).toBe('barrier');
-    if (result.outcome !== 'barrier') return;
-    expect(result.workspaceId).toBe(TEST_WORKSPACE_ID);
-    expect(result.authorizationGeneration).toBe(2);
+    // Барьер больше не остановка страницы: он исполняется целиком (E6-S5, AC1).
+    expect(result.outcome).toBe('complete');
+    if (result.outcome !== 'complete') return;
 
+    expect(result.purges).toHaveLength(1);
+    expect(result.purges[0]).toMatchObject({
+      workspaceId: TEST_WORKSPACE_ID,
+      authorizationGeneration: 2,
+    });
+
+    // Изменения отозванного workspace не применены, данных нет, курсор записан.
     expect(await tableCount(fixture.db, 'notes')).toBe(0);
-    expect(await readSyncStateRows(fixture.db)).toHaveLength(0);
+    expect(await readSyncStateRows(fixture.db)).toMatchObject([
+      { cursor: 'cursor-1', authorization_generation: 2 },
+    ]);
   });
 
   it('stops on an unknown kind without applying the page or moving the cursor', async () => {

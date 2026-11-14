@@ -67,6 +67,8 @@ export interface OpenPullFixtureOptions {
   /** `null` — сессия без принципала (AC: `SYNC_STATE_USER_MISSING`). */
   readonly userId?: string | null;
   readonly getEpoch?: () => number;
+  /** Момент маркера барьера: фиксированный, чтобы `purged_at` был ожидаемым. */
+  readonly now?: () => number;
 }
 
 /** Собирает базу, транспорт, клиент и порты движка. */
@@ -93,6 +95,7 @@ export async function openPullFixture(
     client,
     getUserId: () => userId,
     getEpoch: options.getEpoch,
+    now: options.now,
     onPage: (event) => {
       events.push(event);
     },
@@ -263,11 +266,12 @@ export function occurrenceUpsertChange(input: { readonly changeId: string }): Sy
   } as SyncChange;
 }
 
-/** `ACCESS_REVOKED` контракта: барьер, который S4 не обрабатывает (AC6). */
+/** `ACCESS_REVOKED` контракта: барьер, который исполняет E6-S5 (AC1). */
 export function accessRevokedChange(input: {
   readonly changeId: string;
   readonly workspaceId?: string;
   readonly authorizationGeneration?: number;
+  readonly invalidates?: readonly string[];
 }): SyncChange {
   return {
     changeId: input.changeId,
@@ -278,7 +282,7 @@ export function accessRevokedChange(input: {
     data: {
       workspaceId: input.workspaceId ?? TEST_WORKSPACE_ID,
       authorizationGeneration: input.authorizationGeneration ?? 2,
-      invalidates: ['WORKSPACE'],
+      invalidates: input.invalidates ?? ['WORKSPACE'],
     },
   } as SyncChange;
 }
@@ -414,7 +418,7 @@ export async function readNoteRow(db: Db, noteId: string): Promise<RawNoteRow | 
 /** Число строк таблицы — доказательство, что pull не трогает чужие таблицы. */
 export async function tableCount(
   db: Db,
-  table: 'notes' | 'yjs_snapshot' | 'yjs_updates' | 'outbox' | 'sync_state',
+  table: 'notes' | 'yjs_snapshot' | 'yjs_updates' | 'outbox' | 'sync_state' | 'access_revocations',
 ): Promise<number> {
   const rows = await db.driver.getAll<{ total: number }>(
     `SELECT COUNT(*) AS total FROM ${table}`,

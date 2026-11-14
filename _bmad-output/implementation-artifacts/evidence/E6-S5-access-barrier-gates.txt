@@ -1,0 +1,52 @@
+E6-S5 — барьер авторизации и purge: доказательства гейтов
+==========================================================
+Стенд: Windows + PowerShell 5.1.26100.9444 + Node v22.23.4.
+Дата: 2026-11-14. Baseline: 280d30031e6a3e938c605a6ca80a5e075132a788.
+HEAD перед коммитом: 280d30031e6a3e938c605a6ca80a5e075132a788 (рабочее дерево — только эта стори).
+
+Гейты (все код 0)
+-----------------
+npx tsc --noEmit                  -> 0, без вывода
+npx oxlint                        -> 0, "Found 0 warnings and 0 errors", 379 files, 97 rules
+npx steiger ./src                 -> 0, "No problems found!"
+npx vitest run                    -> 0, Test Files 143 passed (143), Tests 1599 passed (1599)
+npm run ci                        -> 0, typecheck + lint + steiger + test, 143/1599
+
+Точечные прогоны (код 0)
+------------------------
+src/shared/lib/sync/__tests__/purge.test.ts            1 файл / 11 тестов
+src/shared/lib/sync/__tests__/accessBarrier.test.ts    1 файл / 14 тестов
+src/shared/lib/sync/__tests__/fence.test.ts            1 файл /  8 тестов
+src/entities/note/model/__tests__/ticketFence.test.ts  1 файл /  1 тест
+src/shared/lib/session/__tests__/wipe.test.ts          1 файл /  4 теста
+src/test/contract                                      4 файла / 23 теста
+  (fixtures 8, pullFixtures 5, syncFixtures 6, workspaceLifecycleFixtures 4)
+шесть путей выше вместе                               9 файлов / 61 тест
+
+Трасса пяти шагов (данные, не греп)
+-----------------------------------
+PURGE_STEPS = fence, close-sockets, purge-content, purge-projection, drop-commands, marker
+purge.test.ts: outcome.trace toEqual([...PURGE_STEPS]); в момент первого DELETE
+realtimeSocketsCount() === 1 (сокет отозванного workspace уже закрыт, чужой жив);
+на первом чтении notes workspace fence уже стоит (isWorkspaceFenced === true).
+accessBarrier.test.ts: те же шесть шагов на странице pull; падение на записи
+sync_state откатывает purge, маркер и курсор.
+
+Границы
+-------
+git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+  -> пусто
+git status --porcelain -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+  -> пусто
+git diff --stat -- src/shared/lib/realtime
+  -> пусто (стори только вызывает closeRealtime; backoff/ping/коды закрытия/лимиты не тронуты)
+Новых зависимостей нет.
+
+Схема
+-----
+LATEST_SCHEMA_VERSION = 5 (reduce по MIGRATIONS: init, yjs_snapshot, yjs_updates, outbox, access_revocations).
+PRAGMA table_info(access_revocations) = workspace_id TEXT PK, authorization_generation INTEGER NOT NULL,
+purged_at INTEGER NOT NULL. Миграция v4->v5 применяется к базе с данными E1-E5 (migrations.test.ts).
+
+Диапазон измерений: в этой стори измерений производительности нет (раздел measurements.md § [E6] — AC E6-S7),
+поэтому measurements.md не тронут.

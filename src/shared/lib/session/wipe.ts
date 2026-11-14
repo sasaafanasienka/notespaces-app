@@ -20,9 +20,15 @@
  * `outbox` добавлен сюда же миграцией v4 (E6-S2, AD-37): очередь намерения
  * привязана к пользователю так же, как проекция и контент. Оставить её живой
  * значило бы отправить после входа другого пользователя чужие команды.
+ *
+ * `access_revocations` добавлен миграцией v5 (E6-S5, AC6): маркер «доступ
+ * отозван» — пользовательская строка, и logout её удаляет. Вместе с ней
+ * сбрасывается набор fence'а в памяти (`resetFence`): иначе отозванный
+ * workspace остался бы запертым уже без маркера, и снять запрет было бы нечем.
  */
 
 import type { Db } from '../storage';
+import { resetFence } from '../content';
 
 /** Таблицы, привязанные к пользователю (AD-37). */
 export const SESSION_SCOPED_TABLES = [
@@ -31,6 +37,7 @@ export const SESSION_SCOPED_TABLES = [
   'yjs_updates',
   'sync_state',
   'outbox',
+  'access_revocations',
 ] as const;
 
 /**
@@ -38,6 +45,10 @@ export const SESSION_SCOPED_TABLES = [
  *
  * SQL собирается из константного списка: параметризовать имя таблицы нельзя, а
  * подставлять пользовательские данные в SQL — запрещено.
+ *
+ * Fence сбрасывается после успешной транзакции, а не до неё: если wipe упал,
+ * данные пользователя на месте, и запрет записи в отозванный workspace обязан
+ * остаться в силе.
  */
 export async function wipeSessionData(db: Pick<Db, 'driver'>): Promise<void> {
   await db.driver.withExclusiveTransaction(async (tx) => {
@@ -45,4 +56,6 @@ export async function wipeSessionData(db: Pick<Db, 'driver'>): Promise<void> {
       await tx.run(`DELETE FROM ${table}`);
     }
   });
+
+  resetFence();
 }

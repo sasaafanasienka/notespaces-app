@@ -188,6 +188,21 @@ export {
   type EditorBridgeSessionOptions,
 } from './bridge';
 export {
+  ACCESS_REVOKED_CODE,
+  AccessRevokedError,
+  assertNoteWritable,
+  fenceNotes,
+  fenceWorkspace,
+  fenceWorkspaceNotes,
+  isNoteFenced,
+  isWorkspaceFenced,
+  resetFence,
+  resetFenceForTests,
+  unfenceNotes,
+  unfenceWorkspace,
+  type FenceScope,
+} from './access/fence';
+export {
   commitLocalUpdate,
   readLocalDocumentLimit,
   type CommitLocalUpdateInput,

@@ -2,7 +2,7 @@
 story: E6-S5
 epic: E6
 title: "Барьер авторизации и purge: fence → сокеты → вычищение → команды → маркер"
-status: ready
+status: done
 baseline_commit: f10f4dfae1504f88596620e01170b7c7ba185aa5
 depends_on: [E6-S4]
 ad: [AD-2, AD-25, AD-32, AD-35, AD-36, AD-37]
@@ -218,15 +218,93 @@ git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.
 
 ## Задачи (чеклист)
 
-- [ ] Миграция v5 `access_revocations`; маркер в `SESSION_SCOPED_TABLES`; `LATEST_SCHEMA_VERSION = 5`.
-- [ ] Fence: набор id, проверка в sync-применении, enqueue и `commitLocalUpdate`.
-- [ ] Закрытие сокетов до первого `DELETE`; тест с живым сокетом.
-- [ ] Purge: контент → проекция → команды, всё в одной транзакции с курсором и маркером.
-- [ ] Scope по `invalidates`; пустой/отсутствующий — весь workspace; другие workspace не затронуты.
-- [ ] Отброс команд, включая `CREATE_NOTE` без строки проекции (по `workspaceId` из payload).
-- [ ] Маркер: одна строка, без данных; блокирует изменения W до generation > маркера; удаляется при новом доступе.
-- [ ] `WORKSPACE_LIFECYCLE` не чистит данные и не создаёт маркер; negative-тест.
-- [ ] Падение транзакции откатывает purge/маркер/курсор; повтор идемпотентен.
-- [ ] Фикстуры `workspaceLifecycle`; гейты 0; границы без diff. Коммит `feat(E6-S5): …` делает разработчик.
+- [x] Миграция v5 `access_revocations`; маркер в `SESSION_SCOPED_TABLES`; `LATEST_SCHEMA_VERSION = 5`.
+- [x] Fence: набор id, проверка в sync-применении, enqueue и `commitLocalUpdate`.
+- [x] Закрытие сокетов до первого `DELETE`; тест с живым сокетом.
+- [x] Purge: контент → проекция → команды, всё в одной транзакции с курсором и маркером.
+- [x] Scope по `invalidates`; пустой/отсутствующий — весь workspace; другие workspace не затронуты.
+- [x] Отброс команд, включая `CREATE_NOTE` без строки проекции (по `workspaceId` из payload).
+- [x] Маркер: одна строка, без данных; блокирует изменения W до generation > маркера; удаляется при новом доступе.
+- [x] `WORKSPACE_LIFECYCLE` не чистит данные и не создаёт маркер; negative-тест.
+- [x] Падение транзакции откатывает purge/маркер/курсор; повтор идемпотентен.
+- [x] Фикстуры `workspaceLifecycle`; гейты 0; границы без diff. Коммит `feat(E6-S5): …` делает разработчик.
 
 ## Отчёт по сборке
+
+**Что изменено.** Барьер `ACCESS_REVOKED` перестал быть остановкой страницы и исполняется целиком, строгим
+порядком AD-32: fence → закрытие сокетов → вычищение контента → проекция → команды → маркер, всё в той же
+транзакции, что остальные изменения страницы и запись курсора/`authorization_generation`.
+
+- **Схема.** Миграция v5 `access_revocations` (`workspace_id` PK, `authorization_generation`, `purged_at`),
+  `LATEST_SCHEMA_VERSION = 5`; таблица в `SESSION_SCOPED_TABLES`, wipe удаляет маркер и сбрасывает in-memory
+  fence **после** успешной транзакции.
+- **Fence — единственная точка правила** (`shared/lib/content/access/fence.ts`): наборы заметок и workspace
+  плюс связь «workspace → заметки», чтобы снятие маркера возвращало и заметки. Проверка стоит в
+  `commitLocalUpdate` (первой строкой, до кодека и до `appendUpdates`), в `enqueueCommand` и
+  `coalesceCommand` (до сборки строки и `INSERT`) и в применении страницы; отказы типизированы:
+  `ContentError('ACCESS_REVOKED')`, `OutboxError('ACCESS_REVOKED')`, `AccessRevokedError` на пути тикета.
+- **Барьер** (`shared/lib/sync/purge.ts`): `prepareAccessRevoked` (fence, сбор id, `closeRealtime` по каждой
+  заметке до первого `DELETE`) и `applyAccessRevokedInTransaction` (контент → проекция → команды → маркер);
+  `applyAccessRevoked` — полный проход собственной транзакцией для барьера вне страницы и тестов. Объём — по
+  `invalidates`: `WORKSPACE`/`NOTE` — один локальный объём (отдельной таблицы workspace нет), `MEMBERSHIP`/
+  `SCHEDULE`/`OCCURRENCE` — строк проекции/контента нет, пусто/нет/неизвестно — весь workspace (fail-safe).
+  `closeAllRealtime` не вызывается; сокеты закрываются по ключу `(userId, noteId)`.
+- **Страница** (`shared/lib/sync/changes.ts`, `pull.ts`): `PagePlan.barriers` (все барьеры страницы, по одному
+  на workspace), изменения отозванного workspace считаются `fenced`, остальные применяются в порядке
+  страницы; `PullRunResult` больше не имеет исхода `barrier`, `complete` несёт `fenced`, `purges`, `unfenced`;
+  событие страницы — только счётчики. Снятие маркера — в той же транзакции, что первая страница нового
+  доступа, и только если страница **называет** W.
+- **Тикет отозванной заметки** (`entities/note/model/ticketFence.ts`): `withFenceGuard` стоит снаружи
+  диагностики, поэтому отказ приходит из fence'а, а не из сети; обёртка живёт в `entities`, потому что
+  `shared/api` стережёт отсутствие слова `ticket` в `shared/lib/content` и `shared/lib/storage`.
+- **Тесты.** Новые: `sync/__tests__/purge.test.ts` (11), `accessBarrier.test.ts` (14), `fence.test.ts` (8),
+  `entities/note/model/__tests__/ticketFence.test.ts` (1), `src/test/contract/workspaceLifecycleFixtures.test.ts`
+  (4, транскрипция + исполнение фикстур `workspaceLifecycle` и перехода поколения `sync[0]`). Оснастка —
+  `sync/__tests__/barrierSupport.ts`.
+
+**Переписанные старые ожидания и почему.**
+
+- `sync/__tests__/changes.test.ts`, `sync/__tests__/pull.test.ts` — тесты `ACCESS_REVOKED` ожидали
+  `ChangesError('AUTHORIZATION_BARRIER')` / `outcome: 'barrier'`; стори меняет ровно эту точку, поэтому теперь
+  проверяется применённая страница с вычищением, маркером и сдвинутым курсором. Туда же добавлен сброс fence
+  в `afterEach`: барьер оставляет набор в памяти, и следующий тест иначе видел бы «отозванный» workspace.
+- `src/test/contract/pullFixtures.test.ts` — причина `executedInThisStory: false` для трассы перехода
+  поколения теперь называет файл, который её исполняет (`workspaceLifecycleFixtures.test.ts`).
+- `storage/migrations/__tests__/migrations.test.ts`, `storage/db/__tests__/openAppDatabase.test.ts`,
+  `test/__tests__/testInfrastructure.test.ts`, `session/__tests__/wipe.test.ts` — версия схемы 4 → 5, список
+  таблиц с `access_revocations`; добавлен тест v4→v5 с данными E1–E5 и тест колонок маркера.
+- `content/compaction/__tests__/deleteSetRow.test.ts` — список файлов миграций: v5 не трогает `yjs_updates` и
+  DS-строку (комментарий это фиксирует).
+- `sync/__tests__/pullSupport.ts` — `accessRevokedChange` принимает `invalidates`, `openPullFixture` — `now`,
+  `tableCount` знает `access_revocations`.
+
+**Гейты (все код 0).** `npx tsc --noEmit`; `npx oxlint` (`0 warnings, 0 errors`, 379 файлов, 97 правил);
+`npx steiger ./src` (`No problems found!`); `npx vitest run` — **143 файла / 1599 тестов**; `npm run ci` — 0.
+Точечные прогоны: purge 11, accessBarrier 14, fence 8, ticketFence 1, wipe 4, `src/test/contract` — 4
+файла/23 теста. Границы: `contracts/`, `ARCHITECTURE-SPINE.md`, `src/shared/api/transport.ts`, `src/protocol/`,
+`package.json`, `src/shared/lib/realtime/**` — без diff; новых зависимостей нет. Evidence —
+`evidence/E6-S5-access-barrier-gates.txt`.
+
+**Отклонения.**
+
+1. **Порядок меток трассы.** AC1 перечисляет `purge-projection` перед `purge-content`, AC4 требует обратного
+   («сначала контент … по id заметок из проекции»). Реализован AC4; трасса записывает исполненный порядок
+   `fence → close-sockets → purge-content → purge-projection → drop-commands → marker`. AD-32 (шаг 3 —
+   «вычищение проекции и контента») не переупорядочен: это один шаг, и его внутренний порядок задаёт AC4.
+2. **Снятие маркера требует, чтобы страница называла W.** AC6 говорит «страница с generation > маркера»;
+   поколение само по себе доказывает лишь движение поколения пользователя. Поэтому маркер снимается
+   страницей выше маркера, несущей изменение W (заметка/tombstone/workspace/membership); «поколение выросло,
+   про W ничего» оставляет запрет. Иначе stale-экран писал бы в workspace без доступа.
+3. **Тикет-обёртка живёт в `entities/note`, а не в `content/access`.** Отказ AC3 обязан случиться до сети, но
+   `shared/api` стережёт отсутствие `ticket` в `shared/lib/content` и `shared/lib/storage` (существующий
+   страж); поэтому `withFenceGuard` рядом с `ticketDiagnostics`, а не рядом с fence'ом.
+4. **AC7 «тикеты для заметок остановленного workspace не выдаются»** остаётся композицией S7: набор
+   остановленных workspace производит `createPullRunner` (S4), а выдача тикетов — порядок сессии S7; второй
+   набор в S5 был бы вторым источником истины (AD-50). Данные при `WORKSPACE_LIFECYCLE` не чистятся, маркер не
+   создаётся, сокеты не закрываются — это проверено negative-тестами.
+5. **`collectWorkspaceNoteIds`, `resolveInvalidateScope`, `prepareAccessRevoked`, `INVALIDATES_SCOPES`** не
+   выведены в публичный API `sync/index.ts` (AD-50); они остаются экспортами модуля для собственных вызовов.
+
+**Открытые вопросы.** Нет: противоречий со спиной (AD-2/25/32/35/36/37) и контрактом 1.1.0 не найдено;
+`invalidates`, `authorizationGeneration` и коды барьера взяты из контракта, `access_revocations` — из AC6.
+

@@ -11,8 +11,10 @@
  *
  * Сессии здесь нет и быть не может: `shared/lib/sync` не импортирует
  * `shared/lib/session` (кросс-импорт между срезами одного слоя запрещён), а
- * получает поколение, личность и разрешение на запуск аргументами. Поэтому же
- * pull не знает о realtime и Yjs — порядок шагов выстраивает оркестратор (S7).
+ * получает поколение, личность и разрешение на запуск аргументами. Pull не знает
+ * о Yjs и о порядке шагов сессии; единственная точка, которая зовёт realtime, —
+ * барьер авторизации (`purge.ts`), потому что шаг 2 AD-32 требует закрыть сокеты
+ * workspace до первого `DELETE`, а реестр сокетов принадлежит realtime.
  */
 
 export {
@@ -76,6 +78,19 @@ export {
   type SyncStateErrorCode,
   type SyncStateWrite,
 } from './state';
+
+export {
+  applyAccessRevoked,
+  applyAccessRevokedInTransaction,
+  deleteAccessRevocationsInTransaction,
+  PURGE_STEPS,
+  readAccessRevocations,
+  type AccessRevocation,
+  type AccessRevokedInput,
+  type AccessRevokedOutcome,
+  type PurgeCounts,
+  type PurgeStep,
+} from './purge';
 
 export {
   createPullRunner,

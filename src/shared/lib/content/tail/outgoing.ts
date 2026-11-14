@@ -35,6 +35,7 @@ import { ProtocolFrameError } from '../../../../protocol/protocolError';
 import { encodeClientFrame } from '../../../../protocol/frames';
 import { encodeSyncUpdate } from '../../../../protocol/sync';
 import { openAppDatabase, type Db } from '../../storage';
+import { isNoteFenced } from '../access/fence';
 import { ContentError } from '../bootstrap';
 import { measureDocumentWithUpdate } from '../document/measure';
 import { getTitleWriter, type TitleWriter } from '../title/titleWriter';
@@ -157,6 +158,19 @@ export async function commitLocalUpdate(
   input: CommitLocalUpdateInput,
   options: CommitLocalUpdateOptions = {},
 ): Promise<CommitLocalUpdateResult> {
+  // Первая строка, а не «где-то перед вставкой»: отозванный доступ обязан
+  // отвергнуть правку до кодирования кадра, до открытия базы и до `appendUpdate`,
+  // иначе строка `yjs_updates` успела бы появиться у заметки, которую purge уже
+  // вычистил или вычищает (E6-S5, AC2). Отказ типизированный (`ACCESS_REVOKED`),
+  // потому что вызывающий (контроллер открытой заметки, путь моста редактора)
+  // обязан отличать отзыв от лимита и от отказа базы.
+  if (isNoteFenced(input.noteId)) {
+    throw new ContentError(
+      'ACCESS_REVOKED',
+      `note ${input.noteId} belongs to a revoked workspace`,
+    );
+  }
+
   assertSendableFrame(input.update);
 
   const openDatabase = options.openDatabase ?? openAppDatabase;

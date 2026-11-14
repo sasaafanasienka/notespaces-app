@@ -471,6 +471,8 @@ describe('AC8: ни колонки-флага, ни миграции', () => {
     // получила колонку или таблицу, а этого поправка AD-34 не требует.
     // `0004_outbox.ts` — миграция очереди намерения (E6-S2, AD-29): она не трогает
     // `yjs_updates` (шесть колонок, проверено выше) и DS-строку не переносит.
+    // `0005_access_revocations.ts` — маркер барьера (E6-S5, AD-32): отдельная
+    // таблица из трёх колонок, `yjs_updates` и DS-строки не касается.
     const files = readdirSync(new URL('../../../storage/migrations/', import.meta.url))
       .filter((name) => name.endsWith('.ts'))
       .sort();
@@ -480,6 +482,7 @@ describe('AC8: ни колонки-флага, ни миграции', () => {
       '0002_yjs_snapshot.ts',
       '0003_yjs_updates.ts',
       '0004_outbox.ts',
+      '0005_access_revocations.ts',
       'index.ts',
       'migrate.ts',
     ]);

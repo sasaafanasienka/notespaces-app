@@ -29,9 +29,9 @@ import {
  *    через change feed: `TOMBSTONE` уводит заметку в корзину, следующий
  *    `NOTE_UPSERT` возвращает её в `READY`.
  * 3. **Честность** — то, что pull'ом не исполняется, названо: переход поколения
- *    на барьере `ACCESS_REVOKED` обрабатывает E6-S5, а purge-трасса
- *    `noteLifecycle` — E6-S5/E6-S8. Здесь они транскрибированы, но не объявлены
- *    проверенными.
+ *    на барьере `ACCESS_REVOKED` исполняет E6-S5
+ *    (`workspaceLifecycleFixtures.test.ts`), а purge-трасса `noteLifecycle` —
+ *    E6-S5/E6-S8. Здесь они транскрибированы, но не объявлены проверенными.
  */
 
 const FIXTURES = readFileSync(
@@ -75,7 +75,8 @@ const SYNC_TRACES = [
   {
     name: 'authorization generation transition',
     executedInThisStory: false,
-    reason: 'барьер ACCESS_REVOKED и переход поколения — E6-S5',
+    reason:
+      'барьер ACCESS_REVOKED и переход поколения — E6-S5; исполняется в workspaceLifecycleFixtures.test.ts',
   },
   {
     name: 'expired cursor after missed revoke',
