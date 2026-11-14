@@ -60,7 +60,7 @@ const EMPTY_NOTES_LIST_RESULT: NotesListResult = {
  * `error` (AC6, AC8).
  */
 export function useNotesList(options: UseNotesListOptions): NotesListResult {
-  const { workspaceId, revision = 0 } = options;
+  const { workspaceId, revision = 0, mode = 'list' } = options;
 
   // Контроллер живёт столько же, сколько workspace: чтение — не его свойство, а
   // отдельный эффект ниже. `revision` здесь ключом быть не может: React
@@ -72,8 +72,8 @@ export function useNotesList(options: UseNotesListOptions): NotesListResult {
   // отказ открытия базы» проверяет тест, который зовёт ту же функцию, а не её
   // копию в тесте (E3H-S4, AC1).
   const controller = useMemo(
-    () => (workspaceId === null ? null : createWorkspaceNotesList(workspaceId)),
-    [workspaceId],
+    () => (workspaceId === null ? null : createWorkspaceNotesList(workspaceId, mode)),
+    [workspaceId, mode],
   );
 
   const state = useSyncExternalStore(

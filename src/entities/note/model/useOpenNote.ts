@@ -43,7 +43,7 @@ import {
   openRealtime,
   type AppStateLike,
 } from '@/shared/lib/realtime';
-import { notifyLocalCommit } from '@/shared/lib/sync';
+import { notifyLocalCommit, readDraftNote } from '@/shared/lib/sync';
 import { listByIds, openAppDatabase, type Db } from '@/shared/lib/storage';
 
 import { deviceAppState } from './deviceAppState';
@@ -156,9 +156,14 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
           const rows = await listByIds(db.driver, [id]);
           const row = rows[0];
 
-          if (row === undefined) return null;
+          if (row !== undefined) {
+            return { noteId: row.id, noteType: row.type, generation: row.noteGeneration };
+          }
 
-          return { noteId: row.id, noteType: row.type, generation: row.noteGeneration };
+          // Черновика нет в проекции: он живёт в outbox и локальном снапшоте
+          // (E6-S8, AC2; AD-24, AD-28). `draft: true` — признак, по которому
+          // контроллер не запрашивает тикет и не открывает сокет до `READY`.
+          return readDraftNote(db.driver, id);
         },
 
         readAvailability: async (note): Promise<NoteSessionAvailability> => {

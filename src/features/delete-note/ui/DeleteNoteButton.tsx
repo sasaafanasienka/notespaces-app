@@ -1,0 +1,72 @@
+﻿import { useCallback, useState } from 'react';
+
+import { Box, Button, Text } from '@/shared/ui';
+
+import { deleteNoteAction } from '../model/deleteNoteState';
+
+/**
+ * Кнопка «Удалить» в строке обычного списка (E6-S8, AC3, AC6).
+ *
+ * Среза действия, а не страницы: страница не ходит в движок (AD-50). Версия
+ * приходит из проекции — кнопка не придумывает `baseVersion`. После постановки
+ * команды строка скрывается из списка (намерение выражено), поэтому обработчик
+ * `onChanged` перечитывает список; ошибка остаётся рядом с кнопкой.
+ */
+export type DeleteNoteButtonProps = {
+  /** Заметка, которую убираем в корзину. */
+  readonly noteId: string;
+  /** `notes.version` строки: `baseVersion` команды (AC3). */
+  readonly baseVersion: number;
+  /** Список перечитывается после постановки команды. */
+  readonly onChanged?: () => void;
+  /** `testID` кнопки: разметку задаёт страница (AC6). */
+  readonly testID: string;
+};
+
+export function DeleteNoteButton({
+  noteId,
+  baseVersion,
+  onChanged,
+  testID,
+}: DeleteNoteButtonProps) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const press = useCallback(() => {
+    if (busy) return;
+
+    setBusy(true);
+    setError(null);
+
+    void deleteNoteAction(noteId, baseVersion).then(
+      () => {
+        setBusy(false);
+        onChanged?.();
+      },
+      () => {
+        setBusy(false);
+        setError('Не удалось удалить заметку');
+      },
+    );
+  }, [baseVersion, busy, noteId, onChanged]);
+
+  return (
+    <Box className="flex-row justify-end items-center" gap="sm">
+      {error === null ? null : (
+        <Text variant="caption" tone="danger">
+          {error}
+        </Text>
+      )}
+      <Button
+        size="sm"
+        variant="danger"
+        onPress={press}
+        isDisabled={busy}
+        testID={testID}
+        accessibilityLabel="Удалить заметку"
+      >
+        {busy ? 'Удаляем…' : 'Удалить'}
+      </Button>
+    </Box>
+  );
+}

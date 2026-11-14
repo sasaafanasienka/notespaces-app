@@ -140,6 +140,9 @@ describe('useNotesList core (controller)', () => {
       workspaceId: WORKSPACE_ID,
       cursor: null,
       limit: 50,
+      // Переписано в E6-S8: запрос несёт режим выборки, чтобы корзина и список
+      // не могли молча прочитать не тот жизненный цикл (AC6).
+      mode: 'list',
     });
   });
 

@@ -121,6 +121,30 @@ export {
   type OpenNoteDocumentResult,
 } from './document/open';
 /*
+ * Первичный снапшот офлайн-созданной заметки (E6-S8, AC1; AD-28).
+ *
+ * Наружу — одна операция, пишущая строку в транзакции вызывающего: документ v1 и
+ * его байты остаются деталями контентного слоя, а `sync` получает атомарность
+ * «документ + команда» без второго сборщика документа (AD-43).
+ */
+export {
+  writeInitialSnapshotInTransaction,
+  type InitialNoteSnapshotInput,
+  type InitialNoteSnapshotResult,
+} from './document/create';
+/*
+ * Метаданные снапшота без байтов (E6-S8, AC1; AD-55, AD-54).
+ *
+ * Списку черновиков нужны дата создания и наличие документа, а не `state`:
+ * читать мегабайты ради строки списка — ровно та работа, которую запрещает
+ * бюджет. Отдельной двери к `state` здесь нет, поэтому вызывающий не может
+ * прочитать документ в обход `openNoteDocument`.
+ */
+export {
+  readSnapshotMeta as readNoteSnapshotMeta,
+} from './snapshot/snapshotRepository';
+export type { NoteSnapshotMeta } from './snapshot/types';
+/*
  * Имена корней схемы v1 (E3-S6, AD-43).
  *
  * Экран открытой заметки читает `Y.Text('title')` и `Y.XmlFragment('body')`, и

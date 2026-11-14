@@ -43,11 +43,13 @@ import {
   type TicketProvider,
 } from '@/shared/lib/realtime';
 import {
+  applyRejectedNoteCommands,
   createPullRunner,
   createPushRunner,
   createSyncSession,
   createSyncTriggers,
   failureCodeOf,
+  type PushRunResult,
   type SyncDurableStateVector,
   type SyncExchangeStep,
   type SyncSession,
@@ -293,7 +295,47 @@ export function createNotesSyncController(options: NotesSyncOptions): NotesSyncC
     getEpoch: () => options.auth.getEpoch(),
   });
 
-  /** Шаг `tickets`: тикет только для пары без живого соединения (решение 3). */
+  /**
+   * Push с исполнением `410` (E6-S8, AC4).
+   *
+   * `GONE` — серверный сигнал «заметки больше нет»: результат `REJECTED` с этим
+   * кодом приводит к локальной очистке с маркером `PURGED` сразу после ответа, до
+   * pull. Отказ самой очистки не роняет прогон: команда уже получила
+   * терминальный результат, а очистка повторится при следующем открытии строки.
+   */
+  const push = {
+    async push(): Promise<PushRunResult> {
+      const result = await pushRunner.push();
+
+      if (result.outcome === 'sent') {
+        try {
+          await applyRejectedNoteCommands(driver, result.results);
+        } catch {
+          // Намеренно тихо: контент не логируется (AD-39), а прогон уже
+          // состоялся — следующая попытка увидит ту же строку.
+        }
+      }
+
+      return result;
+    },
+  };
+
+  /**
+   * Готова ли заметка к тикету (E6-S8, AC2).
+   *
+   * Только `READY`: у черновика строки нет вовсе, у `TOMBSTONED`/`PURGING`
+   * контент не редактируется и сокет не нужен (AD-46, AD-28).
+   */
+  async function isReadyNote(target: SqlDriver, noteId: string): Promise<boolean> {
+    const rows = await target.getAll<{ lifecycle: string }>(
+      'SELECT lifecycle FROM notes WHERE id = ?',
+      [noteId],
+    );
+
+    return rows[0]?.lifecycle === 'READY';
+  }
+
+  /** Шаг `tickets`: тикет только для готовой заметки без живого соединения. */
   async function requestTickets(noteIds: readonly string[]): Promise<SyncTicketStep> {
     const userId = options.userId;
 
@@ -308,6 +350,13 @@ export function createNotesSyncController(options: NotesSyncOptions): NotesSyncC
     const failed: { noteId: string; code: string }[] = [];
 
     for (const noteId of noteIds) {
+      // Черновик до `READY` тикета не получает (E6-S8, AC2; AD-28): серверной
+      // заметки ещё нет, и запрос тикета был бы гарантированным отказом,
+      // выглядящим как поломка. Это не ошибка шага — черновик просто ждёт.
+      if (!(await isReadyNote(driver, noteId))) {
+        continue;
+      }
+
       const need = resolveTicketNeed(getRealtimeStatus({ userId, noteId }).status);
 
       if (need === 'active') {
@@ -338,7 +387,7 @@ export function createNotesSyncController(options: NotesSyncOptions): NotesSyncC
 
   const session = createSyncSession({
     driver,
-    push: pushRunner,
+    push,
     pull: pullRunner,
     getSessionState: () => options.sessionState,
     getUserId: () => options.userId,

@@ -304,6 +304,16 @@ export interface NoteSessionNote {
   readonly noteType: string;
   /** `notes.note_generation` из проекции (AD-35). */
   readonly generation: number;
+  /**
+   * Документ ещё не подтверждён сервером (E6-S8, AC2; AD-28).
+   *
+   * `true` — строки `notes` нет, есть только `CREATE_NOTE` и локальный снапшот.
+   * Тогда контент не скачивается (скачивать нечего: серверной заметки ещё нет) и
+   * сокет не открывается: тикет до `READY` не запрашивается. Документ при этом
+   * полноценно редактируется — правки ложатся в `yjs_updates` и уходят, когда
+   * заметка станет `READY` и соединение откроется.
+   */
+  readonly draft?: boolean;
 }
 
 /** Локальное состояние контента вместе с причиной недоступности (AC2). */
@@ -780,7 +790,14 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
       session.noteType = note.noteType;
       session.generation = note.generation;
 
-      if (session.doc === null) {
+      // Черновик (E6-S8, AC2): локальный документ есть, а строки `notes` нет.
+      // Скачивать нечего — серверной заметки ещё не существует, — и сокет до
+      // `READY` не открывается: тикет на несуществующую заметку был бы отказом,
+      // выглядящим как поломка (AD-28). Правки при этом durable: они ложатся в
+      // `yjs_updates` и остаются `acked = 0` до появления соединения (AD-5).
+      const draft = note.draft === true;
+
+      if (session.doc === null && !draft) {
         const availability = await deps.readAvailability(note);
 
         if (session.closing || active !== session) return;
@@ -847,6 +864,18 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
         }
 
         attachDocument(session, doc);
+      } else if (session.doc === null) {
+        // Документ черновика уже на диске: его создала транзакция `CREATE_NOTE`
+        // (E6-S8, AC1), поэтому открытие — обычный `snapshot + tail`, без сети.
+        const doc = await deps.openDocument(note);
+
+        if (session.closing || active !== session) {
+          doc.destroy();
+
+          return;
+        }
+
+        attachDocument(session, doc);
       }
 
       publishFor(session, {
@@ -858,7 +887,15 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
         title: session.doc === null ? '' : readNoteTitle(session.doc),
       });
       refreshDocument(session);
-      openRealtime(session);
+
+      // Сокет — только у подтверждённой заметки (E6-S8, AC2; AD-28). Черновик
+      // остаётся `offline`: его правки уже durable, а соединение появится, когда
+      // заметка станет `READY` и экран откроется снова.
+      if (draft) {
+        publishFor(session, { connection: 'offline' });
+      } else {
+        openRealtime(session);
+      }
     } catch (error) {
       publishFor(session, {
         // Уже показанный контент не теряется: ошибка дописывается к `ready`.

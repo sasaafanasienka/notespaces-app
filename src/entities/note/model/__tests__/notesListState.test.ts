@@ -28,9 +28,12 @@ describe('notesListReducer', () => {
   it('starts in loading with no rows, no cursor and no data to load more', () => {
     const state = createInitialNotesListState();
 
+    // Переписано в E6-S8: у состояния появились черновики outbox (`drafts`), и
+    // начальное значение — пустой набор, а не отсутствие поля (AC1).
     expect(state).toEqual({
       status: 'loading',
       rows: [],
+      drafts: [],
       cursor: null,
       hasMore: false,
       loadingMore: false,

@@ -375,6 +375,70 @@ export async function listAfter(
 }
 
 /**
+ * Читает страницу корзины: тот же keyset-порядок, что у списка, другой фильтр (E6-S8, AC6).
+ *
+ * Отдельная функция, а не параметр «на месте»: режим `trash` — это выборка
+ * `TOMBSTONED`, и вызывающий не должен помнить, что фильтр надо передать
+ * (иначе одна ветка UI молча покажет `READY`). Курсор и лимит — того же вида,
+ * что у списка, поэтому `nextCursor` не пересекается между режимами только по
+ * контракту вызова: `TRASH`-курсор действителен только для `TRASH`.
+ */
+export async function listByLifecycle(
+  driver: SqlDriver,
+  workspaceId: string,
+  lifecycle: NoteLifecycle,
+  options: ListNotesOptions = {},
+): Promise<NotesPage> {
+  return listByWorkspace(driver, workspaceId, { ...options, lifecycle });
+}
+
+/** Минимальный `raw_json` очищенной заметки: только флаг (AD-46, E6-S8 AC5). */
+const PURGED_RAW_JSON = JSON.stringify({ lifecycle: 'PURGED' });
+
+/** Очистка контента заметки: снапшот и tail всех generation (AD-46). */
+const PURGE_SNAPSHOT_SQL = 'DELETE FROM yjs_snapshot WHERE note_id = ?';
+const PURGE_TAIL_SQL = 'DELETE FROM yjs_updates WHERE note_id = ?';
+
+/**
+ * Оставляет от заметки идентификатор и флаг (E6-S8, AC5; AD-46).
+ *
+ * `title` стирается: заголовок — производная удалённого контента, и оставить его
+ * значило бы показать в корзине текст, которого больше нет. `workspace_id` и
+ * `id` остаются: без них строка не принадлежала бы ни одному workspace, а
+ * идентификатор — единственное, что AC разрешает сохранить. Новых колонок нет:
+ * `PURGED` живёт в `lifecycle`, минимальный `raw_json` — в существующей колонке.
+ *
+ * Идемпотентна: повторная очистка уже `PURGED` строки не переписывает
+ * `updated_at` и не трогает соседние заметки.
+ */
+export async function applyPurgeInTransaction(
+  tx: SqlDriver,
+  noteId: string,
+  updatedAt: string,
+): Promise<boolean> {
+  const rows = await tx.getAll<{ lifecycle: string }>(
+    'SELECT lifecycle FROM notes WHERE id = ?',
+    [noteId],
+  );
+  const row = rows[0];
+
+  if (row === undefined || row.lifecycle === 'PURGED') {
+    return false;
+  }
+
+  await tx.run(PURGE_SNAPSHOT_SQL, [noteId]);
+  await tx.run(PURGE_TAIL_SQL, [noteId]);
+  await tx.run('UPDATE notes SET lifecycle = ?, title = NULL, raw_json = ?, updated_at = ? WHERE id = ?', [
+    'PURGED',
+    PURGED_RAW_JSON,
+    updatedAt,
+    noteId,
+  ]);
+
+  return true;
+}
+
+/**
  * Число строк workspace с тем же фильтром, что у `listByWorkspace` (AC3, AC4). *
  * Сумма всех страниц обязана совпадать с этим числом, поэтому фильтр
  * жизненного цикла здесь не отдельная опция «для удобства», а тот же
@@ -470,16 +534,22 @@ const TOMBSTONED_LIFECYCLE: NoteLifecycle = 'TOMBSTONED';
 /** Текущая версия строки: guard применения `NOTE_UPSERT` (E6-S4, AC4). */
 const SELECT_NOTE_VERSION_SQL = 'SELECT version FROM notes WHERE id = ?';
 
-/** Строка для tombstone: жизненный цикл и `raw_json`, который надо слить. */
+/** Строка для tombstone: жизненный цикл, версия и `raw_json`, который надо слить. */
 const SELECT_TOMBSTONE_ROW_SQL = 'SELECT lifecycle, raw_json FROM notes WHERE id = ?';
 
 /**
- * Применение `TOMBSTONE` (E6-S4, AC4).
+ * Применение `TOMBSTONE` (E6-S4, AC4; E6-S8, AC4).
  *
  * `title` не трогается (AD-26), новых колонок нет: `deletedAt` и `purgeAfter`
  * живут внутри `raw_json`, как и все остальные поля ответа (AD-38),
  * `updated_at` берётся из изменения. Строка для неизвестной локально заметки не
  * создаётся: `TOMBSTONE` без `NOTE_UPSERT` не подтверждает существование заметки.
+ *
+ * `version` здесь не поднимается: `TombstoneChange.version` — версия изменения, а
+ * не заметки (контрактная фикстура `noteLifecycle` удаляет и восстанавливает
+ * заметку без роста `Note.version`, `src/test/contract/pullFixtures.test.ts`).
+ * `RESTORE_NOTE` отправляет текущую версию проекции, а разошедшуюся версию
+ * разрешает существующий путь `409` (E6-S8, AC4).
  */
 const TOMBSTONE_SQL =
   'UPDATE notes SET lifecycle = ?, raw_json = ?, updated_at = ? WHERE id = ?';

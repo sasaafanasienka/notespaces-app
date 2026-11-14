@@ -1,20 +1,24 @@
-import { FlashList, type ListRenderItem, type ViewToken } from '@shopify/flash-list';
+﻿import { FlashList, type ListRenderItem, type ViewToken } from '@shopify/flash-list';
 import { useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
 import {
   NoteListRow,
   NoteListRowSkeleton,
+  formatNoteDate,
   syncNow,
   useNoteContentPrefetch,
   useNoteSyncStatus,
   useNoteSyncStates,
   useNotesList,
   type NoteProjection,
+  type NotesListMode,
 } from '@/entities/note';
 import { SessionNotice, sessionAuth, useSession } from '@/entities/session';
 import { useActiveWorkspace } from '@/entities/workspace';
 import { SignOutButton } from '@/features/auth';
+import { CreateNoteButton } from '@/features/create-note';
+import { DeleteNoteButton, RestoreNoteButton, trashItemView } from '@/features/delete-note';
 import { Box, Button, Screen, Text } from '@/shared/ui';
 import { ConflictSheet } from '@/widgets/conflict-sheet';
 
@@ -31,31 +35,45 @@ import { NotesListEmpty } from './NotesListEmpty';
 import { NotesListError } from './NotesListError';
 
 /**
- * Экран списка заметок (E2-S7, AC1–AC5).
+ * Экран списка заметок и корзины (E2-S7, E6-S8).
  *
- * Композиция трёх срезов живёт здесь, потому что только странице разрешено
+ * Композиция срезов живёт здесь, потому что только странице разрешено
  * импортировать несколько срезов одного слоя (AD-50):
  * - `entities/session` даёт состояние сессии и доступ к токену;
  * - `entities/workspace` по нему находит личный workspace и обновляет проекцию;
- * - `entities/note` читает строки этого workspace из SQLite и состояние контента.
+ * - `entities/note` читает строки этого workspace, черновики outbox и состояние
+ *   синхронизации;
+ * - `features/create-note`/`features/delete-note` — единственные инициаторы
+ *   создания, удаления и восстановления (E6-S8, AC6). Страница не импортирует
+ *   движок и не строит команды.
  *
- * Данные и строка приходят только из `@/entities/note`: страница не обращается к
- * движку хранилища и не знает про SQLite (AD-41). Список — `FlashList` 2.3.3,
- * ключ строки — `id`, догрузка — по `onEndReached`, первая страница — 50 строк.
+ * Сеть отсюда не инициируется: её запускает движок проекции внутри
+ * `useActiveWorkspace`, движок prefetch внутри `entities/note` и оркестратор
+ * сессии. Экран рисуется из SQLite (AD-24), поэтому корзина в `DEGRADED` — не
+ * ошибка, а данные с баннером.
  *
- * Состояния экрана (AC3) решает чистое ядро `model/screenState.ts`, а не JSX:
- * `loading` — не менее восьми скелетонов, `empty` — не ошибка, `error` — с
- * повтором, `DEGRADED` — баннер и данные, `REJECTED` — экран входа (его
- * показывает gate в `app/_layout.tsx`, страница в этом состоянии ничего не
- * рисует). Здесь остаётся только выбор компонента по готовому решению.
- *
- * Сеть отсюда не инициируется (AC1): её запускает движок проекции внутри
- * `useActiveWorkspace` и движок prefetch внутри `entities/note`, а список
- * читается из базы.
+ * Состояния (E6-S8, AC6) решает чистое ядро `model/screenState.ts`, а не JSX:
+ * `trash-empty` — состояние, а не ошибка, а `testID`-контракт
+ * (`notes-trash-open`, `notes-trash-list`, `note-restore`, `notes-trash-empty`)
+ * проверяется статическим стражем.
  */
 
 /** Сколько скелетонов висит в хвосте, пока читается следующая страница. */
 const LOAD_MORE_SKELETON_COUNT = 3;
+
+/**
+ * `testID`-контракт разметки (AC6).
+ *
+ * Литералы живут в странице, потому что она — разметка: срез действия не знает,
+ * как называется её кнопка, а второй словарь идентификаторов разошёлся бы с тем,
+ * что проверяет `src/test/__tests__/notesListBoundary.test.ts`.
+ */
+const NOTES_TRASH_OPEN_TEST_ID = 'notes-trash-open';
+const NOTES_TRASH_LIST_TEST_ID = 'notes-trash-list';
+const NOTES_TRASH_EMPTY_TEST_ID = 'notes-trash-empty';
+const NOTE_RESTORE_TEST_ID = 'note-restore';
+const NOTE_DELETE_TEST_ID = 'note-delete';
+const NOTE_PURGE_TEST_ID = 'note-purge';
 
 /**
  * Элемент списка: заметка либо скелетон.
@@ -65,7 +83,13 @@ const LOAD_MORE_SKELETON_COUNT = 3;
  * скролл-контейнер и добавлял работу на холодном старте.
  */
 type NotesListItem =
-  | { readonly kind: 'note'; readonly id: string; readonly note: NoteProjection }
+  | {
+      readonly kind: 'note';
+      readonly id: string;
+      readonly note: NoteProjection;
+      /** Черновик из outbox: у него нет версии, удалять нечего (E6-S8, AC1). */
+      readonly draft: boolean;
+    }
   | { readonly kind: 'skeleton'; readonly id: string };
 
 function createSkeletonItems(count: number, prefix: string): readonly NotesListItem[] {
@@ -138,6 +162,41 @@ export function NotesListPage() {
   const requestSyncNow = useCallback(() => {
     void syncNow();
   }, []);
+
+  /**
+   * Режим экрана и локальная ревизия (E6-S8, AC6).
+   *
+   * Режим — `list`/`trash`: корзина читается из той же SQLite, поэтому сеть её не
+   * ломает. Локальная ревизия растёт после каждого действия пользователя:
+   * постановка команды не меняет проекцию, и без неё строка не появилась бы или
+   * не исчезла бы до следующего pull.
+   */
+  const [mode, setMode] = useState<NotesListMode>('list');
+  const [localRevision, setLocalRevision] = useState(0);
+
+  const bumpLocalRevision = useCallback(() => {
+    setLocalRevision((value) => value + 1);
+  }, []);
+
+  const openTrash = useCallback(() => {
+    setMode('trash');
+    bumpLocalRevision();
+  }, [bumpLocalRevision]);
+
+  const closeTrash = useCallback(() => {
+    setMode('list');
+    bumpLocalRevision();
+  }, [bumpLocalRevision]);
+
+  const { rows, drafts, status, hasMore, loadingMore, error, failureKind, total, loadMore, retry } =
+    useNotesList({
+      workspaceId: workspace.workspaceId,
+      mode,
+      // Рост версии проекции перезапускает чтение: после входа и после pull
+      // строки появляются уже после того, как список прочитал пустую базу, а
+      // после действия пользователя — локальная ревизия (E6-S8, AC6).
+      revision: workspace.revision + localRevision + syncStatus.runs,
+    });
 
   /**
    * Нажатие по строке (E3-S6, AC1; E6-S6, AC7).
@@ -213,23 +272,17 @@ export function NotesListPage() {
   );
 
   // Префетч окна: заголовки появятся только из скачанного контента (AD-47).
-  // `enabled` — только `AUTHENTICATED`: в `DEGRADED` токен не обновлён (AC3).
-  const prefetch = useNoteContentPrefetch(visibleIds, {
+  // `enabled` — только `AUTHENTICATED`: в `DEGRADED` токен не обновлён (AC3), а в
+  // корзине префетча нет вовсе: `TOMBSTONED` не показывается в обычном списке и
+  // не попадает в его окно (E6-S8, AC7).
+  const prefetch = useNoteContentPrefetch(mode === 'list' ? visibleIds : [], {
     workspaceId: workspace.workspaceId,
     auth: sessionAuth,
     enabled: session.state === 'AUTHENTICATED',
     revision: workspace.revision,
   });
 
-  const { rows, status, hasMore, loadingMore, error, failureKind, total, loadMore, retry } =
-    useNotesList({
-      workspaceId: workspace.workspaceId,
-      // Рост версии проекции перезапускает чтение: после входа строки появляются
-      // уже после того, как список прочитал пустую базу (AC6, AC7).
-      revision: workspace.revision,
-    });
-
-  /** Решение «какой экран показать» — чистое ядро (AC3). */
+  /** Решение «какой экран показать» — чистое ядро (AC3, E6-S8 AC6). */
   const screen = useMemo(
     () =>
       resolveNotesListScreen({
@@ -239,8 +292,9 @@ export function NotesListPage() {
         listStatus: status,
         // Вид отказа решает, есть ли у экрана повтор (E3H-S4, AC2).
         listFailureKind: failureKind,
+        mode,
       }),
-    [session.restoring, session.state, workspace.status, status, failureKind],
+    [session.restoring, session.state, workspace.status, status, failureKind, mode],
   );
 
   /**
@@ -254,21 +308,73 @@ export function NotesListPage() {
    * `contentState` решает `entities/note`: `loaded` — заголовок есть,
    * `missing` — ещё не скачано, `unavailable` — контент недоступен без сети
    * (AD-55). Строка не ходит ни в базу, ни в сеть (AC2).
+   *
+   * Действие под строкой — из `features/*` (E6-S8, AC6): в обычном списке
+   * «Удалить», в корзине — срок очистки и действия строки. Черновик в обычном
+   * списке рисуется той же строкой: заголовка у него нет, поэтому виден
+   * плейсхолдер «тип и дата» (AD-47).
    */
   const renderItem: ListRenderItem<NotesListItem> = useCallback(
-    ({ item }) =>
-      item.kind === 'skeleton' ? (
-        <NoteListRowSkeleton />
-      ) : (
+    ({ item }) => {
+      if (item.kind === 'skeleton') {
+        return <NoteListRowSkeleton />;
+      }
+
+      // В корзине строка не открывается: удалённая заметка не редактируется, а
+      // единственные действия — «Восстановить» и явная очистка (AD-46). Нажатие
+      // увело бы в редактор и в сокет, которого у `TOMBSTONED` быть не должно.
+      const row = (
         <NoteListRow
           note={item.note}
           title={prefetch.titles.get(item.note.id)}
           contentState={prefetch.contentStateFor(item.note)}
           sync={states.states.get(item.note.id)}
-          onPress={openNote}
+          onPress={mode === 'trash' ? undefined : openNote}
         />
-      ),
-    [prefetch.titles, prefetch.contentStateFor, openNote, states.states],
+      );
+
+      if (mode === 'trash') {
+        const view = trashItemView(item.note, formatNoteDate);
+
+        return (
+          <Box>
+            {row}
+            <Box padding="md" gap="sm">
+              {view.purgeAfterLabel === null ? null : (
+                <Text variant="caption" tone="muted">
+                  {`В корзине ${view.purgeAfterLabel}`}
+                </Text>
+              )}
+              <RestoreNoteButton
+                view={view}
+                onChanged={bumpLocalRevision}
+                restoreTestID={NOTE_RESTORE_TEST_ID}
+                purgeTestID={NOTE_PURGE_TEST_ID}
+              />
+            </Box>
+          </Box>
+        );
+      }
+
+      return (
+        <Box>
+          {row}
+          {/* У черновика нет серверной версии и строки `notes`: `DELETE_NOTE`
+              против него невозможен, поэтому и кнопки удаления нет (AC1, AC3). */}
+          {item.draft ? null : (
+            <Box padding="md">
+              <DeleteNoteButton
+                noteId={item.note.id}
+                baseVersion={item.note.version}
+                onChanged={bumpLocalRevision}
+                testID={NOTE_DELETE_TEST_ID}
+              />
+            </Box>
+          )}
+        </Box>
+      );
+    },
+    [mode, prefetch.titles, prefetch.contentStateFor, openNote, states.states, bumpLocalRevision],
   );
 
   const items = useMemo<readonly NotesListItem[]>(() => {
@@ -276,22 +382,28 @@ export function NotesListPage() {
       return createSkeletonItems(screen.skeletonCount, 'first');
     }
 
-    const notes = rows.map<NotesListItem>((note) => ({
+    // Черновики идут первыми: они ещё не имеют `updated_at` в проекции, а
+    // пользователь только что их создал (E6-S8, AC1).
+    const draftRows = mode === 'list' ? drafts : [];
+    const draftIds = new Set(draftRows.map((draft) => draft.id));
+    const noteRows = mode === 'list' ? [...draftRows, ...rows] : rows;
+    const notes = noteRows.map<NotesListItem>((note) => ({
       kind: 'note',
       id: note.id,
       note,
+      draft: draftIds.has(note.id),
     }));
 
     // Скелетоны — только в хвосте и только во время догрузки.
     return loadingMore ? [...notes, ...LOAD_MORE_SKELETONS] : notes;
-  }, [rows, screen.kind, screen.skeletonCount, loadingMore]);
+  }, [drafts, mode, rows, screen.kind, screen.skeletonCount, loadingMore]);
 
   const handleEndReached = useCallback(() => {
     loadMore();
   }, [loadMore]);
 
   const footer = useMemo(() => {
-    if (error === null || screen.kind !== 'list') {
+    if (error === null || (screen.kind !== 'list' && screen.kind !== 'trash-list')) {
       return null;
     }
 
@@ -347,13 +459,21 @@ export function NotesListPage() {
     return null;
   }
 
+  const inTrash = mode === 'trash';
+  const totalLabel =
+    total === null
+      ? 'Локальная база'
+      : inTrash
+        ? `В корзине: ${total}`
+        : `Всего: ${total}`;
+
   return (
     <Screen testID="notes-list-screen">
       <Box padding="md" gap="sm">
         <Box className="flex-row" justify="between" align="center">
-          <Text variant="title">Заметки</Text>
+          <Text variant="title">{inTrash ? 'Корзина' : 'Заметки'}</Text>
           <Text variant="caption" tone="muted" testID="notes-list-total">
-            {total === null ? 'Локальная база' : `Всего: ${total}`}
+            {totalLabel}
           </Text>
         </Box>
         {/* Явный выход живёт в `features/auth` (AC4): только `AUTHENTICATED`/
@@ -368,6 +488,24 @@ export function NotesListPage() {
             изменения недоступны: баннер приходит из `entities/session`. */}
         {screen.showDegradedBanner ? <SessionNotice /> : null}
         {refreshBanner}
+        {/* Действия экрана (E6-S8, AC6): создание — только `features/create-note`,
+            корзина — режим того же экрана. Кнопки не инициируют движок сами:
+            команды строят срезы действий. */}
+        <Box className="flex-row justify-between items-center" gap="sm">
+          {inTrash ? (
+            <Text variant="caption" tone="muted">
+              Удалённые заметки хранятся до срока очистки
+            </Text>
+          ) : (
+            <CreateNoteButton
+              workspaceId={workspace.workspaceId}
+              onCreated={bumpLocalRevision}
+            />
+          )}
+          <Button size="sm" onPress={inTrash ? closeTrash : openTrash} testID={NOTES_TRASH_OPEN_TEST_ID}>
+            {inTrash ? 'К заметкам' : 'Корзина'}
+          </Button>
+        </Box>
         {/* Индикатор и жест синхронизации (E6-S7, AC3): текст и доступность
             кнопки решает чистая модель, а не JSX. */}
         <Box className="flex-row justify-between items-center" gap="sm">
@@ -403,6 +541,16 @@ export function NotesListPage() {
         />
       ) : screen.kind === 'empty' ? (
         <NotesListEmpty />
+      ) : screen.kind === 'trash-empty' ? (
+        // Пустая корзина — состояние, а не ошибка (E6-S8, AC6): нет ни повтора,
+        // ни красного текста, только объяснение и `testID`.
+        <Box padding="lg" gap="sm" align="center" testID={NOTES_TRASH_EMPTY_TEST_ID}>
+          <Text variant="title">Корзина пуста</Text>
+          <Text variant="caption" tone="muted">
+            Удалённые заметки появятся здесь и будут доступны для восстановления до
+            срока, который называет сервер.
+          </Text>
+        </Box>
       ) : screen.kind === 'restart-required' ? (
         // База новее приложения (E3H-S4, AC2): прямо про перезапуск, без кнопки —
         // повторять нечего, и `retry` контроллера открытие снова не зовёт.
@@ -414,7 +562,7 @@ export function NotesListPage() {
       ) : screen.kind === 'error' ? (
         <NotesListError
           testID="notes-list-error"
-          title="Не удалось прочитать заметки"
+          title={inTrash ? 'Не удалось прочитать корзину' : 'Не удалось прочитать заметки'}
           message={error ?? 'База не ответила.'}
           onRetry={retry}
           retryTestID="notes-list-retry"
@@ -431,7 +579,7 @@ export function NotesListPage() {
             onViewableItemsChanged={handleViewableItemsChanged}
             viewabilityConfig={VIEWABILITY_CONFIG}
             ListFooterComponent={footer}
-            testID="notes-list"
+            testID={inTrash ? NOTES_TRASH_LIST_TEST_ID : 'notes-list'}
           />
         </Box>
       )}

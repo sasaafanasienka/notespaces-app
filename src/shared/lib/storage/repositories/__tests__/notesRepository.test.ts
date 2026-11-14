@@ -656,8 +656,17 @@ describe('storage public API', () => {
     // слияния полей tombstone (`mergeTombstone`). Это не «на будущее»: у каждого
     // есть потребитель в `shared/lib/sync/changes.ts`, а страница и курсор
     // обязаны писаться одной транзакцией.
+    //
+    // Переписано в E6-S8: корзина читается отдельной выборкой `TOMBSTONED`
+    // (`listByLifecycle`), очистка по сигналу сервера пишет строку и удаляет
+    // контент в транзакции страницы pull (`applyPurgeInTransaction`), а
+    // `UNSUPPORTED` нужен списку, чтобы тип черновика из outbox не подменялся
+    // известным значением (AD-38). Все три — с потребителями в `entities/note`
+    // и `sync/notes.ts`, не «на будущее».
     expect(Object.keys(storageApi).sort()).toEqual([
       'SchemaNewerThanAppError',
+      'UNSUPPORTED',
+      'applyPurgeInTransaction',
       'applyTombstone',
       'count',
       'forgetRejectedAppDatabase',
@@ -665,6 +674,7 @@ describe('storage public API', () => {
       'isSchemaNewerThanAppError',
       'listAfter',
       'listByIds',
+      'listByLifecycle',
       'listByWorkspace',
       'mergeTombstone',
       'openAppDatabase',

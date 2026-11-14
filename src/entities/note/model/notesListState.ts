@@ -24,13 +24,18 @@ import {
   count,
   forgetRejectedAppDatabase,
   isSchemaNewerThanAppError,
+  listByLifecycle,
   listByWorkspace,
   openAppDatabase,
+  UNSUPPORTED,
+  type Db,
   type NoteProjection,
 } from '@/shared/lib/storage';
+import { listDrafts, listPendingDeleteIds, type NoteDraft } from '@/shared/lib/sync';
 import {
   NOTES_PAGE_SIZE,
   type NotesListFailureKind,
+  type NotesListMode,
   type NotesListState,
   type NotesPageLoader,
   type NotesPageRequest,
@@ -48,6 +53,7 @@ export function createInitialNotesListState(): NotesListState {
   return {
     status: 'loading',
     rows: [],
+    drafts: [],
     cursor: null,
     hasMore: false,
     loadingMore: false,
@@ -65,6 +71,13 @@ export type NotesListAction =
       readonly type: 'pageLoaded';
       readonly rows: readonly NoteProjection[];
       readonly nextCursor: string | null;
+      /**
+       * Черновики outbox с первой страницей (E6-S8, AC1).
+       *
+       * `undefined` — «страница их не приносила»: догрузка не переписывает уже
+       * показанные черновики, а новая первая страница приходит со своим набором.
+       */
+      readonly drafts?: readonly NoteProjection[];
     }
   | { readonly type: 'totalLoaded'; readonly total: number | null }
   | {
@@ -145,6 +158,7 @@ export function notesListReducer(
         ...state,
         status: 'loading',
         rows: [],
+        drafts: [],
         cursor: null,
         hasMore: false,
         loadingMore: false,
@@ -164,8 +178,9 @@ export function notesListReducer(
       const rows = appendUniqueRows(state.rows, action.rows);
 
       return {
-        status: rows.length === 0 ? 'empty' : 'ready',
+        status: rows.length === 0 && (action.drafts ?? state.drafts).length === 0 ? 'empty' : 'ready',
         rows,
+        drafts: action.drafts ?? state.drafts,
         cursor: action.nextCursor,
         hasMore: action.nextCursor !== null,
         loadingMore: false,
@@ -223,6 +238,8 @@ export interface NotesListControllerOptions {
   readonly loadPage: NotesPageLoader;
   readonly loadTotal: NotesTotalLoader;
   readonly pageSize?: number;
+  /** Режим выборки; по умолчанию `list` (E6-S8, AC6). */
+  readonly mode?: NotesListMode;
   /**
    * Забыть запомненный отказ открытия базы (E3H-S4, AC1).
    *
@@ -289,12 +306,18 @@ export function createNotesListController(
         workspaceId: options.workspaceId,
         cursor,
         limit: pageSize,
+        mode: options.mode ?? 'list',
       } satisfies NotesPageRequest);
 
       // Страница уходит в состояние сразу, до `count`: подпись «Всего» не
       // должна задерживать первый кадр со списком (AC9 — холодный старт).
       dispatch(
-        { type: 'pageLoaded', rows: page.rows, nextCursor: page.nextCursor },
+        {
+          type: 'pageLoaded',
+          rows: page.rows,
+          nextCursor: page.nextCursor,
+          drafts: page.drafts,
+        },
         ticket,
       );
 
@@ -428,24 +451,93 @@ export function createNotesListController(
  * то, что делает приложение, а не его копию. Страница сюда не обращается (AD-50),
  * её дверь — хук `useNotesList`.
  */
-export function createWorkspaceNotesList(workspaceId: string): NotesListController {
+export function createWorkspaceNotesList(
+  workspaceId: string,
+  mode: NotesListMode = 'list',
+  openDatabase: () => Promise<Pick<Db, 'driver'>> = openAppDatabase,
+): NotesListController {
   return createNotesListController({
     workspaceId,
+    mode,
     loadPage: async (request) => {
-      const db = await openAppDatabase();
+      const db = await openDatabase();
 
-      return listByWorkspace(db.driver, request.workspaceId, {
+      if (request.mode === 'trash') {
+        return listByLifecycle(db.driver, request.workspaceId, 'TOMBSTONED', {
+          limit: request.limit,
+          cursor: request.cursor,
+        });
+      }
+
+      const page = await listByWorkspace(db.driver, request.workspaceId, {
         limit: request.limit,
         cursor: request.cursor,
       });
+
+      // Черновики и скрытие — только на первой странице: это свойства списка, а
+      // не страницы, и при догрузке они уже показаны (E6-S8, AC1, AC3).
+      if (request.cursor !== null) {
+        return page;
+      }
+
+      const [drafts, hiddenIds] = await Promise.all([
+        listDrafts(db.driver, request.workspaceId),
+        listPendingDeleteIds(db.driver, request.workspaceId),
+      ]);
+
+      const hidden = new Set(hiddenIds);
+      const rows = page.rows.filter((row) => !hidden.has(row.id));
+      const rowIds = new Set(rows.map((row) => row.id));
+
+      return {
+        ...page,
+        rows,
+        drafts: drafts
+          .filter((draft) => !rowIds.has(draft.noteId))
+          .map(toDraftProjection),
+      };
     },
     loadTotal: async (id) => {
-      const db = await openAppDatabase();
+      const db = await openDatabase();
 
-      return count(db.driver, id);
+      if (mode === 'trash') {
+        return count(db.driver, id, { lifecycle: 'TOMBSTONED' });
+      }
+
+      const [total, hiddenIds] = await Promise.all([
+        count(db.driver, id),
+        listPendingDeleteIds(db.driver, id),
+      ]);
+
+      // Скрытая строка всё ещё `READY` в базе, но в списке её нет: подпись
+      // «Всего» обязана совпадать с тем, что видно (AC6).
+      return Math.max(0, total - hiddenIds.length);
     },
     // Только запомненный отказ: живое соединение операция не трогает (AD-25).
     forgetRejectedDatabase: forgetRejectedAppDatabase,
     pageSize: NOTES_PAGE_SIZE,
   });
+}
+
+/**
+ * Черновик outbox в форме строки списка (E6-S8, AC1).
+ *
+ * `title: null` — контент ещё не подтверждён, поэтому строка показывает
+ * плейсхолдер «тип и дата» (AD-47), а не пустой заголовок. `updatedAt` — момент
+ * создания из `yjs_snapshot.last_used_at`: колонки времени в outbox нет (AR1).
+ * `version: 0` — намерение не имеет серверной версии; `noteGeneration` — 1, как у
+ * созданного документа.
+ */
+function toDraftProjection(draft: NoteDraft): NoteProjection {
+  return {
+    id: draft.noteId,
+    workspaceId: draft.workspaceId,
+    type: draft.noteType === 'TEXT' || draft.noteType === 'CHECKLIST' ? draft.noteType : UNSUPPORTED,
+    lifecycle: 'READY',
+    noteGeneration: draft.generation,
+    version: 0,
+    updatedAt: new Date(draft.createdAtMs).toISOString(),
+    title: null,
+    rawJson: '{}',
+  };
 }

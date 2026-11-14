@@ -20,6 +20,15 @@ export type { NoteProjection, NoteTypeValue } from '@/shared/lib/storage';
 export const NOTES_PAGE_SIZE = 50;
 
 /**
+ * Режим экрана: обычный список или корзина (E6-S8, AC6).
+ *
+ * Режим — часть запроса к локальной базе, а не фильтр в JSX: список показывает
+ * `READY` и черновики, корзина — `TOMBSTONED`. `PURGING`/`PURGED` не показывает
+ * ни один из них (AD-46).
+ */
+export type NotesListMode = 'list' | 'trash';
+
+/**
  * Пустое состояние списка, когда workspace ещё не известен (E2-S3, AC5).
  *
  * `workspaceId: null` означает «список не может читаться»: запроса к базе нет
@@ -29,6 +38,7 @@ export const NOTES_PAGE_SIZE = 50;
 export const EMPTY_NOTES_LIST_STATE: NotesListState = {
   status: 'empty',
   rows: [],
+  drafts: [],
   cursor: null,
   hasMore: false,
   loadingMore: false,
@@ -63,6 +73,14 @@ export interface NotesListState {
   readonly status: NotesListStatus;
   /** Уже прочитанные строки в порядке `updated_at DESC, id DESC` (AC5). */
   readonly rows: readonly NoteProjection[];
+  /**
+   * Черновики из outbox, которых ещё нет в `notes` (E6-S8, AC1).
+   *
+   * Отдельное поле, а не строки внутри `rows`: проекция — подтверждённое, а
+   * черновик — намерение (AD-24). Список показывает и то, и другое, но `total`
+   * и курсор относятся только к проекции.
+   */
+  readonly drafts: readonly NoteProjection[];
   /** Курсор следующей страницы; `null` — страниц больше нет или она не прочитана. */
   readonly cursor: string | null;
   /** Есть ли ещё страницы: `true`, пока `cursor !== null` (AC5). */
@@ -94,10 +112,18 @@ export interface NotesPageRequest {
   readonly workspaceId: string;
   readonly cursor: string | null;
   readonly limit: number;
+  /** Режим выборки: `list` — `READY`, `trash` — `TOMBSTONED` (E6-S8, AC6). */
+  readonly mode?: NotesListMode;
 }
 
+/** Страница вместе с черновиками первой страницы (E6-S8, AC1). */
+export type NotesPageResult = NotesPage & {
+  /** Черновики outbox; приходят только с первой страницей (`cursor === null`). */
+  readonly drafts?: readonly NoteProjection[];
+};
+
 /** Загрузчик страницы: узкая точка подмены репозитория в тестах (AC8). */
-export type NotesPageLoader = (request: NotesPageRequest) => Promise<NotesPage>;
+export type NotesPageLoader = (request: NotesPageRequest) => Promise<NotesPageResult>;
 
 /** Загрузчик общего числа строк; отказ не роняет список (AC8). */
 export type NotesTotalLoader = (workspaceId: string) => Promise<number>;
@@ -121,6 +147,13 @@ export interface NotesListResult extends NotesListState {
 export interface UseNotesListOptions {
   /** Workspace, чьи строки читаются; `null` — читать нечего (AC5). */
   readonly workspaceId: string | null;
+  /**
+   * Режим: обычный список или корзина (E6-S8, AC6).
+   *
+   * Смена режима — новый контроллер и новое чтение с первой страницы: курсор
+   * одной выборки недействителен для другой.
+   */
+  readonly mode?: NotesListMode;
   /**
    * Версия локальной проекции (E2-S3, AC6, AC7).
    *

@@ -1,0 +1,102 @@
+E6-S8 — создать, удалить, восстановить: черновик из outbox и корзина
+=====================================================================
+
+Дата: 2026-11-14
+Стори: E6-S8 (spec: _bmad-output/implementation-artifacts/spec-e6-s8-create-delete-restore-and-trash.md)
+Baseline: 0abb896901089f3573a1059de22d09d88c90b5da
+Стенд: Windows, PowerShell 5.1.26100.9444, Node (nvm4w), yjs 13.6.33, vitest 5.1.0
+Сеть, эмулятор и устройство не использовались: HTTP — FakeTransport/FakeWebSocket,
+реальная SQLite во временном каталоге, WebView не поднимается.
+
+1. Гейты (все код 0)
+--------------------
+
+npx tsc --noEmit
+  код 0, без вывода
+
+npx oxlint
+  код 0, "Found 0 warnings and 0 errors", 413 файлов, 97 правил
+
+npx steiger ./src
+  код 0, "No problems found!" (local/pages-no-shared-lib не ослаблен; точечно снят
+  fsd/insignificant-slice для src/features/create-note и src/features/delete-note —
+  AC6 требует именно эти срезы действий, слить их со страницей нельзя)
+
+npx vitest run
+  код 0, Test Files 157 passed (157), Tests 1750 passed (1750)
+
+npm run ci
+  код 0 (typecheck + lint + steiger + test), 157 файлов / 1750 тестов
+
+Прирост относительно HEAD 0abb896 (151 файл / 1693 теста): +6 файлов, +57 тестов.
+
+2. Точечные прогоны из раздела «Проверка» стори
+-----------------------------------------------
+
+npx vitest run src/shared/lib/sync/__tests__/notesLifecycle.test.ts        -> 18 passed (18)
+npx vitest run src/entities/note/model/__tests__/notesListDrafts.test.ts   -> 4 passed (4)
+npx vitest run src/pages/notes-list/model/__tests__/screenState.test.ts    -> 41 passed (41)
+npx vitest run src/test/contract                                          -> 23 passed (23), 4 файла
+
+Дополнительно:
+npx vitest run src/entities/note/model/__tests__/notesListTrash.test.ts    -> 4 passed (4)
+npx vitest run src/features/create-note                                    -> 6 passed (6)
+npx vitest run src/features/delete-note                                    -> 9 passed (9)
+npx vitest run src/test/__tests__/notesListBoundary.test.ts                -> 7 passed (7)
+npx vitest run src/entities/note/model/__tests__/noteSession.test.ts       -> 64 passed (64)
+npx vitest run src/entities/note/model/__tests__/notesSync.test.ts         -> 8 passed (8)
+
+3. Статические проверки разметки и границ
+------------------------------------------
+
+Select-String -Path src\shared\lib\sync\__tests__\notesLifecycle.test.ts
+  -Pattern 'CREATE_NOTE|DELETE_NOTE|RESTORE_NOTE|TOMBSTONE|purgeAfter'
+  -> 32 совпадения
+
+Select-String -Path src\pages\notes-list\ui\NotesListPage.tsx
+  -Pattern 'notes-trash-open|notes-trash-list|note-restore|notes-trash-empty'
+  -> 5 совпадений (4 testID + перечень в шапке модуля)
+
+git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+  -> пусто
+git status --porcelain -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+  -> пусто
+
+4. Сквозной сценарий (значения без контента, AD-39)
+----------------------------------------------------
+
+noteId:   01JNOTE00000000000000E2E
+workspaceId: 01JWORKSPACE0000000000000A (тестовая фикстура)
+commandId: CREATE_NOTE -> APPLIED, DELETE_NOTE -> APPLIED, RESTORE_NOTE -> APPLIED
+lifecycle: (нет строки) -> READY -> TOMBSTONED -> READY
+drafts:    1 -> 0 (черновик исчез после NOTE_UPSERT)
+trash:     TOMBSTONED 1, purgeAfter 2026-12-14T11:00:00.000Z (из изменения, не вычислен)
+cursor:    cursor-0 -> cursor-1 -> cursor-2 -> cursor-3
+outbox:    ровно 3 строки (по одной каждого типа), все APPLIED — ни одна не отправлена дважды
+notes:     строка появилась только после NOTE_UPSERT, до него 0 строк
+
+5. Отдельные доказательства AC
+------------------------------
+
+AC1: одна эксклюзивная транзакция (recordingDriver.transactions === 1); падение на
+     вставке outbox откатывает снапшот (0 строк в обеих таблицах); рестарт на том же
+     файле сохраняет документ и команду; повтор с тем же noteId даёт тот же commandId.
+AC2: черновик открывается из локального документа, realtime.open не вызван,
+     downloadContent не вызван; тикет для открытого черновика не запрашивается
+     (ticketFailures = 0); чужая schemaVersion = 2 -> applyNoteContent.ok = false,
+     снапшот побайтово прежний.
+AC3: DELETE_NOTE.baseVersion = version из проекции; строка скрыта на
+     PENDING/IN_FLIGHT/APPLIED; TOMBSTONE -> lifecycle TOMBSTONED и purgeAfter
+     внутри raw_json; «Всего» уменьшается на скрытую строку.
+AC4: RESTORE_NOTE.baseVersion = версия из проекции; повтор не создаёт вторую команду;
+     CONFLICT -> conflict/refreshVersion, GONE -> gone, прочее -> unsupported.
+AC5: NOTE_UPSERT PURGING -> lifecycle PURGED, title NULL, raw_json = {"lifecycle":"PURGED"},
+     0 строк yjs_snapshot/yjs_updates, соседняя заметка READY, курсор cursor-1;
+     повторная очистка идемпотентна и не трогает соседей.
+AC6: testID notes-trash-open/notes-trash-list/note-restore/notes-trash-empty в странице;
+     пустая корзина -> trash-empty без повтора; DEGRADED -> trash-list + баннер;
+     страница и виджеты без импортов shared/lib; heroui-native только в shared/ui.
+AC7: заметка с DELETE_NOTE в outbox не кандидат на вытеснение (контроль: без команды
+     кандидат есть); черновик не попадает в окно prefetch (targets = []).
+AC8: гейты 0; контрактные фикстуры (включая noteLifecycle) в общем прогоне; границы
+     без diff; в evidence нет текста, payload, base64, тикетов и токенов.

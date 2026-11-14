@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Применение страницы change feed: классификация, дедупликация и запись
  * (E6-S4, E6-S5; AD-7, AD-25, AD-30, AD-32, AD-38).
  *
@@ -42,6 +42,7 @@ import {
   type AccessRevokedOutcome,
   type PreparedAccessRevoked,
 } from './purge';
+import { purgeNoteInTransaction } from './notes';
 import { writeSyncStateInTransaction } from './state';
 
 /**
@@ -374,8 +375,18 @@ export function classifyPage(changes: readonly SyncChange[]): PagePlan {
 export async function applyNoteUpsert(
   tx: SqlDriver,
   entry: Extract<ChangeClass, { readonly kind: 'note-upsert' }>,
+  options: { readonly now?: () => number } = {},
 ): Promise<{ readonly written: boolean; readonly existed: boolean }> {
-  return upsertProjectionNote(tx, entry.note);
+  const outcome = await upsertProjectionNote(tx, entry.note);
+
+  // `PURGING` — серверный сигнал очистки (E6-S8, AC5; AD-46): заметка больше не
+  // редактируется и не показывается, а её контент удаляется той же транзакцией
+  // страницы. Своего таймера у клиента нет — сигнал и есть основание.
+  if (entry.note.lifecycle === 'PURGING') {
+    await purgeNoteInTransaction(tx, entry.note.id, options.now);
+  }
+
+  return outcome;
 }
 
 /**
@@ -534,7 +545,7 @@ export async function applyPageInTransaction(
             continue;
           }
 
-          const outcome = await applyNoteUpsert(tx, entry);
+          const outcome = await applyNoteUpsert(tx, entry, { now: input.now });
           if (outcome.written) applied += 1;
           else ignored += 1;
           continue;

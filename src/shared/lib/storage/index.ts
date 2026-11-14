@@ -18,11 +18,13 @@ export { forgetRejectedAppDatabase, openAppDatabase } from './db/openDatabase';
 export { isSchemaNewerThanAppError, SchemaNewerThanAppError } from './db/driver';
 export type { Db, SqlDriver, SqlValue } from './db/driver';
 export {
+  applyPurgeInTransaction,
   applyTombstone,
   count,
   insertMany,
   listAfter,
   listByIds,
+  listByLifecycle,
   listByWorkspace,
   mergeTombstone,
   upsertMany,
@@ -30,16 +32,17 @@ export {
   type ProjectionWriteOutcome,
   type TombstoneInput,
 } from './repositories/notesRepository';
-export type {
-  CountNotesOptions,
-  ListNotesOptions,
-  NoteInput,
-  NoteLifecycle,
-  NoteLifecycleValue,
-  NoteProjection,
-  NoteType,
-  NoteTypeValue,
-  NotesAnchor,
-  NotesPage,
-  UnsupportedValue,
+export {
+  UNSUPPORTED,
+  type CountNotesOptions,
+  type ListNotesOptions,
+  type NoteInput,
+  type NoteLifecycle,
+  type NoteLifecycleValue,
+  type NoteProjection,
+  type NoteType,
+  type NoteTypeValue,
+  type NotesAnchor,
+  type NotesPage,
+  type UnsupportedValue,
 } from './repositories/types';

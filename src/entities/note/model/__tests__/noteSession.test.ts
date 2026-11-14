@@ -342,6 +342,28 @@ describe('createNoteSession: локальные данные раньше сет
     expect(harness.documents).toHaveLength(1);
   });
 
+  it('черновик открывается из локального документа без тикета и сокета (E6-S8, AC2)', async () => {
+    const harness = createHarness({ note: { ...NOTE, draft: true } });
+
+    await harness.controller.activate(activation());
+
+    const view = harness.controller.getView();
+    // Документ и его содержимое — из локального снапшота, созданного CREATE_NOTE.
+    expect(view.phase).toBe('ready');
+    expect(view.hasDocument).toBe(true);
+    expect(view.title).toBe('Заголовок');
+    expect(harness.documents).toHaveLength(1);
+
+    // AD-28: до READY тикет не запрашивается и сокет не открывается. Тикет в
+    // этом тесте тоже не должен быть востребован ни разу.
+    expect(harness.realtime.opens).toEqual([]);
+    expect(harness.realtime.trace).toEqual([]);
+    expect(view.connection).toBe('offline');
+
+    // Контент не скачивается: серверной заметки ещё нет.
+    expect(harness.downloads).not.toHaveBeenCalled();
+  });
+
   it('открывает ровно один сокет на пару и отражает статус движка', async () => {
     const harness = createHarness();
 

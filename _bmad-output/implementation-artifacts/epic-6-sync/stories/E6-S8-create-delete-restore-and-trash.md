@@ -2,7 +2,7 @@
 story: E6-S8
 epic: E6
 title: "Создать, удалить, восстановить: черновик из outbox и корзина"
-status: ready
+status: done
 baseline_commit: f10f4dfae1504f88596620e01170b7c7ba185aa5
 depends_on: [E6-S7]
 ad: [AD-19, AD-24, AD-26, AD-28, AD-46, AD-50, AD-54, AD-55]
@@ -215,16 +215,83 @@ git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.
 
 ## Задачи (чеклист)
 
-- [ ] `createNote`: ULID, локальный `Y.Doc` v1, `yjs_snapshot`, `CREATE_NOTE` — одной транзакцией; `notes` не пишется.
-- [ ] Список показывает черновик из outbox; `useOpenNote` открывает черновик; тикета до `READY` нет.
-- [ ] `APPLIED` + `NOTE_UPSERT`: строка в `notes`, черновик исчезает, слияние документа, серверная `meta`
+- [x] `createNote`: ULID, локальный `Y.Doc` v1, `yjs_snapshot`, `CREATE_NOTE` — одной транзакцией; `notes` не пишется.
+- [x] Список показывает черновик из outbox; `useOpenNote` открывает черновик; тикета до `READY` нет.
+- [x] `APPLIED` + `NOTE_UPSERT`: строка в `notes`, черновик исчезает, слияние документа, серверная `meta`
       авторитетна, чужая схема — read-only.
-- [ ] `deleteNote`: `baseVersion`, скрытие из списка, корзина по `TOMBSTONE`, `purgeAfter` из изменения.
-- [ ] `restoreNote`: текущая `baseVersion`, возврат в список, типизированные `409`/`410`.
-- [ ] `PURGING`/`PURGED`: без редактирования и списков, очистка по сигналу/явному действию, только id+флаг.
-- [ ] Корзина: режим, число, пустое состояние, `testID`, чистый `screenState`, статический страж.
-- [ ] Черновик не вытесняется и не перезаписывается prefetch.
-- [ ] Сквозной сценарий create → delete → trash → restore в тесте; фикстуры `noteLifecycle`; `npm run ci` = 0.
-- [ ] Гейты 0; границы без diff. Коммит `feat(E6-S8): …` делает разработчик стори.
+- [x] `deleteNote`: `baseVersion`, скрытие из списка, корзина по `TOMBSTONE`, `purgeAfter` из изменения.
+- [x] `restoreNote`: текущая `baseVersion`, возврат в список, типизированные `409`/`410`.
+- [x] `PURGING`/`PURGED`: без редактирования и списков, очистка по сигналу/явному действию, только id+флаг.
+- [x] Корзина: режим, число, пустое состояние, `testID`, чистый `screenState`, статический страж.
+- [x] Черновик не вытесняется и не перезаписывается prefetch.
+- [x] Сквозной сценарий create → delete → trash → restore в тесте; фикстуры `noteLifecycle`; `npm run ci` = 0.
+- [x] Гейты 0; границы без diff. Коммит `feat(E6-S8): …` делает разработчик стори.
 
 ## Отчёт по сборке
+## Отчёт по сборке
+
+**Сделано (2026-11-14, baseline `0abb896901089f3573a1059de22d09d88c90b5da`).**
+
+- `src/shared/lib/sync/notes.ts` — новый движок жизненного цикла: `createNote` (одна эксклюзивная
+  транзакция: документ v1 → `yjs_snapshot` → `CREATE_NOTE`, идемпотентно по `noteId`), `deleteNote`
+  (`baseVersion` из проекции, повтор не дублирует команду), `restoreNote` (текущая версия, только
+  `TOMBSTONED`), `listDrafts` (черновик исчезает с появлением строки `notes`), `listPendingDeleteIds`
+  (скрытие только `READY` + `PENDING`/`IN_FLIGHT`/`APPLIED`), `readDraftNote`, `purgeNote` /
+  `purgeNoteInTransaction`, типизация `409`/`410` и `applyRejectedNoteCommands` (очистка по `GONE`).
+  Байты команды собираются один раз (`buildOutboxCommand`), payload не редактируется (AD-29).
+- `src/shared/lib/content/document/create.ts` (+ экспорт `writeInitialSnapshotInTransaction` и
+  `readNoteSnapshotMeta` из `content/index.ts`) — локальный документ v1 пишет контентный слой, а не
+  `sync`: одна транзакция вызывающего, без второго сборщика документа (AD-43).
+- `notesRepository`: `listByLifecycle` (корзина) и `applyPurgeInTransaction` (id, флаг `PURGED`, без
+  заголовка, `raw_json` минимален); новых колонок и миграций нет. `applyTombstone` не тронут.
+- `sync/changes.ts`: `NOTE_UPSERT` с `lifecycle = 'PURGING'` вычищает контент и ставит `PURGED` в той же
+  транзакции страницы — серверный сигнал AD-46, своего таймера нет.
+- `entities/note`: режим `list`/`trash` в `useNotesList`/`notesListState`, черновики из outbox,
+  вычитание скрываемых из «Всего», `noteSession` флаг `draft` (без тикета и сокета до `READY`),
+  `useOpenNote` открывает черновик из `readDraftNote`, `notesSyncPorts` не запрашивает тикет для
+  не-`READY` и исполняет `410` сразу после push.
+- `features/create-note`, `features/delete-note` — единственные инициаторы создания/удаления: чистое
+  ядро состояний, `formatPurgeAfter` (форматер даты приходит от страницы), `trashItemView`,
+  типизация `409`/`410`, кнопки и явное «удалить навсегда».
+- `pages/notes-list`: вход в корзину, кнопки действий, `testID` `notes-trash-open`/`notes-trash-list`/
+  `note-restore`/`notes-trash-empty`, решения — в `screenState` (`trash-empty`/`trash-list`).
+- Тесты: `notesLifecycle` (18, включая сквозной сценарий), `notesListDrafts` (4), `notesListTrash` (4),
+  `screenState` (+6), `createNoteState` (6), `deleteNoteState` (9), `notesListBoundary` (7),
+  дополнения в `noteSession`/`notesSync`/`notesListState`/`useNotesList`/`notesRepository`.
+
+**Переписанные старые ожидания (и почему).**
+
+- `notesListState.test.ts` — начальное состояние содержит `drafts: []`: у списка появились черновики outbox.
+- `useNotesList.test.ts` — запрос страницы несёт `mode: 'list'`: иначе корзина могла молча прочитать `READY`.
+- `notesSync.test.ts` — тикет для отказа требует строки проекции: тикет теперь только для `READY` (AC2).
+- `notesRepository.test.ts` — публичная поверхность storage выросла на `listByLifecycle`,
+  `applyPurgeInTransaction`, `UNSUPPORTED`; у каждого есть потребитель, «на будущее» ничего нет.
+
+**Гейты (все код 0).** `npx tsc --noEmit`; `npx oxlint` (413 файлов, 0/0); `npx steiger ./src`
+(`No problems found!`); `npx vitest run` — **157 файлов / 1750 тестов**; `npm run ci` — 0.
+Прирост к HEAD: +6 файлов, +57 тестов (было 151 / 1693). Точечные прогоны: `notesLifecycle` 18,
+`notesListDrafts` 4, `screenState` 41, `src/test/contract` 4 файла / 23 теста.
+Границы `contracts/`, `ARCHITECTURE-SPINE.md`, `transport.ts`, `src/protocol/`, `package.json` — без diff.
+Evidence: `_bmad-output/implementation-artifacts/evidence/E6-S8-lifecycle-gates.txt`.
+
+**Отклонения от файлового списка стори (не от AC).**
+
+1. `listDrafts`/`listPendingDeleteIds` живут в `sync/notes.ts`, а не в `notesRepository`: `storage` не
+   может импортировать `sync` без цикла, а outbox — собственность `sync` (AD-29). Наблюдаемое
+   поведение совпадает: черновик — строка outbox, которой нет в `notes`.
+2. Документ v1 и запись снапшота вынесены в `content/document/create.ts`, а `readSnapshotMeta`
+   опубликован как `readNoteSnapshotMeta`: форма документа — собственность контента (AD-43).
+3. `noteSession.ts` получил флаг `draft` (файла нет в списке стори): без него открытие черновика
+   запрашивало бы тикет и открывало сокет, что AC2 запрещает.
+4. `steiger.config.ts` — точечно снят `fsd/insignificant-slice` для `features/create-note` и
+   `features/delete-note`: AC6 требует именно эти срезы, а правило предлагает слить их со страницей,
+   то есть импортировать `shared/lib` в `pages` (запрещено AD-50). `local/pages-no-shared-lib` не ослаблен.
+5. `notesSyncPorts.ts` (S7) получил фильтр «тикет только для `READY`» и обёртку push для `410` — иначе
+   AC2/AC4 нечем исполнить; сам движок S7 не менялся.
+
+**Ревью.** Субагенты недоступны (глубина 0), поэтому три слоя проведены саморевью по диффу 206,9 КБ
+(14 находок, минимум 10 по формуле): 8 исправлены (`patch`), 3 отложены (`defer` → `deferred-work.md`),
+3 отклонены: две `false` с опровержением и одна `low` как не окупающая сложность. Таблица вердиктов — в `## Review Triage Log` спеки.
+
+**Открытые вопросы.** Нет противоречий спине или контракту. Отложены: реактивное открытие сокета после
+подтверждения черновика, отказ от `REJECTED`-черновика, повтор очистки по `410` при отказе базы.

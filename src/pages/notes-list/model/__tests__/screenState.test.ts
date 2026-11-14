@@ -534,3 +534,71 @@ describe('индикатор синхронизации (E6-S7, AC3)', () => {
     expect(view.canSync).toBe(true);
   });
 });
+describe('корзина: режим экрана (E6-S8, AC6; AD-46)', () => {
+  const base = {
+    restoring: false,
+    sessionState: 'AUTHENTICATED' as const,
+    workspaceStatus: 'ready' as const,
+    listFailureKind: null,
+  };
+
+  it('пустая корзина — состояние, а не ошибка', () => {
+    const screen = resolveNotesListScreen({ ...base, listStatus: 'empty', mode: 'trash' });
+
+    expect(screen.kind).toBe('trash-empty');
+    expect(screen.canRetry).toBe(false);
+  });
+
+  it('непустая корзина — список, и он не становится ошибкой без сети', () => {
+    const screen = resolveNotesListScreen({ ...base, listStatus: 'ready', mode: 'trash' });
+
+    expect(screen.kind).toBe('trash-list');
+    expect(screen.canRetry).toBe(false);
+  });
+
+  it('DEGRADED показывает данные корзины с баннером, а не ошибку', () => {
+    const screen = resolveNotesListScreen({
+      ...base,
+      sessionState: 'DEGRADED',
+      listStatus: 'ready',
+      mode: 'trash',
+    });
+
+    expect(screen.kind).toBe('trash-list');
+    expect(screen.showDegradedBanner).toBe(true);
+    expect(screen.showSignOut).toBe(true);
+  });
+
+  it('отказ чтения корзины типизирован: у повтора и перезапуска разные экраны', () => {
+    const retry = resolveNotesListScreen({
+      ...base,
+      listStatus: 'error',
+      listFailureKind: 'retry',
+      mode: 'trash',
+    });
+    const restart = resolveNotesListScreen({
+      ...base,
+      listStatus: 'error',
+      listFailureKind: 'restart-required',
+      mode: 'trash',
+    });
+
+    expect(retry.kind).toBe('error');
+    expect(retry.canRetry).toBe(true);
+    expect(restart.kind).toBe('restart-required');
+    expect(restart.canRetry).toBe(false);
+  });
+
+  it('без сессии корзина не показывается: это тот же вход', () => {
+    for (const sessionState of ['REJECTED', 'LOGGED_OUT'] as const) {
+      expect(
+        resolveNotesListScreen({ ...base, sessionState, listStatus: 'ready', mode: 'trash' }).kind,
+      ).toBe('sign-in');
+    }
+  });
+
+  it('обычный режим остался READY-списком', () => {
+    expect(resolveNotesListScreen({ ...base, listStatus: 'empty' }).kind).toBe('empty');
+    expect(resolveNotesListScreen({ ...base, listStatus: 'ready' }).kind).toBe('list');
+  });
+});

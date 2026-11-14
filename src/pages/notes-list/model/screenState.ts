@@ -26,6 +26,7 @@ import type {
   NoteSyncConflictState,
   NoteSyncState,
   NotesListFailureKind,
+  NotesListMode,
   NotesListStatus,
 } from '@/entities/note';
 import type { SessionState } from '@/entities/session';
@@ -79,6 +80,15 @@ export type NotesListScreenKind =
   /** Первая страница не прочиталась: сообщение и повтор. */
   | 'error'
   /**
+   * Корзина пуста: легальное состояние, не ошибка (E6-S8, AC6).
+   *
+   * Отдельный вид, а не `empty`: у корзины свой текст и свой `testID`
+   * (`notes-trash-empty`), и путать «заметок нет» с «удалённого нет» нельзя.
+   */
+  | 'trash-empty'
+  /** В корзине есть `TOMBSTONED`: список с `purgeAfter` и «Восстановить». */
+  | 'trash-list'
+  /**
    * База новее приложения: нужен перезапуск, повтора нет (E3H-S4, AC2).
    *
    * Отдельный вид, а не `error` с другим текстом: у `error` есть рабочая кнопка
@@ -105,6 +115,13 @@ export interface NotesListScreenInput {
    * отказа нет, и подставлять его туда незачем.
    */
   readonly listFailureKind?: NotesListFailureKind | null;
+  /**
+   * Режим экрана: обычный список или корзина (E6-S8, AC6).
+   *
+   * `trash` — тот же экран и та же сессия, другая выборка: корзина читается из
+   * SQLite, поэтому недоступная сеть не превращает её в ошибку.
+   */
+  readonly mode?: NotesListMode;
 }
 
 /** Решение экрана: что рисовать и что из этого следует (AC3, AC4). */
@@ -185,6 +202,25 @@ export function resolveNotesListScreen(input: NotesListScreenInput): NotesListSc
       skeletonCount: NOTES_LIST_MIN_SKELETONS,
       canRetry: false,
     };
+  }
+
+  // Корзина (E6-S8, AC6): пустая — состояние, а не ошибка; отказ чтения — тот же
+  // `error` с повтором, что у списка, потому что данные локальные и повтор
+  // осмыслен. Сеть здесь ни при чём: `DEGRADED` уже дал баннер выше.
+  if (input.mode === 'trash') {
+    if (input.listStatus === 'empty') {
+      return { ...base, kind: 'trash-empty', canRetry: false };
+    }
+
+    if (input.listStatus === 'error') {
+      if (input.listFailureKind === 'restart-required') {
+        return { ...base, kind: 'restart-required', canRetry: false };
+      }
+
+      return { ...base, kind: 'error', canRetry: true };
+    }
+
+    return { ...base, kind: 'trash-list', canRetry: false };
   }
 
   if (input.listStatus === 'empty') {

@@ -218,7 +218,12 @@ describe('композиция портов оркестратора (AC3, AC5, 
       durableStateVector: new Uint8Array([1, 2]),
     });
 
-    fixture.transport.push(pullResponse(pullPage({ nextCursor: 'cursor-2' })));
+    // Переписано в E6-S8: тикет запрашивается только для `READY`-заметки
+    // (AC2, AD-28), поэтому строка проекции обязана существовать до прогона.
+    // Раньше тест не создавал её и проходил лишь потому, что фильтра не было.
+    fixture.transport.push(
+      pullResponse(pullPage({ nextCursor: 'cursor-2', changeNoteId: TEST_OPEN_NOTE_ID })),
+    );
 
     const snapshot = await fixture.controller.syncNow();
 
@@ -238,6 +243,22 @@ describe('композиция портов оркестратора (AC3, AC5, 
     expect(snapshot.lastOutcome).toBe('completed');
     expect(fixture.tickets).toEqual([]);
     expect(fixture.compactions).toEqual([]);
+  });
+
+  it('открытый черновик до READY не получает тикета (E6-S8, AC2)', async () => {
+    const fixture = await openComposition({ cursor: 'warm-cursor' });
+    // Строки `notes` нет: документ создан офлайн, серверной заметки ещё нет.
+    setOpenNoteId(TEST_OPEN_NOTE_ID);
+    fixture.transport.push(pullResponse(pullPage({ nextCursor: 'cursor-4' })));
+
+    const snapshot = await fixture.controller.syncNow();
+
+    expect(snapshot.lastOutcome).toBe('completed');
+    expect(fixture.tickets).toEqual([]);
+    // Это не отказ шага: черновик просто ждёт подтверждения.
+    expect(snapshot.lastResult?.ticketFailures).toBe(0);
+
+    setOpenNoteId(null);
   });
 
   it('без смонтированного оркестратора жест не бросает и ничего не делает', async () => {

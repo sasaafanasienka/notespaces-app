@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Публичный API движка синхронизации (E2-S3, E6-S3, E6-S4; AD-50).
  *
  * Наружу — только то, что нужно читающему и отправляющему слою: функции резолва
@@ -19,6 +19,35 @@
  * предикат `AppState` для триггеров (`triggers.ts`) — оба без сокетов и без
  * состояния движка.
  */
+
+/*
+ * Жизненный цикл заметки (E6-S8; AD-19, AD-24, AD-28, AD-46).
+ *
+ * Наружу — ровно три команды, чтение намерения обратно для списка, две локальные
+ * операции AD-46 и типизация `409`/`410`. Ни `payload_json`, ни SQL, ни `Y.Doc`
+ * здесь нет: `entities/note` получает строки списка и флаги, а не очередь.
+ */
+export {
+  applyRejectedNoteCommands,
+  classifyNoteCommandFailure,
+  createNote,
+  CREATED_NOTE_GENERATION,
+  CREATED_NOTE_TYPE,
+  deleteNote,
+  listDrafts,
+  listPendingDeleteIds,
+  purgeNote,
+  purgeNoteInTransaction,
+  readDraftNote,
+  restoreNote,
+  type CreateNoteInput,
+  type CreateNoteResult,
+  type DeleteNoteInput,
+  type DraftNoteView,
+  type NoteCommandFailureKind,
+  type NoteDraft,
+  type RestoreNoteInput,
+} from './notes';
 
 export {
   createSyncSession,
