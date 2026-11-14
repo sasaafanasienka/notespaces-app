@@ -469,6 +469,8 @@ describe('AC8: ни колонки-флага, ни миграции', () => {
   it('adds no migration file', () => {
     // Список миграций — часть схемы: новая строка здесь означала бы, что DS-строка
     // получила колонку или таблицу, а этого поправка AD-34 не требует.
+    // `0004_outbox.ts` — миграция очереди намерения (E6-S2, AD-29): она не трогает
+    // `yjs_updates` (шесть колонок, проверено выше) и DS-строку не переносит.
     const files = readdirSync(new URL('../../../storage/migrations/', import.meta.url))
       .filter((name) => name.endsWith('.ts'))
       .sort();
@@ -477,6 +479,7 @@ describe('AC8: ни колонки-флага, ни миграции', () => {
       '0001_init.ts',
       '0002_yjs_snapshot.ts',
       '0003_yjs_updates.ts',
+      '0004_outbox.ts',
       'index.ts',
       'migrate.ts',
     ]);

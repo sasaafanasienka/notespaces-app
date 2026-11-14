@@ -60,6 +60,7 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
       'yjs_snapshot',
       'yjs_updates',
       'sync_state',
+      'outbox',
     ]);
   });
 
@@ -96,6 +97,11 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
       'INSERT INTO sync_state (user_id, cursor, watermark, authorization_generation) VALUES (?, ?, ?, ?)',
       ['user-1', 'cursor-1', 'watermark-1', 1],
     );
+    // Очередь намерения привязана к пользователю так же, как проекция (AD-37).
+    await database.driver.run(
+      'INSERT INTO outbox (command_id, entity_id, type, payload_json, state, attempts) VALUES (?, ?, ?, ?, ?, ?)',
+      ['01JCMD', 'note-1', 'DELETE_NOTE', '{}', 'PENDING', 0],
+    );
 
     await wipeSessionData(database);
 
@@ -103,6 +109,7 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
     expect(await countRows(database, 'yjs_snapshot')).toBe(0);
     expect(await countRows(database, 'yjs_updates')).toBe(0);
     expect(await countRows(database, 'sync_state')).toBe(0);
+    expect(await countRows(database, 'outbox')).toBe(0);
   });
 
   it('survives a second wipe and leaves the schema in place', async () => {
@@ -117,11 +124,12 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
     );
     expect(tables.map(({ name }) => name)).toEqual([
       'notes',
+      'outbox',
       'sync_state',
       'yjs_snapshot',
       'yjs_updates',
     ]);
-    expect(database.schemaVersion).toBe(3);
+    expect(database.schemaVersion).toBe(4);
   });
 });
 

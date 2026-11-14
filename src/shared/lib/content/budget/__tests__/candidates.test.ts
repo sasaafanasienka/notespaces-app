@@ -6,16 +6,29 @@
  * здесь он проверяется через SQL, потому что `ORDER BY last_used_at` и фильтр по
  * generation обязаны совпадать: правильная сортировка по неверному множеству
  * вытеснила бы не то.
+ *
+ * Защита от вытеснения командами очереди (AD-55) проверяется на **настоящей**
+ * таблице `outbox` миграции v4, а не на схеме, созданной в тесте: до E6-S2
+ * таблицы в базе не было, `tableExists('outbox')` отвечал «нет», и сторож не был
+ * доказан ни разу (E6-S2, AC8). Строки ставятся реальным `enqueueCommand`, а
+ * состояния — штатными переходами, поэтому тест падает, если схема, состояния
+ * или выборка разойдутся.
  */
 
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { CONTENT_EVICTION_IDLE_AFTER_MS } from '@/shared/config';
 import { insertMany, type Db } from '@/shared/lib/storage';
+import {
+  enqueueCommand,
+  markInFlight,
+  markParked,
+  markRejected,
+  markResolved,
+} from '@/shared/lib/sync/outbox';
 import { openTestDatabase } from '@/test/database';
 
 import {
-  OUTBOX_TABLE,
   listEvictionCandidates,
   sortEvictionCandidates,
   type EvictionCandidate,
@@ -73,16 +86,40 @@ async function writeState(
   });
 }
 
-/** Таблица outbox «как её создаст sync-эпик» (AD-29); только в тесте. */
-async function createOutboxTable(database: Db): Promise<void> {
-  await database.driver.exec(`
-    CREATE TABLE ${OUTBOX_TABLE} (
-      command_id TEXT PRIMARY KEY,
-      entity_id TEXT NOT NULL,
-      type TEXT NOT NULL,
-      state TEXT NOT NULL
-    );
-  `);
+/**
+ * Ставит в очередь настоящую команду заметки и доводит её до нужного состояния.
+ *
+ * `PENDING` — постановка; `IN_FLIGHT` — отправка; `PARKED` — конфликт; `RESOLVED`
+ * — резолюция; `REJECTED` — терминальный отказ. Все переходы штатные, поэтому
+ * тест держится за контракт репозитория, а не за текст SQL.
+ */
+async function writeCommand(
+  database: Db,
+  entityId: string,
+  state: 'PENDING' | 'IN_FLIGHT' | 'PARKED' | 'RESOLVED' | 'REJECTED',
+): Promise<void> {
+  const stored = await enqueueCommand(database.driver, {
+    type: 'DELETE_NOTE',
+    noteId: entityId,
+    baseVersion: 1,
+  });
+
+  if (state === 'PENDING') return;
+
+  await markInFlight(database.driver, [stored.commandId]);
+
+  if (state === 'IN_FLIGHT') return;
+  if (state === 'PARKED') {
+    await markParked(database.driver, stored.commandId, '{"currentVersion":2}');
+    return;
+  }
+  if (state === 'RESOLVED') {
+    await markParked(database.driver, stored.commandId, '{"currentVersion":2}');
+    await markResolved(database.driver, stored.commandId);
+    return;
+  }
+
+  await markRejected(database.driver, stored.commandId);
 }
 
 /** Заметки-кандидаты в виде «id → порядковый номер» для коротких ожиданий. */
@@ -167,26 +204,30 @@ describe('listEvictionCandidates: кто попадает в кандидаты 
 
   it('protects notes with outbox commands in unfinished states (AC3)', async () => {
     const database = await openDatabase();
-    await createOutboxTable(database);
     for (const id of ['note-pending', 'note-parked', 'note-rejected']) {
       await insertNote(database, id);
       await writeState(database, id);
     }
-    await database.driver.run(
-      'INSERT INTO outbox (command_id, entity_id, type, state) VALUES (?, ?, ?, ?)',
-      ['cmd-1', 'note-pending', 'UPDATE_NOTE', 'PENDING'],
-    );
-    await database.driver.run(
-      'INSERT INTO outbox (command_id, entity_id, type, state) VALUES (?, ?, ?, ?)',
-      ['cmd-2', 'note-parked', 'UPDATE_NOTE', 'PARKED'],
-    );
-    await database.driver.run(
-      'INSERT INTO outbox (command_id, entity_id, type, state) VALUES (?, ?, ?, ?)',
-      ['cmd-3', 'note-rejected', 'UPDATE_NOTE', 'REJECTED'],
-    );
+    await writeCommand(database, 'note-pending', 'PENDING');
+    await writeCommand(database, 'note-parked', 'PARKED');
+    await writeCommand(database, 'note-rejected', 'REJECTED');
 
     expect(ids(await listEvictionCandidates(database.driver, { now: NOW }))).toEqual([
       'note-rejected',
+    ]);
+  });
+
+  it('protects a note whose command is in flight or already resolved (AD-55)', async () => {
+    const database = await openDatabase();
+    for (const id of ['note-in-flight', 'note-resolved', 'note-free']) {
+      await insertNote(database, id);
+      await writeState(database, id);
+    }
+    await writeCommand(database, 'note-in-flight', 'IN_FLIGHT');
+    await writeCommand(database, 'note-resolved', 'RESOLVED');
+
+    expect(ids(await listEvictionCandidates(database.driver, { now: NOW }))).toEqual([
+      'note-free',
     ]);
   });
 });

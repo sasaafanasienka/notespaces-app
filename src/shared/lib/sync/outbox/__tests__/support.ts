@@ -1,0 +1,96 @@
+/**
+ * Общие фикстуры тестов очереди (E6-S2).
+ *
+ * Здесь только то, что должно быть одинаковым во всех пяти файлах: детерминированный
+ * источник `commandId` (иначе ожидания не побайтовые), входы трёх команд и чтение
+ * сырых строк. Ни одного утверждения — тесты остаются в своих файлах.
+ *
+ * Детерминированный ULID: фиксированное «сейчас» и фиксированные случайные байты.
+ * Генератор монотонен внутри одной миллисекунды, поэтому последовательные вызовы
+ * дают разные идентификаторы — как в приложении, только предсказуемые.
+ */
+
+import type { Db } from '../../../storage';
+import { createUlidGenerator } from '../../../core/ulid';
+import type {
+  CreateNoteEnqueueInput,
+  DeleteNoteEnqueueInput,
+  RestoreNoteEnqueueInput,
+} from '../types';
+
+/** Workspace теста: ULID-подобная строка, чтобы фикстура была похожа на контракт. */
+export const TEST_WORKSPACE_ID = '01JWORKSPACE0000000000000A';
+
+/** «Сейчас» для генератора идентификаторов: любое фиксированное число. */
+const FIXED_NOW = 1_760_000_000_000;
+
+/** Байт, которым заполняется случайная часть: важно, что он фиксирован. */
+const FIXED_RANDOM_BYTE = 0x2a;
+
+/**
+ * Сдвиг «часов» на каждый запрошенный генератор.
+ *
+ * Без него два вызова `commandIds()` в одном тесте вернули бы один и тот же
+ * ULID: у каждого генератора своё состояние монотонности, а «сейчас» и случайные
+ * байты фиксированы. Сдвиг на миллисекунду делает идентификаторы разными и
+ * сохраняет их порядок — как в приложении, только предсказуемо.
+ */
+let clockOffset = 0;
+
+/** Детерминированный источник `commandId` для одного теста. */
+export function commandIds(): () => string {
+  clockOffset += 1;
+
+  return createUlidGenerator({
+    now: () => FIXED_NOW + clockOffset,
+    randomBytes: (target) => {
+      target.fill(FIXED_RANDOM_BYTE);
+    },
+  });
+}
+
+/** Вход `CREATE_NOTE`: workspace плюс полный `CreateNoteRequest`. */
+export function createNoteInput(noteId: string, workspaceId: string = TEST_WORKSPACE_ID): CreateNoteEnqueueInput {
+  return {
+    type: 'CREATE_NOTE',
+    workspaceId,
+    note: { id: noteId, type: 'TEXT', contentSchemaVersion: 1 },
+  };
+}
+
+/** Вход `DELETE_NOTE` с версией по умолчанию. */
+export function deleteNoteInput(noteId: string, baseVersion = 1): DeleteNoteEnqueueInput {
+  return { type: 'DELETE_NOTE', noteId, baseVersion };
+}
+
+/** Вход `RESTORE_NOTE` с версией по умолчанию. */
+export function restoreNoteInput(noteId: string, baseVersion = 1): RestoreNoteEnqueueInput {
+  return { type: 'RESTORE_NOTE', noteId, baseVersion };
+}
+
+/** Сырая строка очереди: ровно колонки миграции v4. */
+export interface RawOutboxRow {
+  readonly rowid: number;
+  readonly command_id: string;
+  readonly entity_id: string;
+  readonly type: string;
+  readonly payload_json: string;
+  readonly state: string;
+  readonly attempts: number;
+  readonly conflict_json: string | null;
+}
+
+/** Все строки очереди в порядке `rowid` — для проверок «база не изменилась». */
+export async function readRows(db: Db): Promise<readonly RawOutboxRow[]> {
+  return db.driver.getAll<RawOutboxRow>(
+    `SELECT rowid, command_id, entity_id, type, payload_json, state, attempts, conflict_json
+     FROM outbox ORDER BY rowid ASC`,
+  );
+}
+
+/** Число строк очереди. */
+export async function countRows(db: Db): Promise<number> {
+  const rows = await db.driver.getAll<{ total: number }>('SELECT COUNT(*) AS total FROM outbox');
+
+  return rows[0]?.total ?? 0;
+}

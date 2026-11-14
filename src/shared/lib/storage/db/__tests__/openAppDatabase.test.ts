@@ -85,7 +85,7 @@ describe('openAppDatabase', () => {
     const second = await slice.openAppDatabase();
 
     expect(second).toBe(first);
-    expect(first.schemaVersion).toBe(3);
+    expect(first.schemaVersion).toBe(4);
     expect(openDatabaseAsync).toHaveBeenCalledTimes(1);
   });
 
@@ -95,7 +95,7 @@ describe('openAppDatabase', () => {
     const db = await slice.openAppDatabase();
     const rows = await db.driver.getAll<{ user_version: number }>('PRAGMA user_version');
 
-    expect(rows[0]?.user_version).toBe(3);
+    expect(rows[0]?.user_version).toBe(4);
   });
 
   it('keeps the node test driver out of the public API (AC1, AC2)', async () => {
@@ -121,7 +121,7 @@ describe('openAppDatabase', () => {
 
     const db = await slice.openAppDatabase();
 
-    expect(db.schemaVersion).toBe(3);
+    expect(db.schemaVersion).toBe(4);
     expect(openDatabaseAsync).toHaveBeenCalledTimes(2);
 
     // Второй сброс не трогает живое соединение: одна база на процесс (AD-25).
@@ -147,7 +147,7 @@ describe('openAppDatabase', () => {
     release();
     const db = await pending;
 
-    expect(db.schemaVersion).toBe(3);
+    expect(db.schemaVersion).toBe(4);
     expect(openDatabaseAsync).toHaveBeenCalledTimes(1);
   });
 
@@ -165,7 +165,7 @@ describe('openAppDatabase', () => {
       name: 'SchemaNewerThanAppError',
     });
 
-    expect(slice.isSchemaNewerThanAppError(new slice.SchemaNewerThanAppError(4, 3))).toBe(true);
+    expect(slice.isSchemaNewerThanAppError(new slice.SchemaNewerThanAppError(5, 4))).toBe(true);
     expect(slice.isSchemaNewerThanAppError(byName)).toBe(true);
     expect(slice.isSchemaNewerThanAppError(new Error('disk I/O error'))).toBe(false);
     expect(slice.isSchemaNewerThanAppError(undefined)).toBe(false);

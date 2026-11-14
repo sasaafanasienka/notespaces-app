@@ -2,7 +2,7 @@
 story: E6-S2
 epic: E6
 title: "Outbox: команда — неизменяемые байты"
-status: ready
+status: done
 baseline_commit: f10f4dfae1504f88596620e01170b7c7ba185aa5
 depends_on: [E6-S1]
 ad: [AD-24, AD-25, AD-29, AD-31, AD-37, AD-55]
@@ -218,16 +218,78 @@ git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.
 
 ## Задачи (чеклист)
 
-- [ ] Миграция v4 с 7 колонками и индексом; `LATEST_SCHEMA_VERSION = 4`; тест на непустой базе E1–E5.
-- [ ] `outbox` в `SESSION_SCOPED_TABLES`; тест `wipe`.
-- [ ] Детерминированный сериализатор (RFC 8785-подмножество) и тест побайтового равенства.
-- [ ] `payload_json` — полный `SyncCommand`; колонки-индексы сверены с payload.
-- [ ] Репозиторий без правки payload; скан `UPDATE outbox` и `SET payload_json` проходит.
-- [ ] Коалесценция только `PENDING`/`attempts = 0`, в одной транзакции; тесты на все запрещённые состояния.
-- [ ] `recoverInFlight()`: те же байты, `attempts` сохранён, идемпотентность.
-- [ ] `nextBatch()` ≤50, FIFO по `rowid`, блокировка `PARKED`-сущности, только `SELECT`.
-- [ ] Переходы состояний; `CONFLICT` не хранится как durable-состояние.
-- [ ] `candidates.test.ts` на настоящей таблице; старые числа вытеснения не переписаны.
-- [ ] Гейты 0; границы без diff; логи без payload. Коммит `feat(E6-S2): …` делает разработчик стори.
+- [x] Миграция v4 с 7 колонками и индексом; `LATEST_SCHEMA_VERSION = 4`; тест на непустой базе E1–E5.
+- [x] `outbox` в `SESSION_SCOPED_TABLES`; тест `wipe`.
+- [x] Детерминированный сериализатор (RFC 8785-подмножество) и тест побайтового равенства.
+- [x] `payload_json` — полный `SyncCommand`; колонки-индексы сверены с payload.
+- [x] Репозиторий без правки payload; скан `UPDATE outbox` и `SET payload_json` проходит.
+- [x] Коалесценция только `PENDING`/`attempts = 0`, в одной транзакции; тесты на все запрещённые состояния.
+- [x] `recoverInFlight()`: те же байты, `attempts` сохранён, идемпотентность.
+- [x] `nextBatch()` ≤50, FIFO по `rowid`, блокировка `PARKED`-сущности, только `SELECT`.
+- [x] Переходы состояний; `CONFLICT` не хранится как durable-состояние.
+- [x] `candidates.test.ts` на настоящей таблице; старые числа вытеснения не переписаны.
+- [x] Гейты 0; границы без diff; логи без payload. Коммит `feat(E6-S2): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+**Что сделано.** `outbox` появился миграцией v4 ровно с семью колонками AD-29 плюс `entity_id`, с одним
+индексом (`state`, rowid — неявным вторым ключом). `LATEST_SCHEMA_VERSION = 4`, `outbox` в
+`SESSION_SCOPED_TABLES`. Появился срез `src/shared/lib/sync/outbox`: типы и коды ошибок
+(`OUTBOX_INVALID_COMMAND`, `OUTBOX_ENTITY_MISMATCH`, `OUTBOX_UNSUPPORTED_COMMAND`), канонический
+JSON (RFC 8785-подмножество: сортировка ключей по UTF-16, только строки/целые/`true`/`false`/`null`/
+массивы/объекты), репозиторий (вставка, чтение, `listByEntity`, `listUnfinished`, `markInFlight`,
+`markApplied`, `markParked`, `markRejected`, `markPending`, `markResolved`, `recoverInFlight`,
+`assertDerivedColumns`), постановка (`enqueueCommand`), коалесценция (`coalesceCommand`), батч
+(`SYNC_PUSH_BATCH_LIMIT = 50`, `nextBatch`) и публичный `index.ts` без SQL-текста. Тесты: 5 файлов
+среза (65 тестов) + правки `migrations`, `candidates`, `session/wipe`, `testInfrastructure`,
+`openAppDatabase`, `compaction/deleteSetRow`. Spec: `spec-e6-s2-outbox-command-bytes.md`.
+
+**Старые ожидания, которые пришлось переписать.**
+- `storage/migrations/__tests__/migrations.test.ts` — «схема 3» → 4, список таблиц (+`outbox`),
+  имена миграций (+`outbox`), `supportedVersion` 99-й базы 3 → 4; добавлены тест DDL/индекса `outbox`
+  и апгрейд v3→v4 на непустых данных E1–E5 (snapshot + две строки `yjs_updates`, включая DS-строку).
+- `storage/db/__tests__/openAppDatabase.test.ts`, `test/__tests__/testInfrastructure.test.ts` — 4×
+  `schemaVersion` 3 → 4 и список таблиц; конструктор `SchemaNewerThanAppError(5, 4)` вместо `(4, 3)`,
+  чтобы пример не выглядел «текущей версией».
+- `session/__tests__/wipe.test.ts` — точный список `SESSION_SCOPED_TABLES` (+`outbox`), строка `outbox`
+  в тесте удаления, список таблиц и `schemaVersion` 4.
+- `content/compaction/__tests__/deleteSetRow.test.ts` — страж «нет файла миграции» знал ровно три файла
+  и падал на законной v4; список расширен с комментарием, что `yjs_updates` (шесть колонок) и DS-строка
+  не тронуты (это проверяется отдельным тестом выше в том же файле).
+- `content/budget/__tests__/candidates.test.ts` — тестовая DDL `outbox` (4 колонки) заменена настоящей
+  миграцией v4 и реальным `enqueueCommand` + штатными переходами; числа вытеснения § S2.6 не изменены,
+  добавлен кейс `IN_FLIGHT`/`RESOLVED` (AD-55 защищает и их).
+
+**Числа гейтов** (все код 0): `npx tsc --noEmit` — без вывода; `npx oxlint` — 0 warnings / 0 errors;
+`npx steiger ./src` — `No problems found!`; `npx vitest run src/shared/lib/sync/outbox` — 5 файлов /
+65 тестов; `src/shared/lib/storage/migrations` — 18; `src/shared/lib/content/budget` — 33;
+`npx vitest run` — **130 файлов / 1429 тестов** (до стори 125 / 1361); `npm run ci` — 0.
+Сканы AC3: `Select-String 'UPDATE outbox'` в `src\shared\lib\sync\outbox\*.ts` даёт только `state`,
+`attempts`, `conflict_json` (и строку комментария); скан `SET payload_json|SET command_id|SET entity_id|SET type`
+пуст. `git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json`
+пуст: границы и зависимости не тронуты.
+
+**Отклонения от буквы стори (и почему).**
+1. **Индекс `(state)`, а не `(state, rowid)`.** SQLite отвечает `no such column: rowid` на второй вариант
+   (проверено на `node:sqlite`); rowid — неявный последний ключ любого индекса (`PRAGMA index_xinfo`:
+   `cid = -1, key = 0`), а `EXPLAIN QUERY PLAN` для `WHERE state = ? ORDER BY rowid` не заводит temp b-tree.
+   Физически это ровно `(state, rowid)`; тест проверяет `index_xinfo` и единственность явного индекса.
+2. **Коалесценция заменяет одну строку — последнюю неотправленную того же вида.** Буква AC4 говорит про
+   «прежнюю» команду, а не про весь неотправленный набор: удаление всех неотправленных строк стирало бы
+   `CREATE_NOTE`, если офлайн созданная заметка тут же меняет намерение, и сервер получил бы
+   `DELETE_NOTE` про заметку, которой у него нет. Разный вид команды — разные намерения, они живут рядом.
+3. **`conflict_json` принимается готовой строкой.** AD-31 требует хранить `MetadataConflict` как есть;
+   сериализация каноническим подмножеством S2 подменила бы вложенные значения. Сериализует S6.
+4. **`markRejected` не сохраняет `problem`.** AC7 запрещает колонки `result`/`version`/`lastError`;
+   `problem` остаётся результатом сессии (S3) и `problem.code` в UI (S6).
+5. **Третий код ошибки `OUTBOX_UNSUPPORTED_COMMAND`** сверх двух, названных в «Файлах/путях»: без него
+   «отвергаются типизированно как `Unsupported`» (AD-38) неотличимо от «команда испорчена».
+6. **`SYNC_PUSH_BATCH_LIMIT` живёт в `batch.ts`**, как и предписано «Файлами/путями», а не в
+   `shared/config`: числа конфига — лимиты контента и протокола; второго литерала 50 в срезе нет.
+
+**Открытые вопросы для следующих стори.** `markInFlight` возвращает `void` (S3 не узнаёт, какие строки
+реально перешли в `IN_FLIGHT`; по AD-30 второй писатель outbox невозможен, поэтому это не дыра, но S3
+должна опираться на свой батч); `entity_id` для `PUT_SCHEDULE`/`DELETE_SCHEDULE`/`PATCH_OCCURRENCE`
+задокументирован, но не реализован — эти команды отвергаются как `Unsupported` до появления таблиц и
+потребителя; `listUnfinished` может быть дорогим на большом хвосте (парсит payload ради сверки колонок) —
+если S6/S7 начнут звать его часто, сверку стоит ограничить.

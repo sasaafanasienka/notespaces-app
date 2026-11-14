@@ -79,13 +79,14 @@ describe('test infrastructure', () => {
   it('opens a migrated database on a temporary file and closes it (AC10)', async () => {
     const db = await openTestDatabase();
 
-    expect(db.schemaVersion).toBe(3);
+    expect(db.schemaVersion).toBe(4);
 
     const tables = await db.driver.getAll<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
     );
     expect(tables.map(({ name }) => name)).toEqual([
       'notes',
+      'outbox',
       'sync_state',
       'yjs_snapshot',
       'yjs_updates',
