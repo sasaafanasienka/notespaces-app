@@ -1,0 +1,109 @@
+E6-S7 — оркестратор сессии AD-30: гейты, замер и границы
+================================================================
+
+Дата: 2026-11-14
+Стори: E6-S7 (spec: _bmad-output/implementation-artifacts/spec-e6-s7-sync-session-orchestrator.md)
+Baseline: 8fa931066903dc52272ad5f71d70caa9ea09a1a0
+Стенд: Windows 10/11, PowerShell 5.1.26100.9444, Node v22.23.4, yjs 13.6.33
+Сеть, эмулятор и устройство не использовались: HTTP — FakeTransport, сокет не поднимается.
+
+1. Гейты (все код 0)
+--------------------
+
+npx tsc --noEmit
+  код 0, без вывода
+
+npx oxlint
+  код 0, "Found 0 warnings and 0 errors", 398 файлов, 97 правил
+
+npx steiger ./src
+  код 0, "No problems found!" (правило local/pages-no-shared-lib не ослаблено,
+  steiger.config.ts не менялся)
+
+npx vitest run
+  код 0, Test Files 151 passed (151), Tests 1693 passed (1693)
+
+npm run ci
+  код 0 (typecheck + lint + steiger + test), 151 файл / 1693 теста
+
+Точечные прогоны из раздела «Проверка» стори:
+
+npx vitest run src/shared/lib/sync/__tests__/sessionOrder.test.ts       -> 14 passed (14)
+npx vitest run src/shared/lib/sync/__tests__/triggers.test.ts          -> 6 passed (6)
+npx vitest run src/shared/lib/sync/__tests__/sessionCompaction.test.ts -> 7 passed (7)
+npx vitest run src/entities/note/model/__tests__/notesSync.test.ts     -> 7 passed (7)
+npx vitest run src/entities/note/model/__tests__/noteSession.test.ts   -> 63 passed (63)
+npx vitest run src/pages/notes-list/model/__tests__/screenState.test.ts -> 35 passed (35)
+
+Прирост относительно HEAD 8fa9310 (147 файлов / 1653 теста): +4 файла, +40 тестов.
+
+2. Замер [E6] (дословная команда и строка)
+------------------------------------------
+
+npx vitest run src/shared/lib/sync/__tests__/sessionOrder.test.ts --reporter=verbose
+
+[E6] {"snapshotPages":2,"pushBatches":1,"pushedCommands":4,"pullPages":3,
+"duplicateResults":1,"conflictResults":1,"rejectedResults":1,"tickets":1,
+"compactions":1,"medianRunMs":22.64}
+
+Повторные запуски: medianRunMs 9.62 и 23.83 (ранее 4.67 и 5.49). Геометрия прогона
+совпала во всех прогонах и запусках; время — хостовое, без порога, поэтому и названо
+диапазоном, а не одним числом.
+Ни текста заметки, ни payload, ни base64, ни тикета в выводе нет (AD-39).
+
+3. Порядок и единственность (Select-String по стори)
+----------------------------------------------------
+
+Select-String -Path src\shared\lib\sync\session.ts
+  -Pattern 'pull-initial|push|pull|tickets|exchange|compaction'
+  -> 121 совпадение: порядок шагов назван в коде и трассе результата
+
+Select-String -Path src\shared\lib\sync\session.ts,src\shared\lib\sync\triggers.ts
+  -Pattern 'NetInfo|setInterval|setTimeout'
+  -> 0 совпадений: ни подписки на сеть, ни собственных таймеров
+
+4. Границы
+----------
+
+git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+  -> пусто
+git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+  -> пусто
+
+git diff --numstat -- _bmad-output/implementation-artifacts/measurements.md
+  -> 62	0	(62 добавленных строки, 0 удалений: старые разделы не переписаны)
+
+Новых зависимостей нет: package.json без diff, NetInfo не добавлен.
+
+5. Изменённые файлы
+-------------------
+
+Новые:
+  src/shared/lib/sync/session.ts
+  src/shared/lib/sync/triggers.ts
+  src/shared/lib/sync/localCommits.ts
+  src/shared/lib/sync/__tests__/sessionSupport.ts
+  src/shared/lib/sync/__tests__/sessionOrder.test.ts
+  src/shared/lib/sync/__tests__/triggers.test.ts
+  src/shared/lib/sync/__tests__/sessionCompaction.test.ts
+  src/entities/note/model/notesSyncPorts.ts
+  src/entities/note/model/useNotesSync.ts
+  src/entities/note/model/__tests__/notesSync.test.ts
+
+Изменённые:
+  src/shared/lib/sync/index.ts               (публичный API сессии и триггеров)
+  src/shared/lib/sync/outbox/enqueue.ts      (notifyLocalCommit после записи)
+  src/shared/lib/sync/outbox/coalesce.ts     (notifyLocalCommit после транзакции)
+  src/shared/lib/sync/conflicts.ts           (notifyLocalCommit после резолюции)
+  src/entities/note/model/noteSession.ts     (порт recordDurableStateVector, onLocalCommit)
+  src/entities/note/model/useOpenNote.ts     (проводка DV и локального коммита)
+  src/entities/note/index.ts                 (публичный API оркестратора)
+  src/entities/note/model/__tests__/noteSession.test.ts (DV-ожидание переписано, +1 тест коммита)
+  src/test/local-edit/localEdit.test.ts      (порт DV вместо компакции в оснастке)
+  app/_layout.tsx                            (SyncSessionScope)
+  src/pages/notes-list/ui/NotesListPage.tsx  (жест syncNow, индикатор, problemCodes)
+  src/pages/notes-list/model/screenState.ts  (formatNotesSyncStatus)
+  src/pages/notes-list/model/__tests__/screenState.test.ts (+6 тестов индикатора)
+  _bmad-output/implementation-artifacts/measurements.md (§ E6)
+  _bmad-output/implementation-artifacts/spec-e6-s7-sync-session-orchestrator.md
+  _bmad-output/implementation-artifacts/epic-6-sync/stories/E6-S7-sync-session-orchestrator.md

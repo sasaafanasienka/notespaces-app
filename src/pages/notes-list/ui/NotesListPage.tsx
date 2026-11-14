@@ -5,7 +5,9 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   NoteListRow,
   NoteListRowSkeleton,
+  syncNow,
   useNoteContentPrefetch,
+  useNoteSyncStatus,
   useNoteSyncStates,
   useNotesList,
   type NoteProjection,
@@ -19,6 +21,7 @@ import { ConflictSheet } from '@/widgets/conflict-sheet';
 import {
   NOTES_LIST_RESTART_MESSAGE,
   NOTES_LIST_RESTART_TITLE,
+  formatNotesSyncStatus,
   resolveConflictSheet,
   resolveNotesListScreen,
   resolveRowPress,
@@ -115,14 +118,26 @@ export function NotesListPage() {
   });
 
   /**
-   * Снимок синхронизации и открытый лист конфликта (E6-S6, AC5–AC7).
+   * Снимок синхронизации и открытый лист конфликта (E6-S6, AC5–AC7; E6-S7, AC3).
    *
    * Снимок приходит из публичного API `entities/note`, а не из движка: страница не
    * импортирует `shared/lib` (AD-50). Рост версии проекции перечитывает его так
    * же, как список: после pull мог появиться `NOTE_UPSERT`, после push — `REJECTED`.
+   * Счётчик прогонов сессии — второй повод перечитать: оркестратор пишет `PARKED`
+   * и `REJECTED` уже после ответа сервера, когда проекция не менялась.
    */
-  const sync = useNoteSyncStates({ revision: workspace.revision });
+  const syncStatus = useNoteSyncStatus();
+  const syncView = useMemo(() => formatNotesSyncStatus(syncStatus), [syncStatus]);
+  const states = useNoteSyncStates({
+    revision: workspace.revision + syncStatus.runs,
+    problemCodes: syncStatus.problemCodes,
+  });
   const [openEntityId, setOpenEntityId] = useState<string | null>(null);
+
+  /** Явный жест (AC3): прогон просит смонтированный оркестратор. */
+  const requestSyncNow = useCallback(() => {
+    void syncNow();
+  }, []);
 
   /**
    * Нажатие по строке (E3-S6, AC1; E6-S6, AC7).
@@ -134,7 +149,7 @@ export function NotesListPage() {
    */
   const openNote = useCallback(
     (noteId: string) => {
-      if (resolveRowPress(sync.states.get(noteId)) === 'open-sheet') {
+      if (resolveRowPress(states.states.get(noteId)) === 'open-sheet') {
         setOpenEntityId(noteId);
 
         return;
@@ -142,13 +157,13 @@ export function NotesListPage() {
 
       router.push('/note/' + noteId);
     },
-    [router, sync.states],
+    [router, states.states],
   );
 
   /** Видимый лист конфликта: только пока у сущности есть `PARKED` (AC6). */
   const sheet = useMemo(
-    () => resolveConflictSheet({ states: sync.states, openEntityId }),
-    [sync.states, openEntityId],
+    () => resolveConflictSheet({ states: states.states, openEntityId }),
+    [states.states, openEntityId],
   );
 
   /**
@@ -249,11 +264,11 @@ export function NotesListPage() {
           note={item.note}
           title={prefetch.titles.get(item.note.id)}
           contentState={prefetch.contentStateFor(item.note)}
-          sync={sync.states.get(item.note.id)}
+          sync={states.states.get(item.note.id)}
           onPress={openNote}
         />
       ),
-    [prefetch.titles, prefetch.contentStateFor, openNote, sync.states],
+    [prefetch.titles, prefetch.contentStateFor, openNote, states.states],
   );
 
   const items = useMemo<readonly NotesListItem[]>(() => {
@@ -353,6 +368,21 @@ export function NotesListPage() {
             изменения недоступны: баннер приходит из `entities/session`. */}
         {screen.showDegradedBanner ? <SessionNotice /> : null}
         {refreshBanner}
+        {/* Индикатор и жест синхронизации (E6-S7, AC3): текст и доступность
+            кнопки решает чистая модель, а не JSX. */}
+        <Box className="flex-row justify-between items-center" gap="sm">
+          <Text variant="caption" tone={syncView.tone} testID="notes-sync-status">
+            {syncView.label}
+          </Text>
+          <Button
+            size="sm"
+            onPress={requestSyncNow}
+            isDisabled={!syncView.canSync}
+            testID="notes-sync-now"
+          >
+            {syncView.actionLabel}
+          </Button>
+        </Box>
       </Box>
 
       {screen.kind === 'workspace-missing' ? (
@@ -413,7 +443,7 @@ export function NotesListPage() {
         <ConflictSheet
           conflict={sheetConflict}
           onResolve={() => {
-            sync.resolve(sheetConflict.entityId);
+            states.resolve(sheetConflict.entityId);
           }}
           onClose={() => {
             setOpenEntityId(null);

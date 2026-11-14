@@ -102,7 +102,8 @@ async function createHarness(database: Db, titleWriter: ReturnType<typeof create
     readAvailability: async () => ({ state: 'loaded', reason: null }),
     openDocument: async () => doc,
     receiveUpdate: async () => undefined,
-    compact: async () => undefined,
+    // E6-S7: DV запоминается для шага компакции сессии, а не компактится здесь.
+    recordDurableStateVector: () => undefined,
     commitLocalUpdate: (input) =>
       commitLocalUpdate(input, {
         openDatabase: async () => ({ driver: database.driver }),

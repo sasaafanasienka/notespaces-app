@@ -9,13 +9,55 @@
  * иначе `entities/workspace` начнёт зависеть от устройства движка, а не от его
  * контракта.
  *
- * Сессии здесь нет и быть не может: `shared/lib/sync` не импортирует
- * `shared/lib/session` (кросс-импорт между срезами одного слоя запрещён), а
- * получает поколение, личность и разрешение на запуск аргументами. Pull не знает
- * о Yjs и о порядке шагов сессии; единственная точка, которая зовёт realtime, —
- * барьер авторизации (`purge.ts`), потому что шаг 2 AD-32 требует закрыть сокеты
- * workspace до первого `DELETE`, а реестр сокетов принадлежит realtime.
+ * Сессии здесь долго не было, потому что `shared/lib/sync` не импортирует
+ * `shared/lib/session` (кросс-импорт между срезами одного слоя запрещён) и
+ * получает поколение, личность и разрешение на запуск аргументами. С E6-S7
+ * сессия живёт здесь же — как движок (`session.ts`), который собирается
+ * портами: push/pull приходят раннерами, база — драйвером, тикеты, обмен DV и
+ * компакция — портами. Движок по-прежнему не знает о Yjs и о том, как выдан
+ * тикет; realtime зовёт только барьер авторизации (`purge.ts`, шаг 2 AD-32) и
+ * предикат `AppState` для триггеров (`triggers.ts`) — оба без сокетов и без
+ * состояния движка.
  */
+
+export {
+  createSyncSession,
+  failureCodeOf,
+  SYNC_MAX_RESTARTS,
+  SYNC_SESSION_ERROR_CODES,
+  SYNC_SESSION_PHASES,
+  SYNC_SESSION_STATES,
+  SYNC_SKIP_REASONS,
+  SYNC_TRIGGER_REASONS,
+  SyncSessionError,
+  type SyncDurableStateVector,
+  type SyncExchangeStep,
+  type SyncPhase,
+  type SyncRunCounters,
+  type SyncRunResult,
+  type SyncSession,
+  type SyncSessionErrorCode,
+  type SyncSessionPorts,
+  type SyncSessionSnapshot,
+  type SyncSessionState,
+  type SyncSkipReason,
+  type SyncTicketFailure,
+  type SyncTicketStep,
+  type SyncTriggerReason,
+} from './session';
+
+export {
+  createSyncTriggers,
+  LOCAL_COMMIT_KINDS,
+  notifyLocalCommit,
+  resetLocalCommitListeners,
+  subscribeLocalCommit,
+  type LocalCommitKind,
+  type SyncTriggerOutcome,
+  type SyncTriggerSnapshot,
+  type SyncTriggers,
+  type SyncTriggersPorts,
+} from './triggers';
 
 export {
   createProjectionRefresher,

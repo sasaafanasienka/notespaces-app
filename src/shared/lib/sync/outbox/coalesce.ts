@@ -24,6 +24,7 @@
 
 import { createUlid } from '../../core/ulid';
 import type { SqlDriver } from '../../storage';
+import { notifyLocalCommit } from '../localCommits';
 import { assertCommandAllowed, buildOutboxCommand } from './enqueue';
 import { insertCommandInTransaction } from './repository';
 import {
@@ -141,6 +142,11 @@ export async function coalesceCommand(
 
     return previous === undefined ? 0 : 1;
   });
+
+  // Коалесценция — тоже локальный коммит (E6-S7, AC3): намерение изменилось,
+  // значит сессии есть что отправить. Событие после транзакции: до её конца
+  // строки ещё нет ни для кого, кроме писателя.
+  notifyLocalCommit('outbox');
 
   return { command, replaced };
 }

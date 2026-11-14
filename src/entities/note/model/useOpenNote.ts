@@ -29,7 +29,6 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { createApiClient, createFetchTransport, type ApiClient, type HttpTransport } from '@/shared/api';
 import {
   commitLocalUpdate,
-  compactWithDurableStateVector,
   loadNoteContent,
   openNoteDocument,
   readContentUnavailableReason,
@@ -44,6 +43,7 @@ import {
   openRealtime,
   type AppStateLike,
 } from '@/shared/lib/realtime';
+import { notifyLocalCommit } from '@/shared/lib/sync';
 import { listByIds, openAppDatabase, type Db } from '@/shared/lib/storage';
 
 import { deviceAppState } from './deviceAppState';
@@ -57,6 +57,7 @@ import {
   type NoteSessionView,
 } from './noteSession';
 import { withTicketDiagnostics } from './ticketDiagnostics';
+import { recordDurableStateVector } from './useNotesSync';
 
 /**
  * Доступ к сессии, нужный открытию заметки.
@@ -199,12 +200,15 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
             doc: input.doc,
           }),
 
-        compact: async (input) =>
-          compactWithDurableStateVector({
-            noteId: input.noteId,
-            generation: input.generation,
-            durableStateVector: input.durableStateVector,
-          }),
+        // DV не компактится здесь: порядок «тикеты → обмен → компакция» держит
+        // оркестратор сессии (E6-S7, AC6), а контроллер только запоминает
+        // последний DV. Второго пути компакции нет: функция та же, вызов — шаг
+        // сессии.
+        recordDurableStateVector: (input) => recordDurableStateVector(input),
+
+        // Локальный коммит правки будит сессию событием среза (E6-S7, AC3):
+        // контент не импортирует `shared/lib/sync`, уведомление идёт портом.
+        onLocalCommit: () => notifyLocalCommit('content'),
 
         // Правка из зеркала идёт тем же координатором, что и локальная правка
         // контентного слоя (E4-S3, AC1): порядок «строка в `yjs_updates` →

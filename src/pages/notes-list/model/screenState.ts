@@ -287,3 +287,109 @@ export function toConflictSheetConflict(
     blockedReason: state.resolution.resolvable ? null : state.resolution.reason,
   };
 }
+
+/*
+ * Индикатор прогона синхронизации (E6-S7, AC3).
+ *
+ * Чистая модель, а не ветвление в JSX: рендерера в стеке нет, а текст индикатора
+ * обязан быть проверяемым без него. Вход — публичный снимок `entities/note`
+ * (счётчик прогонов, исход последнего, код отказа); ни `payload`, ни текста
+ * заметки в нём нет и быть не может (AD-39).
+ */
+
+/** Что показывает индикатор. */
+export interface NotesSyncStatusView {
+  /** Готовая подпись рядом с жестом. */
+  readonly label: string;
+  /** Тон подписи: обычный или предупреждающий. */
+  readonly tone: 'muted' | 'danger';
+  /** Подпись кнопки жеста. */
+  readonly actionLabel: string;
+  /** Доступен ли жест: во время прогона второй не нужен (AD-30). */
+  readonly canSync: boolean;
+}
+
+/** Вход индикатора: только то, что разрешено печатать (AD-39). */
+export interface NotesSyncStatusInput {
+  /** Идёт ли прогон сейчас. */
+  readonly running: boolean;
+  /** Сколько прогонов завершено. */
+  readonly runs: number;
+  /** Исход последнего прогона; `null` — прогонов не было. */
+  readonly lastOutcome: 'completed' | 'skipped' | 'discarded' | 'failed' | null;
+  /** Причина пропуска последнего прогона. */
+  readonly lastSkip: 'no-principal' | 'not-authenticated' | null;
+  /** Код отказа последнего прогона. */
+  readonly lastFailureCode: string | null;
+}
+
+/**
+ * Решает, что видит пользователь.
+ *
+ * Порядок проверок — от «сейчас» к «когда-то»: идущий прогон важнее прошлого
+ * исхода, а прошлый отказ важнее числа завершённых прогонов. Отказ показывается
+ * кодом, а не сообщением: сообщение может нести `detail` ответа (AD-39).
+ */
+export function formatNotesSyncStatus(input: NotesSyncStatusInput): NotesSyncStatusView {
+  if (input.running) {
+    return {
+      label: 'Синхронизация…',
+      tone: 'muted',
+      actionLabel: 'Идёт синхронизация',
+      canSync: false,
+    };
+  }
+
+  if (input.lastOutcome === 'failed') {
+    return {
+      label:
+        input.lastFailureCode === null
+          ? 'Синхронизация не удалась'
+          : `Синхронизация не удалась · ${input.lastFailureCode}`,
+      tone: 'danger',
+      actionLabel: 'Повторить синхронизацию',
+      canSync: true,
+    };
+  }
+
+  if (input.lastOutcome === 'skipped') {
+    return input.lastSkip === 'no-principal'
+      ? {
+          label: 'Синхронизация недоступна: нет пользователя',
+          tone: 'muted',
+          actionLabel: 'Синхронизировать',
+          canSync: false,
+        }
+      : {
+          label: 'Синхронизация недоступна без сети',
+          tone: 'muted',
+          actionLabel: 'Синхронизировать',
+          canSync: false,
+        };
+  }
+
+  if (input.lastOutcome === 'discarded') {
+    return {
+      label: 'Результат синхронизации отброшен: сессия сменилась',
+      tone: 'muted',
+      actionLabel: 'Синхронизировать',
+      canSync: true,
+    };
+  }
+
+  if (input.runs > 0) {
+    return {
+      label: 'Синхронизировано',
+      tone: 'muted',
+      actionLabel: 'Синхронизировать',
+      canSync: true,
+    };
+  }
+
+  return {
+    label: 'Ещё не синхронизировано',
+    tone: 'muted',
+    actionLabel: 'Синхронизировать',
+    canSync: true,
+  };
+}

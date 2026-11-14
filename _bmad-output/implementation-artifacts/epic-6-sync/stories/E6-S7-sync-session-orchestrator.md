@@ -2,7 +2,7 @@
 story: E6-S7
 epic: E6
 title: "Оркестратор сессии AD-30: порядок, single-flight, триггеры, компакция"
-status: ready
+status: done
 baseline_commit: f10f4dfae1504f88596620e01170b7c7ba185aa5
 depends_on: [E6-S2, E6-S3, E6-S4, E6-S5, E6-S6]
 ad: [AD-2, AD-5, AD-26, AD-30, AD-33, AD-34, AD-41, AD-50]
@@ -222,16 +222,107 @@ git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.
 
 ## Задачи (чеклист)
 
-- [ ] `createSyncSession`: фазы и порядок; порты вместо импортов.
-- [ ] Initial snapshot только без курсора; после push — pull с курсором.
-- [ ] Single-flight: один push и один pull; ровно один дополнительный прогон по триггеру.
-- [ ] Перезапуск после `InitialSyncRequired` один раз; повтор — типизированная ошибка прогона.
-- [ ] Триггеры: жест, `AppState active`, `AUTHENTICATED`, локальный коммит; без NetInfo и своих таймеров.
-- [ ] Сессия только при `AUTHENTICATED` и `userId`; epoch-гейт; `sync_state` по `user_id`.
-- [ ] Тикеты для открытых/изменённых открытых; без сокета на весь workspace.
-- [ ] Компакция: только по DV, один раз, существующей функцией; критерий не меняется.
-- [ ] `SyncSessionScope` в `app/_layout.tsx`; жест на экране без импорта `shared/lib`.
-- [ ] Замер `[E6]`: строка, раздел `measurements.md`, 0 удалений в старых разделах.
-- [ ] Гейты 0; границы без diff. Коммит `feat(E6-S7): …` делает разработчик стори.
+- [x] `createSyncSession`: фазы и порядок; порты вместо импортов.
+- [x] Initial snapshot только без курсора; после push — pull с курсором.
+- [x] Single-flight: один push и один pull; ровно один дополнительный прогон по триггеру.
+- [x] Перезапуск после `InitialSyncRequired` один раз; повтор — типизированная ошибка прогона.
+- [x] Триггеры: жест, `AppState active`, `AUTHENTICATED`, локальный коммит; без NetInfo и своих таймеров.
+- [x] Сессия только при `AUTHENTICATED` и `userId`; epoch-гейт; `sync_state` по `user_id`.
+- [x] Тикеты для открытых/изменённых открытых; без сокета на весь workspace.
+- [x] Компакция: только по DV, один раз, существующей функцией; критерий не меняется.
+- [x] `SyncSessionScope` в `app/_layout.tsx`; жест на экране без импорта `shared/lib`.
+- [x] Замер `[E6]`: строка, раздел `measurements.md`, 0 удалений в старых разделах.
+- [x] Гейты 0; границы без diff. Коммит `feat(E6-S7): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+**Итог: стори закрыта.** Один оркестратор, один порядок, один push и один pull; компакция
+вызывается только по DV прогона существующей функцией, критерий AD-34 (поправка Q1) не менялся.
+
+### Что изменено
+
+- `src/shared/lib/sync/session.ts` — `createSyncSession(ports)`: фазы `SYNC_SESSION_PHASES`,
+  `[initial snapshot только без курсора] → push (один батч) → pull до hasMore:false → tickets →
+  yjs-exchange → compaction`, single-flight с флагом дополнительного прогона, один рестарт после
+  `INITIAL_SYNC_REQUIRED` со сбросом курсора, identity/epoch-гейт после каждого шага, счётчики,
+  `changedNoteIds`/`prefetchNoteIds`/`rejectedCodes`, `IN_FLIGHT → PENDING` на старте.
+- `src/shared/lib/sync/triggers.ts` + `localCommits.ts` — `requestSync`, `syncNow`, подписка
+  `AppState → active`, событие локального коммита; ни сети, ни таймеров.
+- `src/shared/lib/sync/outbox/enqueue.ts`, `outbox/coalesce.ts`, `conflicts.ts` — уведомление о
+  локальном коммите после фактической записи (три двери, одно событие).
+- `src/shared/lib/sync/index.ts` — публичный API сессии и триггеров.
+- `src/entities/note/model/notesSyncPorts.ts` — композиция портов (push/pull раннеры, тикеты той же
+  дверью `createApiTicketProvider` + fence + диагностика, DV-ящик, `compactWithDurableStateVector`,
+  снимок store) без React и `react-native`, чтобы его можно было проверить без рендерера.
+- `src/entities/note/model/useNotesSync.ts` — хук монтирования, `useNoteSyncStatus`, `syncNow`.
+- `src/entities/note/model/noteSession.ts` — порт `recordDurableStateVector` вместо немедленной
+  компакции; `onLocalCommit` после успешного `commitLocalUpdate`.
+- `src/entities/note/model/useOpenNote.ts`, `src/entities/note/index.ts` — проводка и публичный API.
+- `app/_layout.tsx` — `SyncSessionScope` рядом с `ProjectionSessionScope`.
+- `src/pages/notes-list/model/screenState.ts` — чистая модель индикатора `formatNotesSyncStatus`;
+  `ui/NotesListPage.tsx` — жест `syncNow`, индикатор, `problemCodes`/`revision` для снимка
+  конфликтов (долг E6-S6 «экран не подписан на изменения outbox» закрыт настолько, насколько это
+  возможно без второго стора).
+- Тесты: `sessionSupport.ts`, `sessionOrder.test.ts` (14, включая замер), `triggers.test.ts` (6),
+  `sessionCompaction.test.ts` (7), `notesSync.test.ts` (7), дополнения в `noteSession.test.ts` и
+  `screenState.test.ts` (6).
+- `measurements.md` — раздел `[E6]` (перед § `E4`, 0 удалений), evidence
+  `evidence/E6-S7-session-gates.txt`, spec `spec-e6-s7-sync-session-orchestrator.md`.
+
+### Какие старые ожидания переписаны и почему
+
+- `src/entities/note/model/__tests__/noteSession.test.ts`: «durable state vector идёт в компакцию
+  после апдейтов» → «durable state vector запоминается после апдейтов для шага компакции сессии».
+  Причина: AC6 требует **один** шаг `compaction` в оркестраторе и запрещает второй путь компакции;
+  контроллер экрана больше не компактит, он отдаёт DV портом. Порядок «апдейты → DV» сохранён и
+  проверяется.
+- `src/test/local-edit/localEdit.test.ts`: оснастка передаёт `recordDurableStateVector` вместо
+  `compact`. Причина та же; правок ожиданий в самих тестах правки не потребовалось.
+
+### Числа гейтов (2026-11-14, Windows, PowerShell 5.1.26100.9444, Node v22.23.4)
+
+| Команда | Код | Вывод |
+| --- | --- | --- |
+| `npx tsc --noEmit` | 0 | без вывода |
+| `npx oxlint` | 0 | 0 предупреждений, 0 ошибок; 398 файлов, 97 правил |
+| `npx steiger ./src` | 0 | `No problems found!` (`steiger.config.ts` не менялся) |
+| `npx vitest run` | 0 | `Test Files 151 passed (151)`, `Tests 1693 passed (1693)` |
+| `npm run ci` | 0 | 151 / 1693 |
+| точечно | 0 | sessionOrder 14, triggers 6, sessionCompaction 7, notesSync 7, noteSession 63, screenState 35 |
+
+Прирост: +4 файла тестов, +40 тестов (было `147 / 1653`). Замер `[E6]`: `snapshotPages=2`,
+`pushBatches=1`, `pushedCommands=4`, `pullPages=3`, `duplicateResults=1`, `conflictResults=1`,
+`rejectedResults=1`, `tickets=1`, `compactions=1`, медиана прогона `22,64` мс (повторные запуски
+`9,62` и `23,83`; геометрия совпала, время — хостовое).
+
+### Отклонения (названы, а не спрятаны)
+
+1. **DV идёт в компакцию через ящик.** `noteSession` запоминает последний DV, компактит шаг сессии —
+   иначе «ждать DV» нечем, а второй путь компакции запрещён. Цена: DV, пришедший вне прогона,
+   компактится на следующем триггере (foreground/жест/локальный коммит). Пятый триггер не заведён:
+   AC3/AD-30 перечисляют четыре. Записано в `deferred-work.md`.
+2. **Причина пропуска различает случаи.** `userId === null` → `no-principal`; известный
+   пользователь без `AUTHENTICATED` → `not-authenticated`. AC4 сливает условия через `||`; оба
+   случая дают `phases: []` и ноль сетевых шагов.
+3. **Шаг `tickets` не выдаёт второй тикет живой паре.** Для `connected`/`reconnecting` движок сам
+   берёт тикет на следующий upgrade (AD-33); тикет запрашивается только для `offline`, поэтому
+   отказ тикета типизирован, а лишний одноразовый тикет возможен лишь там, где запрос всё равно
+   падает до сервера.
+4. **Появился пятый файл композиции — `notesSyncPorts.ts`.** Хук `useNotesSync.ts` остался
+   публичным входом, но порты/store/mailbox вынесены из React-модуля, иначе тест композиции тянул
+   бы `react-native` (рендерера в стеке нет).
+5. **Счётчик `pushBatches` считает отправленные батчи.** Пустая очередь даёт `0`; «ровно один
+   батч» проверяется на прогоне, где отправлять было что.
+6. **Уведомление о локальном коммите живёт в `shared/lib/sync`.** `enqueue`/`coalesce`/резолюция и
+   контентный слой зовут одно событие; цикл импортов разорван отдельным `localCommits.ts`.
+7. **`watermark-changed`/`stale-generation`/`unsupported` из pull завершают прогон типизированной
+   ошибкой `SYNC_INCOMPLETE_PULL`,** а не вторым рестартом: AC1 называет рестартом только
+   `INITIAL_SYNC_REQUIRED`; следующий триггер начнёт с полного снапшота.
+
+### Открытые вопросы
+
+Нет блокирующих. Названные ограничения (не вопросы): компакция ждёт следующего триггера после DV вне
+прогона; `prefetchNoteIds` знает только изменения push (pull отдаёт счётчики, а не id — менять S4
+стори не разрешала); после рестарта приложения карта кодов `REJECTED` пуста (наследие S3/S6);
+разметка `notes-sync-now` проверяется моделью, а не рендерером — его в стеке нет.
+

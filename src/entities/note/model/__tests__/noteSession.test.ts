@@ -275,7 +275,9 @@ function createHarness(options: HarnessOptions = {}): Harness {
     },
     downloadContent: downloads,
     receiveUpdate: async () => undefined,
-    compact: async () => undefined,
+    // DV не компактится контроллером (E6-S7): он запоминается для шага
+    // компакции оркестратора сессии. Тест порядка подменяет приёмник.
+    recordDurableStateVector: () => undefined,
     // По умолчанию — фейковый координатор: запоминает вход и ничего не пишет.
     // Тесты порядка (AC1) подменяют его настоящим `commitLocalUpdate`.
     commitLocalUpdate: async (input) => {
@@ -653,7 +655,7 @@ describe('createNoteSession: связка с настоящим движком (
       readAvailability: async () => ({ state: 'loaded', reason: null }),
       openDocument: async () => makeDocument(),
       receiveUpdate: async () => undefined,
-      compact: async () => undefined,
+      recordDurableStateVector: () => undefined,
       commitLocalUpdate: async () => ({ seq: 1, sent: false }),
       realtime: {
         open: (input) =>
@@ -823,16 +825,24 @@ describe('createNoteSession: очередь портов (AC4)', () => {
     expect(maxInFlight).toBe(1);
   });
 
-  it('durable state vector идёт в компакцию после апдейтов', async () => {
+  it('durable state vector запоминается после апдейтов для шага компакции сессии', async () => {
     const order: string[] = [];
+    const recorded: { noteId: string; generation: number; bytes: number }[] = [];
 
     const harness = createHarness({
       overrides: {
         receiveUpdate: async () => {
           order.push('update');
         },
-        compact: async () => {
-          order.push('compact');
+        // E6-S7: контроллер больше не компактит сам — он передаёт DV шагу
+        // `compaction` оркестратора, сохраняя порядок «апдейты → DV».
+        recordDurableStateVector: (input) => {
+          order.push('dv');
+          recorded.push({
+            noteId: input.noteId,
+            generation: input.generation,
+            bytes: input.durableStateVector.length,
+          });
         },
       },
     });
@@ -845,7 +855,8 @@ describe('createNoteSession: очередь портов (AC4)', () => {
 
     await harness.controller.settle();
 
-    expect(order).toEqual(['update', 'compact']);
+    expect(order).toEqual(['update', 'dv']);
+    expect(recorded).toEqual([{ noteId: activation().noteId, generation: 1, bytes: 2 }]);
   });
 
   it('ошибка очереди попадает в состояние экрана, а не в unhandled rejection', async () => {
@@ -1213,6 +1224,8 @@ async function createLocalEditHarness(
     readonly doc?: Y.Doc;
     /** Заметка сессии: по умолчанию — `TEXT` со схемой v1. */
     readonly note?: NoteSessionNote;
+    /** Уведомление о локальном коммите (E6-S7, AC3). */
+    readonly onLocalCommit?: () => void;
   } = {},
 ): Promise<LocalEditHarness> {
   const database = await openLocalEditDatabase();
@@ -1230,6 +1243,7 @@ async function createLocalEditHarness(
     doc: options.doc,
     note: options.note,
     overrides: {
+      onLocalCommit: options.onLocalCommit,
       commitLocalUpdate: (input: NoteSessionLocalEdit) => {
         commits.push(input);
 
@@ -1303,6 +1317,21 @@ describe('createNoteSession: правка из зеркала персистит
     ]);
     expect(harness.realtime.sends).toHaveLength(2);
     expect(doc.getXmlFragment('body').length).toBe(2);
+  });
+
+  it('успешная правка сообщает о локальном коммите один раз (E6-S7, AC3)', async () => {
+    const commits: string[] = [];
+    const { harness } = await createLocalEditHarness({ onLocalCommit: () => commits.push('commit') });
+    harness.realtime.setSendResult(() => true);
+
+    const doc = harness.documents[0] as Y.Doc;
+    harness.controller
+      .readEditorDocument()
+      ?.applyMirrorUpdate(mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '?')));
+
+    await harness.controller.settle();
+
+    expect(commits).toEqual(['commit']);
   });
 
   it('исключение на записи в базу не вызывает sendUpdate вовсе (AC1)', async () => {

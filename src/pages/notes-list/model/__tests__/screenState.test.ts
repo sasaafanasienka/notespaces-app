@@ -7,6 +7,7 @@ import {
   NOTES_LIST_MIN_SKELETONS,
   NOTES_LIST_RESTART_MESSAGE,
   NOTES_LIST_RESTART_TITLE,
+  formatNotesSyncStatus,
   resolveConflictSheet,
   resolveNotesListScreen,
   resolveRowPress,
@@ -434,5 +435,102 @@ describe('конфликты в списке (E6-S6)', () => {
     expect(input.fields).toEqual([]);
     expect(input.resolvable).toBe(false);
     expect(input.blockedReason).toBe('INVALID_CONFLICT');
+  });
+});
+
+/*
+ * Индикатор прогона синхронизации (E6-S7, AC3).
+ *
+ * Проверяется без рендера: подпись, тон и доступность кнопки — решение чистой
+ * модели. Ни текста заметки, ни payload во входе нет и быть не может (AD-39).
+ */
+describe('индикатор синхронизации (E6-S7, AC3)', () => {
+  it('во время прогона кнопка недоступна, подпись нейтральна', () => {
+    const view = formatNotesSyncStatus({
+      running: true,
+      runs: 0,
+      lastOutcome: null,
+      lastSkip: null,
+      lastFailureCode: null,
+    });
+
+    expect(view.label).toBe('Синхронизация…');
+    expect(view.canSync).toBe(false);
+    expect(view.tone).toBe('muted');
+  });
+
+  it('отказ показывает код и разрешает повтор', () => {
+    const view = formatNotesSyncStatus({
+      running: false,
+      runs: 1,
+      lastOutcome: 'failed',
+      lastSkip: null,
+      lastFailureCode: 'INITIAL_SYNC_REQUIRED',
+    });
+
+    expect(view.label).toContain('INITIAL_SYNC_REQUIRED');
+    expect(view.tone).toBe('danger');
+    expect(view.canSync).toBe(true);
+  });
+
+  it('пропуск без принципала объясняет причину и не предлагает жест', () => {
+    const view = formatNotesSyncStatus({
+      running: false,
+      runs: 1,
+      lastOutcome: 'skipped',
+      lastSkip: 'no-principal',
+      lastFailureCode: null,
+    });
+
+    expect(view.label).toContain('нет пользователя');
+    expect(view.canSync).toBe(false);
+  });
+
+  it('пропуск в DEGRADED не путается с отсутствием пользователя', () => {
+    const view = formatNotesSyncStatus({
+      running: false,
+      runs: 1,
+      lastOutcome: 'skipped',
+      lastSkip: 'not-authenticated',
+      lastFailureCode: null,
+    });
+
+    expect(view.label).toContain('без сети');
+    expect(view.canSync).toBe(false);
+  });
+
+  it('завершённый прогон и отсутствие прогонов различимы', () => {
+    expect(
+      formatNotesSyncStatus({
+        running: false,
+        runs: 2,
+        lastOutcome: 'completed',
+        lastSkip: null,
+        lastFailureCode: null,
+      }).label,
+    ).toBe('Синхронизировано');
+
+    expect(
+      formatNotesSyncStatus({
+        running: false,
+        runs: 0,
+        lastOutcome: null,
+        lastSkip: null,
+        lastFailureCode: null,
+      }).label,
+    ).toBe('Ещё не синхронизировано');
+  });
+
+  it('отброшенный результат называет причину, а не молчит', () => {
+    const view = formatNotesSyncStatus({
+      running: false,
+      runs: 1,
+      lastOutcome: 'discarded',
+      lastSkip: null,
+      lastFailureCode: null,
+    });
+
+    expect(view.label).toContain('сессия сменилась');
+    expect(view.canSync).toBe(true);
   });
 });

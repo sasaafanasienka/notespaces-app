@@ -75,6 +75,33 @@ export type {
   UseNoteSyncStatesOptions,
 } from './model/useNoteSyncState';
 export type { ConflictResolutionBlockedReason } from '@/shared/lib/sync';
+/*
+ * Оркестратор сессии синхронизации (E6-S7). Публичный API среза отдаёт экрану
+ * ровно две вещи: снимок последнего прогона (без текста и payload, AD-39) и
+ * жест «синхронизировать сейчас». Типы движка переиздаются под именами среза,
+ * чтобы страница не импортировала `shared/lib` (AD-50).
+ */
+export {
+  createNotesSyncController,
+  recordDurableStateVector,
+  resetNotesSyncForTests,
+  syncNow,
+  useNoteSyncStatus,
+  useNotesSync,
+} from './model/useNotesSync';
+export type {
+  NotesSyncAuth,
+  NotesSyncController,
+  NotesSyncHandle,
+  NotesSyncOptions,
+  NotesSyncSnapshot,
+  RecordedDurableStateVector,
+} from './model/useNotesSync';
+export type {
+  SyncSkipReason,
+  SyncTriggerOutcome,
+  SyncTriggerReason,
+} from '@/shared/lib/sync';
 export { NoteListRow } from './ui/NoteListRow';
 export type { NoteListRowProps } from './ui/NoteListRow';
 export { NoteListRowSkeleton } from './ui/NoteListRowSkeleton';

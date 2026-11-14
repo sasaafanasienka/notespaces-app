@@ -5,7 +5,8 @@ import '../global.css';
 import { Stack } from 'expo-router';
 import { useEffect, useRef } from 'react';
 
-import { useSession, useSessionBootstrap } from '@/entities/session';
+import { useNotesSync } from '@/entities/note';
+import { sessionAuth, useSession, useSessionBootstrap } from '@/entities/session';
 import {
   resetProjectionRefresher,
   shouldResetProjection,
@@ -88,8 +89,36 @@ function ProjectionSessionScope() {
   return null;
 }
 
-function SessionGate() {
-  const { needsSignIn, restoring } = useSession();
+/**
+ * Монтирование оркестратора сессии (E6-S7, AC3; AD-30).
+ *
+ * Почему на уровне приложения, а не экрана. Триггеры — foreground, вход,
+ * локальный коммит — не принадлежат ни одному экрану: экран списка
+ * размонтирован на экране входа, а сессия обязана проснуться, когда сессия
+ * снова `AUTHENTICATED`. Здесь же живёт единственный оркестратор: второй
+ * означал бы два push и два pull (AD-30).
+ *
+ * `DEGRADED` не запускает сетевой прогон, но и не отменяет подписки: сокеты
+ * закрывает realtime, а локальная запись разрешена (AD-36). `requestSync`
+ * вернёт `skipped` — сетевых шагов не будет.
+ */
+function SyncSessionScope() {
+  const { userId, epoch, state } = useSession();
+  const sync = useNotesSync({ userId, sessionState: state, auth: sessionAuth });
+
+  useEffect(() => {
+    // Триггер №3 из AC3: сессия стала `AUTHENTICATED` (в том числе после
+    // восстановления `userId` из S1). `epoch` в зависимостях — чтобы новый вход
+    // после выхода тоже синхронизировал данные, а не ждал жеста.
+    if (state === 'AUTHENTICATED' && userId !== null) {
+      void sync.requestSync('authenticated');
+    }
+  }, [state, userId, epoch, sync]);
+
+  return null;
+}
+
+function SessionGate() {  const { needsSignIn, restoring } = useSession();
   useSessionBootstrap();
 
   if (restoring) {
@@ -118,6 +147,7 @@ export default function RootLayout() {
   return (
     <AppProviders>
       <ProjectionSessionScope />
+      <SyncSessionScope />
       <SessionGate />
     </AppProviders>
   );

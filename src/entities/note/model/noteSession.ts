@@ -351,11 +351,27 @@ export interface NoteSessionDeps {
     readonly update: Uint8Array;
     readonly doc: Y.Doc;
   }) => Promise<unknown>;
-  readonly compact: (input: {
+  /**
+   * Durable state vector пары (E6-S7; AD-30, AD-34).
+   *
+   * Порт, а не вызов компакции: порядок «тикеты → Yjs-обмен → компакция» держит
+   * оркестратор сессии, и компакция выполняется один раз по DV **этого** прогона.
+   * Контроллер только запоминает последний DV (свежий покрывает предыдущие),
+   * чтобы не открыть второй путь компакции.
+   */
+  readonly recordDurableStateVector: (input: {
     readonly noteId: string;
     readonly generation: number;
     readonly durableStateVector: Uint8Array;
-  }) => Promise<unknown>;
+  }) => void;
+  /**
+   * Локальный коммит правки (E6-S7, AC3).
+   *
+   * Зовётся после того, как `commitLocalUpdate` записал строку в `yjs_updates` и
+   * отправил кадр: сессии синхронизации есть что синхронизировать, и она
+   * просыпается событием среза, а не таймером.
+   */
+  readonly onLocalCommit?: () => void;
   /**
    * «Сначала база, потом сокет» для правки из зеркала (E4-S3, AC1).
    *
@@ -654,13 +670,15 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
         });
       },
       onDurableStateVector: (bytes: Uint8Array, meta: RealtimeGenerationMeta) => {
-        enqueue(session, () =>
-          deps.compact({
+        // Порядок очереди сохраняется: DV запоминается после применения
+        // апдейтов, поэтому компакция увидит документ, к которому он относится.
+        enqueue(session, async () => {
+          deps.recordDurableStateVector({
             noteId: session.noteId,
             generation: meta.generation,
             durableStateVector: bytes,
-          }),
-        );
+          });
+        });
       },
       onAccessRevoked: () => {
         revokeAccess(session);
@@ -1057,8 +1075,8 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
           // (AD-5, AD-34): `commitLocalUpdate` пишет строку в `yjs_updates` и
           // только после успешной записи зовёт `send`. Проверки лимитов и
           // дебаунс заголовка живут там же — второго пути правки нет (AC1).
-          enqueue(session, () =>
-            deps.commitLocalUpdate({
+          enqueue(session, async () => {
+            const committed = await deps.commitLocalUpdate({
               noteId: session.noteId,
               generation: session.generation,
               update,
@@ -1068,8 +1086,13 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
               // закрыт или принадлежать чужому `epoch` — движок вернёт `false`
               // сам (AD-33, AD-36). Бросать отсюда нельзя: это путь правки.
               send: (bytes: Uint8Array) => session.handle?.sendUpdate(bytes) ?? false,
-            }),
-          );
+            });
+
+            // Строка уже в базе — это и есть локальный коммит (E6-S7, AC3).
+            deps.onLocalCommit?.();
+
+            return committed;
+          });
 
           return { applied: true };
         },

@@ -31,6 +31,7 @@ import {
 } from '../../api';
 import { createUlid } from '../core/ulid';
 import type { SqlDriver } from '../storage';
+import { notifyLocalCommit } from './localCommits';
 import {
   assertCommandAllowed,
   buildOutboxCommand,
@@ -378,6 +379,10 @@ export async function resolveWithCurrentVersion(
     type: resolved.command.type,
     replaced: resolved.replaced,
   });
+
+  // Резолюция — локальный коммит (E6-S7, AC3): в очереди появилась новая
+  // команда, и её должен отправить ближайший прогон, а не «когда-нибудь».
+  notifyLocalCommit('outbox');
 
   return resolved;
 }

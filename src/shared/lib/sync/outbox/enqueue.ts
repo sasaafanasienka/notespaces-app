@@ -24,6 +24,7 @@
 
 import { createUlid } from '../../core/ulid';
 import { isNoteFenced, isWorkspaceFenced } from '../../content';
+import { notifyLocalCommit } from '../localCommits';
 import type { SqlDriver } from '../../storage';
 import {
   assertDerivedColumns,
@@ -177,6 +178,11 @@ export async function enqueueCommand(
   const row = buildOutboxCommand(input, createCommandId());
 
   await insertCommand(driver, row);
+
+  // Локальный коммит (E6-S7, AC3): строка уже в базе, значит сессии есть что
+  // отправить. Событие зовётся после записи, а не до неё, — иначе прогон прочитал
+  // бы пустую очередь и следующий триггер стал бы единственным шансом.
+  notifyLocalCommit('outbox');
 
   return {
     commandId: row.commandId,
