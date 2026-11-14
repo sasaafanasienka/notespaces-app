@@ -15,6 +15,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 
 import {
+  TransportError,
+  type HttpRequest,
+  type HttpResponse,
+  type HttpTransport,
+} from '@/shared/api';
+import {
   commitLocalUpdate,
   DOCUMENT_SCHEMA_VERSION,
   openNoteDocument,
@@ -33,6 +39,13 @@ import {
   type RealtimeStatus,
   type RealtimeTarget,
 } from '@/shared/lib/realtime';
+import {
+  createAppSession,
+  TOKEN_KEYS,
+  type SessionRetryTimers,
+  type TokenKey,
+  type TokenVault,
+} from '@/shared/lib/session';
 import type { Db, SqlDriver, SqlValue } from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
 import {
@@ -1859,5 +1872,185 @@ describe('createNoteSession: предел документа на локальн
     // Предел при этом не «занимает» полоску: причина схемы — своя.
     expect(harness.controller.getView().documentLimit).toBeNull();
     expect(harness.controller.getView().readOnlyReason).toBe('SCHEMA_UNSUPPORTED');
+  });
+});
+
+/**
+ * Сквозная проверка «офлайн-старт → сеть → `userId` → сокет открытой заметки»
+ * (E6-S1, AC3).
+ *
+ * Сессия здесь настоящая: `createAppSession` — та же сборка, которой пользуется
+ * приложение, поэтому проверяется не тестовая подстановка `userId`, а его
+ * восстановление. Realtime подменён портом: важен ключ соединения
+ * `(userId, noteId)` (AD-2), а не поведение сокета.
+ */
+describe('createNoteSession: userId после офлайн-старта (E6-S1, AC3)', () => {
+  const ORIGIN = 'https://staging.test/v1';
+  const USER_ID = '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
+  const USER = {
+    id: USER_ID,
+    email: 'user@example.com',
+    emailVerified: false,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+
+  const idleTimers: SessionRetryTimers = {
+    setInterval: () => 0,
+    clearInterval: () => undefined,
+  };
+
+  function tokenPair(): object {
+    return {
+      accessToken: 'access-restored',
+      accessTokenExpiresAt: '2026-11-14T01:00:00.000Z',
+      refreshToken: 'refresh-restored',
+      refreshTokenExpiresAt: '2026-12-14T00:00:00.000Z',
+      tokenType: 'Bearer',
+    };
+  }
+
+  type ScriptedStep =
+    | { readonly status: number; readonly body: string }
+    | { readonly fail: 'network' | 'aborted' };
+
+  function jsonStep(status: number, body: unknown): ScriptedStep {
+    return { status, body: JSON.stringify(body) };
+  }
+
+  /**
+   * Транспорт по сценарию: `shared/api/__tests__` не импортируется из другого
+   * среза (Steiger `no-public-api-sidestep`), поэтому шаги объявлены здесь.
+   */
+  function scriptedTransport(steps: readonly ScriptedStep[]): HttpTransport & {
+    readonly requests: HttpRequest[];
+  } {
+    const queue = [...steps];
+    const requests: HttpRequest[] = [];
+
+    return {
+      requests,
+      async request(request: HttpRequest): Promise<HttpResponse> {
+        requests.push(request);
+        const step = queue.shift();
+
+        if (step === undefined) {
+          throw new Error('scripted transport: no response left');
+        }
+
+        if ('fail' in step) {
+          throw new TransportError(step.fail, `scripted transport failure: ${step.fail}`);
+        }
+
+        return {
+          status: step.status,
+          headers: { 'content-type': 'application/json' },
+          text: step.body,
+        };
+      },
+    };
+  }
+
+  function createVault(): TokenVault & { readonly store: Map<TokenKey, string> } {
+    const store = new Map<TokenKey, string>([
+      [TOKEN_KEYS.access, 'access-stored'],
+      [TOKEN_KEYS.refresh, 'refresh-stored'],
+      [TOKEN_KEYS.accessExpiresAt, '2026-11-13T00:00:00.000Z'],
+    ]);
+
+    return {
+      store,
+      async get(key) {
+        return store.get(key) ?? null;
+      },
+      async set(key, value) {
+        store.set(key, value);
+      },
+      async delete(key) {
+        store.delete(key);
+      },
+    };
+  }
+
+  async function flush(times = 8): Promise<void> {
+    for (let step = 0; step < times; step += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+
+  it('открывает сокет только после восстановления userId, без перезапуска процесса', async () => {
+    const vault = createVault();
+    const transport = scriptedTransport([
+      { fail: 'network' },
+      { fail: 'network' },
+      { fail: 'network' },
+      jsonStep(200, tokenPair()),
+      jsonStep(200, USER),
+    ]);
+
+    const controller = createAppSession({
+      vault,
+      openDatabase: async () => {
+        throw new Error('database access is not expected in this test');
+      },
+      transport,
+      apiOrigin: ORIGIN,
+      now: () => 1_700_000_000_000,
+      timers: idleTimers,
+    });
+
+    // Офлайн-холодный старт: токены есть, принципала нет.
+    await controller.bootstrap();
+    expect(controller.getSnapshot()).toMatchObject({
+      state: 'DEGRADED',
+      userId: null,
+      restoring: false,
+    });
+
+    const recoverPrincipal = vi.fn(() => controller.ensurePrincipal());
+    const harness = createHarness({
+      overrides: { getEpoch: () => controller.getEpoch(), recoverPrincipal },
+    });
+
+    // Сокет не открывается: ключ `(userId, noteId)` неполон (AD-2), а повтор
+    // принципала — тот же, что у сессии, без второго интервала.
+    await harness.controller.activate({
+      userId: controller.getSnapshot().userId,
+      noteId: 'n1',
+      epoch: controller.getEpoch(),
+      sessionState: 'DEGRADED',
+    });
+    await flush();
+    expect(harness.realtime.opens).toEqual([]);
+    expect(recoverPrincipal).toHaveBeenCalledTimes(1);
+
+    // Одно восстановление в полёте: два одновременных вызова дают один запрос.
+    const before = transport.requests.length;
+    await Promise.all([controller.ensurePrincipal(), controller.ensurePrincipal()]);
+    expect(transport.requests.length).toBe(before + 1);
+
+    // Сеть вернулась: refresh проходит, `GET /me` уходит сам.
+    await controller.refreshAccess();
+    await flush();
+
+    expect(controller.getSnapshot()).toMatchObject({
+      state: 'AUTHENTICATED',
+      userId: USER_ID,
+    });
+    // Тикетов и сокетов до восстановления не было и после — ни одного лишнего.
+    for (const request of transport.requests) {
+      expect(new URL(request.url).pathname).not.toContain('realtime-ticket');
+    }
+
+    // Теперь открытая заметка открывает сокет, и его ключ содержит `userId`.
+    await harness.controller.activate({
+      userId: controller.getSnapshot().userId,
+      noteId: 'n1',
+      epoch: controller.getEpoch(),
+      sessionState: 'AUTHENTICATED',
+    });
+
+    expect(harness.realtime.opens).toEqual([
+      { userId: USER_ID, noteId: 'n1', enabled: true, sessionState: 'AUTHENTICATED' },
+    ]);
   });
 });

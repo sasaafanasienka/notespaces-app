@@ -48,6 +48,15 @@ export interface SessionApiOptions {
   readonly getAccessToken: () => string | null;
   /** Single-flight refresh движка: клиент вызывает его на `401` и ждёт. */
   readonly onUnauthorized: () => Promise<void>;
+  /**
+   * Поколение сессии (`SessionSnapshot.epoch`, AD-36).
+   *
+   * Необязательно на уровне типа и обязательно на композиционном корне: без
+   * него клиент не может отбросить ответ, пришедший после logout, и проверка
+   * поколения остаётся недостижимой в production. Передаётся замыканием, чтобы
+   * значение читалось в момент ответа, а не при создании клиента.
+   */
+  readonly getEpoch?: () => number;
   /** Транспорт; в тестах — `FakeTransport`, в приложении — `fetch` (AC10). */
   readonly transport?: HttpTransport;
   /** База API; по умолчанию закреплённая на сборке (AD-45). */
@@ -67,6 +76,7 @@ export function createSessionApi(options: SessionApiOptions): SessionApi {
     apiOrigin: options.apiOrigin,
     getAccessToken: options.getAccessToken,
     onUnauthorized: options.onUnauthorized,
+    getEpoch: options.getEpoch,
   });
 
   return {

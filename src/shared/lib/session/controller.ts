@@ -724,9 +724,12 @@ export function createSessionController(
 /**
  * Создаёт движок, у которого `api` смотрит на этот же движок.
  *
- * Цикл неизбежен и узок: клиент спрашивает токен и single-flight refresh у
- * контроллера, а контроллер вызывает клиент. Замыкания передаются в `api` до
- * создания контроллера, но исполняются только после — на первом HTTP-запросе.
+ * Цикл неизбежен и узок: клиент спрашивает токен, поколение и single-flight
+ * refresh у контроллера, а контроллер вызывает клиент. Замыкания передаются в
+ * `api` до создания контроллера, но исполняются только после — на первом
+ * HTTP-ответе. Поэтому `getEpoch: () => controller?.getEpoch() ?? 0` читает
+ * поколение лениво: к моменту ответа контроллер уже создан, а до этого клиент
+ * не делает ни одного запроса.
  */
 export function createWiredSessionController(
   options: Omit<SessionControllerOptions, 'api'> & {
@@ -744,6 +747,9 @@ export function createWiredSessionController(
       controller === null
         ? Promise.reject(new SessionUnavailableError('no-refresh-token'))
         : controller.refreshAccess(),
+    // Поколение доходит до HTTP-клиента (AD-36, AR6): ответ, пришедший после
+    // logout, отбрасывается до разбора и применения, а не только в тестах.
+    getEpoch: () => controller?.getEpoch() ?? 0,
   });
 
   controller = createSessionController({

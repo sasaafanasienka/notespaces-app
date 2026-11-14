@@ -8,6 +8,7 @@ import { count, insertMany } from '@/shared/lib/storage';
 import { createSessionApi } from '../api';
 import {
   createSessionController,
+  createWiredSessionController,
   type SessionAppState,
   type SessionController,
   type SessionRetryTimers,
@@ -1017,5 +1018,161 @@ describe('session controller: typed client contract', () => {
   it('exposes the refresh transport used by the client', () => {
     const transport: HttpTransport = new FakeTransport();
     expect(typeof transport.request).toBe('function');
+  });
+});
+
+describe('session controller: офлайн-старт и принципал (E6-S1, AC3)', () => {
+  let database: Db | null = null;
+
+  afterEach(async () => {
+    await database?.close();
+    database = null;
+  });
+
+  async function openDatabase(): Promise<Db> {
+    if (database === null) {
+      database = await openTestDatabase();
+    }
+
+    return database;
+  }
+
+  it('restores nothing on an offline cold start and still reads local rows', async () => {
+    const db = await openDatabase();
+    await insertMany(db.driver, [
+      {
+        id: 'note-local',
+        workspaceId: 'workspace-1',
+        type: 'TEXT',
+        lifecycle: 'READY',
+        noteGeneration: 1,
+        version: 1,
+        updatedAt: '2026-11-14T00:00:00.000Z',
+      },
+    ]);
+
+    const { controller, transport, vault } = createHarness({
+      steps: [{ fail: 'network' }],
+      vault: createMemoryVault(storedTokens()),
+      openDatabase,
+    });
+
+    await controller.bootstrap();
+
+    // Офлайн-холодный старт: токены есть, принципала нет, восстановление не идёт.
+    expect(controller.getSnapshot()).toMatchObject({
+      state: 'DEGRADED',
+      userId: null,
+      restoring: false,
+    });
+    // Ни тикета, ни сокета: журнал запросов — только refresh (AD-2, AD-33).
+    expect(transport.requests.map((request) => requestPath(request.url))).toEqual([
+      '/v1/auth/refresh',
+    ]);
+    // Данные не вычищены и читаются из SQLite без сети (AD-24, AD-37).
+    const rows = await db.driver.getAll<{ id: string }>('SELECT id FROM notes ORDER BY id');
+    expect(rows).toEqual([{ id: 'note-local' }]);
+    expect(vault.store.get(TOKEN_KEYS.refresh)).toBe('refresh-stored');
+  });
+
+  it('keeps AUTHENTICATED without a principal when /me fails on the network', async () => {
+    const manual = createManualTimers();
+    const { controller, transport } = createHarness({
+      steps: [
+        { fail: 'network' },
+        jsonStep(200, pair('rotated')),
+        { fail: 'network' },
+        // Серия повторов GET закрывается сразу: `aborted` не ретраится, и
+        // тесту не нужны настоящие паузы клиента между попытками.
+        { fail: 'aborted' },
+        { fail: 'aborted' },
+      ],
+      vault: createMemoryVault(storedTokens()),
+      timers: manual.timers,
+    });
+
+    await controller.bootstrap();
+    expect(controller.getSnapshot()).toMatchObject({ state: 'DEGRADED', userId: null });
+
+    // Сеть вернулась: refresh прошёл, `/me` упал сетью.
+    manual.fire();
+    await settle();
+
+    expect(controller.getSnapshot()).toMatchObject({
+      state: 'AUTHENTICATED',
+      userId: null,
+      restoring: false,
+    });
+    // Отказ сети — не отказ сервера: `REJECTED` не выставляется, токены целы.
+    expect(controller.getSnapshot().state).not.toBe('REJECTED');
+    expect(controller.getAccessToken()).toBe('access-rotated');
+    expect(transport.requests.map((request) => requestPath(request.url))).toEqual([
+      '/v1/auth/refresh',
+      '/v1/auth/refresh',
+      '/v1/me',
+    ]);
+    // Повтор продолжается тем же интервалом, а не новым таймером.
+    expect(manual.delay()).toBe(5000);
+  });
+
+  it('does not restore the principal when /me resolves after signOut', async () => {
+    const db = await openDatabase();
+    const gate: { release: ((response: HttpResponse) => void) | null } = { release: null };
+    const transport: HttpTransport = {
+      request(request) {
+        const path = requestPath(request.url);
+
+        if (path === '/v1/auth/refresh') {
+          return Promise.resolve({
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            text: JSON.stringify(pair('rotated')),
+          });
+        }
+
+        if (path === '/v1/me') {
+          return new Promise<HttpResponse>((resolve) => {
+            gate.release = resolve;
+          });
+        }
+
+        return Promise.resolve({ status: 204, headers: {}, text: '' });
+      },
+    };
+    const vault = createMemoryVault(storedTokens());
+
+    // Собранный композиционный корень, а не ручная подстановка зависимостей.
+    const controller = createWiredSessionController({
+      vault,
+      openDatabase: async () => db,
+      transport,
+      apiOrigin: ORIGIN,
+      now: () => clock,
+      timers: idleTimers,
+    });
+
+    const bootstrap = controller.bootstrap();
+
+    for (let step = 0; step < 8 && gate.release === null; step += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(gate.release).not.toBeNull();
+
+    await controller.signOut();
+    const epochAfterLogout = controller.getEpoch();
+
+    gate.release?.({
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      text: JSON.stringify(USER),
+    });
+    await bootstrap;
+    await settle();
+
+    // Ответ `/me` старого поколения не воскрешает принципал (AD-36).
+    expect(controller.getSnapshot()).toMatchObject({ state: 'LOGGED_OUT', userId: null });
+    expect(controller.getEpoch()).toBe(epochAfterLogout);
+    expect(controller.getAccessToken()).toBeNull();
+    expect(vault.store.size).toBe(0);
   });
 });

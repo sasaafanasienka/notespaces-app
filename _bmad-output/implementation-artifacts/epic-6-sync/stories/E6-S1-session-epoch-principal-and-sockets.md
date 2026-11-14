@@ -2,7 +2,7 @@
 story: E6-S1
 epic: E6
 title: "Сессия, которой можно верить: epoch, сокеты до wipe, userId"
-status: ready
+status: done
 baseline_commit: f10f4dfae1504f88596620e01170b7c7ba185aa5
 depends_on: []
 ad: [AD-2, AD-36, AD-37, AD-41, AD-50]
@@ -205,16 +205,101 @@ AD-36 не переоткрывается. Добавление NetInfo или �
 
 ## Задачи (чеклист)
 
-- [ ] `SessionApiOptions` принимает `getEpoch`; `createSessionApi` передаёт его в `createApiClient`.
-- [ ] `createWiredSessionController` передаёт `getEpoch: () => controller?.getEpoch() ?? 0`.
-- [ ] Тест «ответ тикета после logout отброшен» на собранном контроллере, без ручной подстановки epoch.
-- [ ] Тест порядка `epoch + 1` → `closeAllRealtime` → `wipeSessionData` на `createWiredSessionController`;
+- [x] `SessionApiOptions` принимает `getEpoch`; `createSessionApi` передаёт его в `createApiClient`.
+- [x] `createWiredSessionController` передаёт `getEpoch: () => controller?.getEpoch() ?? 0`.
+- [x] Тест «ответ тикета после logout отброшен» на собранном контроллере, без ручной подстановки epoch.
+- [x] Тест порядка `epoch + 1` → `closeAllRealtime` → `wipeSessionData` на `createWiredSessionController`;
       проверка «реестр пуст до первого DELETE».
-- [ ] Тест «сбой закрытия сокетов не отменяет локальный выход».
-- [ ] Сквозной тест офлайн-старт → сеть → `AUTHENTICATED` с `userId` → сокет открытой заметки.
-- [ ] Тест «`/me` после logout не воскрешает `userId`».
-- [ ] `closeSockets: closeAllRealtime` в `session/index.ts` покрыт тестом композиции.
-- [ ] Три записи в `deferred-work.md` получили `resolution:` и не удалены.
-- [ ] Гейты 0; границы без diff. Коммит `feat(E6-S1): …` делает разработчик стори.
+- [x] Тест «сбой закрытия сокетов не отменяет локальный выход».
+- [x] Сквозной тест офлайн-старт → сеть → `AUTHENTICATED` с `userId` → сокет открытой заметки.
+- [x] Тест «`/me` после logout не воскрешает `userId`».
+- [x] `closeSockets: closeAllRealtime` в `session/index.ts` покрыт тестом композиции.
+- [x] Три записи в `deferred-work.md` получили `resolution:` и не удалены.
+- [x] Гейты 0; границы без diff. Коммит `feat(E6-S1): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+**Дата:** 2026-11-14. **Baseline:** `e43f2275d48dfda7b7471e41a02a2d0bebb1a256`. **Спека:**
+`spec-e6-s1-session-epoch-principal-and-sockets.md`. **Красный прогон стража проводки:**
+`evidence/E6-S1-red-close-sockets.md`.
+
+### Что изменено
+
+| Файл | Что |
+| --- | --- |
+| `src/shared/lib/session/api.ts` | `SessionApiOptions.getEpoch?: () => number`; передаётся в `createApiClient`. Клиент сессии получает поколение на композиционном корне, а не только в тестах (AD-36, AR6). |
+| `src/shared/lib/session/controller.ts` | `createWiredSessionController` передаёт `getEpoch: () => controller?.getEpoch() ?? 0` — ленивое замыкание того же рода, что и `getAccessToken`: к моменту первого ответа контроллер уже создан, цикла инициализации нет. |
+| `src/shared/lib/session/index.ts` | Сборка вынесена в `createAppSession(overrides)`, синглтон `session = createAppSession()`. `closeSockets: overrides.closeSockets ?? closeAllRealtime` — поведение по умолчанию, а не аргумент вызывающего. |
+| `src/shared/lib/session/__tests__/epochWiring.test.ts` | Новый файл, 5 тестов: `getEpoch` реально передан в клиент сессии; ответ тикета после `signOut()` даёт `{ applied: false }` без разбора и без `onUnauthorized`; порядок `epoch + 1` → реестр сокетов пуст → `wipe` на `createAppSession`; сбой `closeSockets` не отменяет выход; один инкремент на один выход и пустая база после повтора. |
+| `src/shared/lib/session/__tests__/controller.test.ts` | +3 теста (31 против 28): офлайн-старт с локальным чтением из SQLite, `/me` сетью без `REJECTED` и с вооружённым повтором, `/me` после logout на `createWiredSessionController`. Старые тесты не тронуты. |
+| `src/entities/note/model/__tests__/noteSession.test.ts` | +1 тест (62 против 61): сквозная связка «офлайн-старт → сеть → `userId` → сокет» на настоящем `createAppSession` и фейковом realtime; плюс single-flight двух одновременных `ensurePrincipal()`. |
+| `_bmad-output/implementation-artifacts/deferred-work.md` | `resolution:` у E3-S2, E3-S4, E3-S6 (строки не удалены) + одна новая запись про клиент тикета. |
+| `_bmad-output/implementation-artifacts/spec-e6-s1-…md`, `evidence/E6-S1-red-close-sockets.md` | Спека и доказательство красного прогона. |
+
+### Какие старые ожидания переписаны и почему
+
+**Ни одно старое ожидание не переписано.** Это осознанно: AC1–AC4 закрывают проводку и
+доказательство, а не меняют поведение. `wipe.test.ts` (4 теста) остался на месте и остаётся проверкой
+самого `wipeSessionData`; он перестал быть **единственным** доказательством порядка, но его ожидания
+не менялись. Поведение `signOut`, `ensurePrincipal`, `applyInEpoch`, компакции и realtime-движка не
+тронуто: `src/shared/lib/realtime/**` и `src/protocol/**` без diff.
+
+### Гейты (фактические)
+
+| Команда | Код | Вывод |
+| --- | --- | --- |
+| `npx tsc --noEmit` | 0 | без вывода |
+| `npx oxlint` | 0 | `Found 0 warnings and 0 errors`, 341 файл, 97 правил |
+| `npx steiger ./src` | 0 | `√ No problems found!` |
+| `npx vitest run src/shared/lib/session` | 0 | 5 файлов / **73** теста (`machine` 27, `secureStoreVault` 6, `wipe` 4, `epochWiring` 5, `controller` 31) |
+| `npx vitest run src/entities/note/model/__tests__/noteSession.test.ts` | 0 | 1 файл / **62** теста |
+| `npx vitest run` | 0 | **125 файлов / 1361 тест** (было 124 / 1352: +1 файл, +9 тестов) |
+| `npm run ci` | 0 | `typecheck` + `lint` + `steiger` + `test`; 125 / 1361 |
+| Точечно `epochWiring.test.ts` / `controller.test.ts` | 0 | 5 / 5 и 31 / 31 |
+
+Диф границ пуст:
+
+```text
+git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json src/shared/lib/realtime
+```
+
+Проводка найдена ровно там, где должна (AC1): `Select-String -Path src\shared\lib\session\*.ts
+-Pattern 'getEpoch|closeAllRealtime|closeSockets'` — `api.ts` (тип + передача), `controller.ts`
+(замыкание), `index.ts` (`closeSockets: closeAllRealtime` в `createAppSession`).
+
+### Отклонения и решения
+
+1. **`createAppSession` — новая публичная функция среза.** AC2 требует, чтобы удаление проводки
+   валило **тест композиции**, а не тест контроллера; без вызываемой сборки такой тест пришлось бы
+   писать на `vi.mock` четырёх модулей и он проверял бы моки, а не сборку. Функция создаёт ровно то,
+   что создавал синглтон, синглтон остался прежним по смыслу, поведение по умолчанию —
+   `closeAllRealtime`. Красный прогон (проводка убрана, тест падает на `expected 1 to be +0` внутри
+   обработчика `/v1/auth/logout`) лежит в `evidence/E6-S1-red-close-sockets.md`.
+2. **«Повторный `signOut` не инкрементирует epoch второй раз» прочитано как «один выход — один
+   инкремент».** Менять семантику epoch (когда и сколько раз) стори прямо запрещает («Вне объёма»,
+   AD-36 не переоткрывается), поэтому тест утверждает ровно один инкремент на вызов и пустую базу
+   после повторного вызова, а не «второй вызов не меняет epoch».
+3. **AC4 про `sync_state` без `user_id` проверен на уровне схемы, а не ограничения.** Писателя
+   `sync_state` в `src` пока нет (он появляется в S2/S4), а `TEXT PRIMARY KEY` в SQLite допускает
+   `NULL`, поэтому `NOT NULL` потребовал бы миграции — миграции стори запрещены. Проверено то, что
+   есть: `user_id` — единственная идентичность строки (`migrations.test.ts`), wipe удаляет её вместе с
+   остальными (AC2-тест), `applyInEpoch` откатывает запись старого поколения (существующий тест).
+4. **`/me` сетью проверен на состоянии сразу после отказа, а не на его повторе.** Сетевой отказ
+   идемпотентного GET клиент повторяет сам (`shouldRetry('GET')`) с настоящими паузами
+   `HTTP_BASE_DELAY_MS`; ждать их в тесте — значит завести реальные таймеры, что NFR2 запрещает.
+   Поэтому тест фиксирует `AUTHENTICATED` без `userId`, сохранённые токены и вооружённый интервал
+   `5 000`, а восстановление `userId` после возврата сети доказано через `refreshAccess()` (существующий
+   тест + новый сквозной) — именно этот путь и происходит в production.
+5. **Локальный транспорт в `noteSession.test.ts` вместо `FakeTransport`.** Steiger
+   `fsd/no-public-api-sidestep` запрещает импорт `@/shared/api/__tests__/fakeTransport` из чужого
+   среза; сценарий шагов объявлен в тесте (30 строк) и использует публичный `TransportError`.
+6. **Спека длиннее мягкого потолка** (≈12,5 КБ против 900–1600 токенов). Взято «оставить полную
+   спеку»: три долга одной стори нельзя резать, иначе получается «полу-сессия», которую эпик прямо
+   запрещает; объём сопоставим со спеками E3H/E4/E5 в этом же репозитории.
+
+### Что осталось открытым
+
+Клиент тикета в `entities/note` (`useOpenNote`) по-прежнему создаётся без `getEpoch`: файл не входит
+в объём стори, а рендерера хука в стеке нет. Поведенческой дыры нет — `requestRealtimeTicket`
+отбрасывает тикет мёртвой сессии до открытия сокета, — но проверка на уровне HTTP-клиента для тикета
+остаётся недостижимой. Запись добавлена в `deferred-work.md` с тем, что её закроет.
