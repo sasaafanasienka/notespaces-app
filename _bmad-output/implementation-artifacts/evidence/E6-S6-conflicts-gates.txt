@@ -1,0 +1,73 @@
+E6-S6 — Конфликты metadata: PARKED, conflictJson и резолюция новой командой
+Evidence сборки. Дата: 2026-11-14. Baseline: 496a7ae110a1c47e8e387943ace1f30d9338bad2.
+Стенд: Windows 10.0.26100, PowerShell 5.1.26100.9444, Node v22.23.4, vitest 5.1.0.
+
+=== Гейты (все код 0) ===
+npx tsc --noEmit                                                        -> 0, без вывода
+npx oxlint                                                              -> 0, "Found 0 warnings and 0 errors" (388 файлов, 97 правил)
+npx steiger ./src                                                       -> 0, "No problems found!"
+npx vitest run                                                          -> 0, Test Files 147 passed (147), Tests 1652 passed (1652)
+npm run ci (typecheck + lint + steiger + test)                          -> 0, 147 / 1652
+
+=== Точечные прогоны из раздела «Проверка» ===
+npx vitest run src/shared/lib/sync/__tests__/conflicts.test.ts          -> 0, 1 файл / 18 тестов
+npx vitest run src/widgets/conflict-sheet                              -> 0, 1 файл / 10 тестов
+npx vitest run src/entities/note/model/__tests__/noteRowFormat.test.ts  -> 0, 1 файл / 37 тестов
+npx vitest run src/pages/notes-list/model/__tests__/screenState.test.ts -> 0, 1 файл / 29 тестов
+npx vitest run src/entities/note/model/__tests__/useNoteSyncState.test.ts -> 0, 1 файл / 7 тестов
+npx vitest run src/test/__tests__/conflictSheetBoundary.test.ts         -> 0, 1 файл / 7 тестов
+
+=== Запрещённая автоматика и импорты ===
+Select-String по src\widgets\conflict-sheet (все .ts/.tsx) на
+'lastWriteWins|autoResolve|takeRemote|shared/lib|heroui-native'         -> ни одного вхождения
+
+=== Диф границ ===
+git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json -> пусто
+git status --porcelain по тем же путям                                  -> пусто
+steiger.config.ts                                                       -> изменён только он (точечное исключение fsd/insignificant-slice для src/widgets/conflict-sheet/**, local/pages-no-shared-lib не тронут)
+
+=== Матрица I/O: строка -> тест ===
+CONFLICT_STORED    -> conflicts.test.ts «stores exactly the MetadataConflict … after a restart», «takes currentVersion from the response»
+CONFLICT_RESTART   -> conflicts.test.ts «stores exactly the MetadataConflict … after a restart» (reopen того же файла)
+CONFLICT_MALFORMED -> conflicts.test.ts «refuses a malformed conflict instead of pretending it is valid», «parses the contract shape …»
+PULL_PARKED        -> conflicts.test.ts «applies NOTE_UPSERT to the projection and leaves PARKED and conflict_json untouched»
+PULL_TOMBSTONE     -> conflicts.test.ts «does not unpark on a second pull or on a tombstone»
+BATCH_BLOCKED      -> conflicts.test.ts «sends other entities and keeps every command of the parked entity out»
+RESOLVE            -> conflicts.test.ts «creates a new command in one transaction and keeps every payload untouched» (+ nextBatch после резолюции)
+RESOLVE_TWICE      -> conflicts.test.ts «is idempotent: a second resolution has no effect and writes nothing»
+RESOLVE_CREATE     -> conflicts.test.ts «refuses CREATE_NOTE conflicts and keeps them parked (named limitation)»
+RESOLVE_FENCED     -> conflicts.test.ts «refuses a fenced entity before writing anything (AD-32)»
+REJECTED_READ      -> conflicts.test.ts «reads a rejected entity as unsaved with its typed code and no retry», «keeps the entity unsaved without a code after a restart», «normalizes an unknown problem code …»
+SHEET_MODEL        -> widgets/conflict-sheet/model/__tests__/conflictSheet.test.ts (7 тестов модели + 3 formatConflictValue)
+SHEET_CLOSE        -> screenState.test.ts «closing the sheet changes no state: PARKED is released only by resolution»
+ROW_BADGE          -> noteRowFormat.test.ts «formatNoteSyncNotice (E6-S6, AC7)» (6 тестов)
+Дополнительно      -> conflicts.test.ts «rolls the whole resolution back when the insert fails inside the transaction»
+
+=== Прирост ===
+HEAD 496a7ae: 143 файла / 1599 тестов.
+После S6:      147 файлов / 1652 теста (+4 файла, +53 теста).
+
+=== Изменённые файлы (продукт) ===
+src/shared/lib/sync/conflicts.ts                         (новый)
+src/shared/lib/sync/outbox/repository.ts                 (markResolvedInTransaction, replaceUnsentForEntityInTransaction, readCommandInTransaction, listByStates; markResolved — обёртка)
+src/shared/lib/sync/outbox/index.ts                      (публичный экспорт новых операций и assertCommandAllowed)
+src/shared/lib/sync/index.ts                             (публичный API конфликтов)
+src/entities/note/model/useNoteSyncState.ts              (новый: контроллер + хук useNoteSyncStates)
+src/entities/note/model/noteRowFormat.ts                 (NoteRowSyncNotice, formatNoteSyncNotice, syncNotice в NoteRowView)
+src/entities/note/index.ts                               (публичный API снимка)
+src/entities/note/ui/NoteListRow.tsx                     (пропс sync и пометка)
+src/widgets/conflict-sheet/{index.ts,model/conflictSheet.ts,ui/ConflictSheet.tsx}  (новый срез)
+src/pages/notes-list/model/screenState.ts                (resolveRowPress, resolveConflictSheet, toConflictSheetConflict)
+src/pages/notes-list/ui/NotesListPage.tsx                (снимок, лист, нажатие по строке)
+steiger.config.ts                                        (точечное исключение для нового среза)
+
+=== Изменённые файлы (тесты и документы) ===
+src/shared/lib/sync/__tests__/conflicts.test.ts          (новый, 18 тестов)
+src/widgets/conflict-sheet/model/__tests__/conflictSheet.test.ts (новый, 10 тестов)
+src/test/__tests__/conflictSheetBoundary.test.ts          (новый, 7 тестов)
+src/entities/note/model/__tests__/useNoteSyncState.test.ts (новый, 7 тестов)
+src/entities/note/model/__tests__/noteRowFormat.test.ts    (дополнено: +6 тестов, одно старое ожидание переписано)
+src/pages/notes-list/model/__tests__/screenState.test.ts   (дополнено: +5 тестов)
+_bmad-output/implementation-artifacts/spec-e6-s6-metadata-conflicts-and-resolution.md (новый)
+_bmad-output/implementation-artifacts/epic-6-sync/stories/E6-S6-metadata-conflicts-and-resolution.md (отчёт и чеклист)
+_bmad-output/implementation-artifacts/deferred-work.md     (один пункт: подписка на изменения outbox — S7)

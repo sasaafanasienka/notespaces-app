@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
 import type { NoteProjection } from '@/shared/lib/storage';
+import type { NoteSyncState } from '../useNoteSyncState';
 import {
   NOTE_ROW_CONTENT_NOTICES,
+  NOTE_ROW_SYNC_NOTICES,
   formatNoteContentNotice,
   formatNoteDate,
   formatNoteDateFallback,
   formatNotePlaceholder,
   formatNoteRow,
+  formatNoteSyncNotice,
   formatNoteTitle,
   formatNoteType,
   resolveNoteListContentState,
@@ -181,7 +184,9 @@ describe('formatNoteRow', () => {
   it('shows the title without a notice when the content is loaded', () => {
     const view = formatNoteRow(makeNote({ title: 'План на неделю' }), 'loaded', UTC);
 
-    expect(view).toEqual({ title: 'План на неделю', notice: null });
+    // E6-S6: у строки появилось третье решение — пометка синхронизации. Без
+    // состояния синхронизации она `null`: «проблем нет» не рисуется.
+    expect(view).toEqual({ title: 'План на неделю', notice: null, syncNotice: null });
   });
 
   it('shows the placeholder and the notice when the content is missing', () => {
@@ -358,5 +363,97 @@ describe('resolveNoteListContentState', () => {
         hasKey,
       }),
     ).toBe('missing');
+  });
+});
+
+/**
+ * Пометка синхронизации в строке (E6-S6, AC7).
+ *
+ * Доказывается то, что требует приёмка: конфликт и «не сохранено» различимы по
+ * `testID`, код отказа показывается без разбора `detail`, команда в очереди и
+ * отсутствие проблем ничего не показывают, и решение принимает эта функция, а не
+ * JSX-ветвление по `problem`.
+ */
+describe('formatNoteSyncNotice (E6-S6, AC7)', () => {
+  const conflictState: NoteSyncState = {
+    kind: 'conflict',
+    entityId: 'note-1',
+    commandId: 'cmd-1',
+    type: 'DELETE_NOTE',
+    conflict: {
+      entityId: 'note-1',
+      currentVersion: 3,
+      fields: [{ path: 'title', base: 'a', local: 'b', remote: 'c' }],
+    },
+    resolution: { resolvable: true },
+  };
+
+  it('shows "конфликт" for a parked note and keeps a stable testID', () => {
+    const notice = formatNoteSyncNotice(conflictState);
+
+    expect(notice?.testID).toBe('note-row-conflict');
+    expect(notice?.text).toBe('конфликт');
+  });
+
+  it('shows "не сохранено" together with the typed code', () => {
+    const notice = formatNoteSyncNotice({
+      kind: 'unsaved',
+      entityId: 'note-1',
+      commandId: 'cmd-1',
+      type: 'DELETE_NOTE',
+      code: 'FORBIDDEN',
+    });
+
+    expect(notice?.testID).toBe('note-row-unsaved');
+    expect(notice?.text).toContain('не сохранено');
+    expect(notice?.text).toContain('FORBIDDEN');
+  });
+
+  it('shows "не сохранено" without inventing a code when the run did not say', () => {
+    const notice = formatNoteSyncNotice({
+      kind: 'unsaved',
+      entityId: 'note-1',
+      commandId: 'cmd-1',
+      type: 'DELETE_NOTE',
+      code: null,
+    });
+
+    expect(notice?.text).toBe('не сохранено');
+  });
+
+  it('shows nothing for a queued command, for no state and for an unknown kind', () => {
+    expect(
+      formatNoteSyncNotice({
+        kind: 'pending',
+        entityId: 'note-1',
+        commandId: 'cmd-1',
+        type: 'DELETE_NOTE',
+      }),
+    ).toBeNull();
+    expect(formatNoteSyncNotice(null)).toBeNull();
+    expect(formatNoteSyncNotice(undefined)).toBeNull();
+  });
+
+  it('carries the notice into the row view and distinguishes it from the content notice', () => {
+    const view = formatNoteRow(
+      makeNote({ title: 'План' }),
+      'loaded',
+      UTC,
+      conflictState,
+    );
+
+    expect(view.notice).toBeNull();
+    expect(view.syncNotice?.testID).toBe(NOTE_ROW_SYNC_NOTICES.conflict.testID);
+    expect(view.title).toBe('План');
+  });
+
+  it('keeps the two testIDs distinct and non-empty: they are the device contract', () => {
+    expect(NOTE_ROW_SYNC_NOTICES.conflict.testID).toBe('note-row-conflict');
+    expect(NOTE_ROW_SYNC_NOTICES.unsaved.testID).toBe('note-row-unsaved');
+    expect(NOTE_ROW_SYNC_NOTICES.conflict.testID).not.toBe(
+      NOTE_ROW_SYNC_NOTICES.unsaved.testID,
+    );
+    expect(NOTE_ROW_SYNC_NOTICES.conflict.text.trim()).not.toBe('');
+    expect(NOTE_ROW_SYNC_NOTICES.unsaved.text.trim()).not.toBe('');
   });
 });

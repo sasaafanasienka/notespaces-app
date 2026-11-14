@@ -14,6 +14,7 @@
  */
 
 import type { NoteProjection, NoteTypeValue } from '@/shared/lib/storage';
+import type { EntitySyncState } from '@/shared/lib/sync';
 
 /** Подпись неизвестного типа: значение enum, которого сборка не знает (AD-38). */
 const UNKNOWN_TYPE_LABEL = 'Заметка';
@@ -206,27 +207,95 @@ export function formatNoteContentNotice(
 }
 
 /**
+ * Пометка синхронизации строки: «конфликт» или «не сохранено» (E6-S6, AC7).
+ *
+ * `testID` — контракт проверки на устройстве: он различает две разные причины, а
+ * не украшает вёрстку. Тон — часть модели, а не JSX: строка не решает, красная
+ * пометка или нет, и не ветвится по `problem`.
+ */
+export interface NoteRowSyncNotice {
+  /** `testID` пометки; стабилен, по нему проверяют состояние. */
+  readonly testID: string;
+  /** Текст пометки; пустым не бывает. */
+  readonly text: string;
+  /** Тон текста из `shared/ui`: конфликт — внимание, отказ — опасность. */
+  readonly tone: 'accent' | 'danger';
+}
+
+/**
+ * Подписи синхронизации (E6-S6, AC7).
+ *
+ * Два разных состояния, а не одно: конфликт разрешим действием пользователя, а
+ * терминальный отказ — нет (повтора у него не бывает). Текст кода не
+ * переводится: `problem.code` — машинный код контракта, и подменять его
+ * «понятным» словом значит врать о причине (AD-38).
+ */
+export const NOTE_ROW_SYNC_NOTICES = {
+  conflict: { testID: 'note-row-conflict', text: 'конфликт', tone: 'accent' },
+  unsaved: { testID: 'note-row-unsaved', text: 'не сохранено', tone: 'danger' },
+} as const satisfies Readonly<Record<'conflict' | 'unsaved', NoteRowSyncNotice>>;
+
+/**
+ * Пометка по публичному состоянию синхронизации (E6-S6, AC7).
+ *
+ * `null` — показывать нечего: заметка без проблем и команда в очереди не являются
+ * проблемой. Конфликт и «не сохранено» приходят из `entities/note`, а решение —
+ * здесь, чистой функцией: JSX не ветвится по `problem` (AC7).
+ */
+export function formatNoteSyncNotice(
+  sync: EntitySyncState | null | undefined,
+): NoteRowSyncNotice | null {
+  if (sync === null || sync === undefined) {
+    return null;
+  }
+
+  if (sync.kind === 'conflict') {
+    return NOTE_ROW_SYNC_NOTICES.conflict;
+  }
+
+  if (sync.kind === 'unsaved') {
+    // Код может быть неизвестен (после рестарта): тогда честное «не сохранено» без
+    // выдуманного кода, а не `UNSUPPORTED` вместо него (AD-38).
+    if (sync.code === null) {
+      return NOTE_ROW_SYNC_NOTICES.unsaved;
+    }
+
+    return {
+      ...NOTE_ROW_SYNC_NOTICES.unsaved,
+      text: `${NOTE_ROW_SYNC_NOTICES.unsaved.text} · ${sync.code}`,
+    };
+  }
+
+  return null;
+}
+
+/**
  * Готовая строка списка: что показать и какую пометку добавить (AC2).
  *
- * Одна чистая функция на оба решения, чтобы у строки не было двух источников
- * правды: заголовок и пометка описывают одно и то же состояние контента.
+ * Одна чистая функция на все решения строки, чтобы у неё не было двух источников
+ * правды: заголовок описывает контент, `notice` — состояние контента, `syncNotice`
+ * — состояние намерения (E6-S6).
  */
 export interface NoteRowView {
   /** Первая строка: заголовок либо детерминированный плейсхолдер; не пустая. */
   readonly title: string;
   /** Вторая-третья строка: пометка «контент не загружен» или `null`. */
   readonly notice: NoteRowContentNotice | null;
+  /** Пометка синхронизации: конфликт, «не сохранено» или `null` (E6-S6). */
+  readonly syncNotice: NoteRowSyncNotice | null;
 }
 
-/** Собирает вид строки: заголовок по правилам AD-47 и пометку по AC2. */
+/** Собирает вид строки: заголовок по правилам AD-47 и обе пометки. */
 export function formatNoteRow(
   note: Pick<NoteProjection, 'title' | 'type' | 'updatedAt'>,
   contentState: NoteRowContentState,
   options: FormatNoteDateOptions = {},
+  sync: EntitySyncState | null = null,
 ): NoteRowView {
   return {
     title: formatNoteTitle(note, options),
     notice: formatNoteContentNotice(contentState),
+    syncNotice: formatNoteSyncNotice(sync),
   };
 }
 

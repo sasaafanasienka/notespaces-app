@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
-import type { NotesListFailureKind, NotesListStatus } from '@/entities/note';
+import type { NoteSyncState, NotesListFailureKind, NotesListStatus } from '@/entities/note';
 import type { SessionState } from '@/entities/session';
 import type { ActiveWorkspaceStatus } from '@/entities/workspace';
 import {
   NOTES_LIST_MIN_SKELETONS,
   NOTES_LIST_RESTART_MESSAGE,
   NOTES_LIST_RESTART_TITLE,
+  resolveConflictSheet,
   resolveNotesListScreen,
+  resolveRowPress,
+  toConflictSheetConflict,
   type NotesListScreenInput,
   type NotesListScreenKind,
 } from '../screenState';
@@ -324,5 +327,112 @@ describe('resolveNotesListScreen — инварианты на всех комб
         'list',
       ]),
     );
+  });
+});
+
+/**
+ * Конфликт и «не сохранено» на экране списка (E6-S6, AC6, AC7).
+ *
+ * Проверяется без рендера: нажатие по строке, видимость листа и перевод снимка в
+ * пропсы виджета. Закрытие листа обязано не менять снимок: `PARKED` снимает только
+ * резолюция, а не закрытие окна.
+ */
+describe('конфликты в списке (E6-S6)', () => {
+  const conflict: NoteSyncState = {
+    kind: 'conflict',
+    entityId: 'note-1',
+    commandId: 'cmd-1',
+    type: 'DELETE_NOTE',
+    conflict: {
+      entityId: 'note-1',
+      currentVersion: 5,
+      fields: [{ path: 'title', base: 'a', local: 'b', remote: 'c' }],
+    },
+    resolution: { resolvable: true },
+  };
+  const unsaved: NoteSyncState = {
+    kind: 'unsaved',
+    entityId: 'note-2',
+    commandId: 'cmd-2',
+    type: 'DELETE_NOTE',
+    code: 'FORBIDDEN',
+  };
+  const pending: NoteSyncState = {
+    kind: 'pending',
+    entityId: 'note-3',
+    commandId: 'cmd-3',
+    type: 'DELETE_NOTE',
+  };
+
+  it('opens the sheet only for a conflicted note and the note otherwise', () => {
+    expect(resolveRowPress(conflict)).toBe('open-sheet');
+    expect(resolveRowPress(unsaved)).toBe('open-note');
+    expect(resolveRowPress(pending)).toBe('open-note');
+    expect(resolveRowPress(undefined)).toBe('open-note');
+  });
+
+  it('shows the sheet only while the entity still has a conflict', () => {
+    const states = new Map<string, NoteSyncState>([
+      ['note-1', conflict],
+      ['note-2', unsaved],
+    ]);
+
+    expect(resolveConflictSheet({ states, openEntityId: null })).toEqual({
+      visible: false,
+      conflict: null,
+    });
+    expect(resolveConflictSheet({ states, openEntityId: 'note-1' })).toEqual({
+      visible: true,
+      conflict,
+    });
+    // Открытый ид, у которого конфликта уже нет (разрешили или вычистили), лист не
+    // показывает: устаревший конфликт хуже закрытого листа.
+    expect(resolveConflictSheet({ states, openEntityId: 'note-2' })).toEqual({
+      visible: false,
+      conflict: null,
+    });
+    expect(resolveConflictSheet({ states, openEntityId: 'note-absent' })).toEqual({
+      visible: false,
+      conflict: null,
+    });
+  });
+
+  it('closing the sheet changes no state: PARKED is released only by resolution', () => {
+    const states = new Map<string, NoteSyncState>([['note-1', conflict]]);
+    const open = resolveConflictSheet({ states, openEntityId: 'note-1' });
+    const closed = resolveConflictSheet({ states, openEntityId: null });
+
+    expect(open.visible).toBe(true);
+    expect(closed.visible).toBe(false);
+    // Тот же объект карты и то же состояние конфликта: закрытие — это флаг UI.
+    expect(closed.conflict).toBeNull();
+    expect(states.get('note-1')).toBe(conflict);
+    expect(open.conflict).toBe(conflict);
+  });
+
+  it('translates the public snapshot into the sheet input without losing fields', () => {
+    const input = toConflictSheetConflict(conflict);
+
+    expect(input).toEqual({
+      entityId: 'note-1',
+      currentVersion: 5,
+      fields: [{ path: 'title', base: 'a', local: 'b', remote: 'c' }],
+      resolvable: true,
+      blockedReason: null,
+    });
+  });
+
+  it('keeps an unparsable conflict visible with its named reason', () => {
+    const broken: NoteSyncState = {
+      ...conflict,
+      conflict: null,
+      resolution: { resolvable: false, reason: 'INVALID_CONFLICT' },
+    };
+    const input = toConflictSheetConflict(broken);
+
+    expect(input.currentVersion).toBeNull();
+    expect(input.fields).toEqual([]);
+    expect(input.resolvable).toBe(false);
+    expect(input.blockedReason).toBe('INVALID_CONFLICT');
   });
 });

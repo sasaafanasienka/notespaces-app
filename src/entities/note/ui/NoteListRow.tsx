@@ -9,6 +9,7 @@ import {
   formatNoteType,
   type NoteRowContentState,
 } from '../model/noteRowFormat';
+import type { NoteSyncState } from '../model/useNoteSyncState';
 
 /**
  * Строка списка заметок (AC2, E2-S7).
@@ -56,6 +57,14 @@ export type NoteListRowProps = {
    * остаётся статичной, как раньше.
    */
   readonly onPress?: (noteId: string) => void;
+  /**
+   * Состояние синхронизации строки (E6-S6, AC7).
+   *
+   * Приходит из `entities/note` (`useNoteSyncStates`) и только оттуда: строка не
+   * читает outbox и не решает, что значит `PARKED` — она рисует готовую пометку.
+   * Отсутствие состояния — «проблем нет».
+   */
+  readonly sync?: NoteSyncState;
 };
 
 export const NoteListRow = memo(function NoteListRow({
@@ -63,9 +72,10 @@ export const NoteListRow = memo(function NoteListRow({
   title,
   contentState = 'missing',
   onPress,
+  sync,
 }: NoteListRowProps) {
   const effectiveTitle = title === undefined ? note.title : title;
-  const view = formatNoteRow({ ...note, title: effectiveTitle }, contentState);
+  const view = formatNoteRow({ ...note, title: effectiveTitle }, contentState, undefined, sync ?? null);
 
   return (
     <Pressable
@@ -85,6 +95,11 @@ export const NoteListRow = memo(function NoteListRow({
         {view.notice === null ? null : (
           <Text variant="caption" tone="muted" testID={view.notice.testID}>
             {view.notice.text}
+          </Text>
+        )}
+        {view.syncNotice === null ? null : (
+          <Text variant="caption" tone={view.syncNotice.tone} testID={view.syncNotice.testID}>
+            {view.syncNotice.text}
           </Text>
         )}
       </Box>

@@ -106,3 +106,32 @@ export {
   type PullRunResult,
   type PullRunner,
 } from './pull';
+
+/*
+ * Конфликты metadata (E6-S6). Наружу — чтение сохранённого конфликта, проверка
+ * «можно ли разрешить» и одна резолюция новой командой; типы состояния нужны
+ * `entities/note`, чтобы экран получал публичный снимок, а не строки outbox.
+ */
+export {
+  canResolveConflict,
+  CONFLICT_RESOLUTION_BLOCKED_REASONS,
+  formatProblemCode,
+  listConflictedEntities,
+  parseMetadataConflict,
+  readConflict,
+  readEntitySyncStates,
+  resolveWithCurrentVersion,
+  SYNC_CONFLICT_ERROR_CODES,
+  SyncConflictError,
+  type ConflictResolution,
+  type ConflictResolutionBlockedReason,
+  type ConflictResolutionGate,
+  type ConflictResolvedEvent,
+  type EntitySyncConflict,
+  type EntitySyncPending,
+  type EntitySyncState,
+  type EntitySyncUnsaved,
+  type ReadEntitySyncStatesOptions,
+  type ResolveConflictOptions,
+  type SyncConflictErrorCode,
+} from './conflicts';

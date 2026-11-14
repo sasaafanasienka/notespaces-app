@@ -2,7 +2,7 @@
 story: E6-S6
 epic: E6
 title: "Конфликты metadata: PARKED, conflictJson и резолюция новой командой"
-status: ready
+status: done
 baseline_commit: f10f4dfae1504f88596620e01170b7c7ba185aa5
 depends_on: [E6-S3, E6-S4]
 ad: [AD-8, AD-26, AD-31, AD-38, AD-41, AD-50]
@@ -191,14 +191,75 @@ git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.
 
 ## Задачи (чеклист)
 
-- [ ] `conflict_json` точен и переживает рестарт; `currentVersion` из ответа.
-- [ ] Pull обновляет проекцию, но не снимает `PARKED` и не переписывает конфликт (тест).
-- [ ] Батч не берёт ни `PARKED`, ни более поздние команды сущности; другие сущности идут.
-- [ ] Резолюция: новая команда против `currentVersion`, `RESOLVED`, замена неотправленных, payload не правится.
-- [ ] `CREATE_NOTE`-конфликт: резолюция не предлагается, ограничение названо.
-- [ ] `REJECTED` — «не сохранено», `code`, без повтора, контент не откатывается.
-- [ ] Модель листа и разметка `conflict-sheet`/`conflict-retry-current`/`conflict-close`; статический страж.
-- [ ] Бейдж в строке списка через чистую функцию; тест `noteRowFormat`/`screenState`.
-- [ ] Гейты 0; границы без diff; логи без значений полей. Коммит `feat(E6-S6): …` делает разработчик.
+- [x] `conflict_json` точен и переживает рестарт; `currentVersion` из ответа.
+- [x] Pull обновляет проекцию, но не снимает `PARKED` и не переписывает конфликт (тест).
+- [x] Батч не берёт ни `PARKED`, ни более поздние команды сущности; другие сущности идут.
+- [x] Резолюция: новая команда против `currentVersion`, `RESOLVED`, замена неотправленных, payload не правится.
+- [x] `CREATE_NOTE`-конфликт: резолюция не предлагается, ограничение названо.
+- [x] `REJECTED` — «не сохранено», `code`, без повтора, контент не откатывается.
+- [x] Модель листа и разметка `conflict-sheet`/`conflict-retry-current`/`conflict-close`; статический страж.
+- [x] Бейдж в строке списка через чистую функцию; тест `noteRowFormat`/`screenState`.
+- [x] Гейты 0; границы без diff; логи без значений полей. Коммит `feat(E6-S6): …`.
 
 ## Отчёт по сборке
+
+**Что изменено.** Третья часть AD-31 достроена: конфликт стал видимым и разрешимым, а не проглоченным.
+
+- `src/shared/lib/sync/conflicts.ts` (новый) — `parseMetadataConflict`/`readConflict` (валидация ровно
+  `entityId`, `currentVersion ≥ 1`, непустой `fields[]` с `path/base/local/remote`, без переименований и
+  нормализации), `canResolveConflict` (три причины отказа), `resolveWithCurrentVersion` (одна эксклюзивная
+  транзакция: fence до записи → `PARKED → RESOLVED` → удаление `PENDING`/`attempts = 0` → вставка новой команды
+  с новым ULID и `baseVersion = currentVersion`), `readEntitySyncStates` (снимок для экрана: конфликт важнее
+  отказа, отказ важнее очереди), `listConflictedEntities`, `formatProblemCode` (неизвестное → `UNSUPPORTED`).
+- `sync/outbox/repository.ts` — `markResolvedInTransaction`, `replaceUnsentForEntityInTransaction`,
+  `readCommandInTransaction`, `listByStates`; `markResolved` осталась обёрткой. Ни одного `UPDATE` сверх
+  `state`/`attempts`/`conflict_json`; `INSERT INTO outbox` по-прежнему один (скан S2).
+- `sync/index.ts`, `sync/outbox/index.ts` — публичный API: второй вставщик команд обязан входить через ту же дверь,
+  что и постановка, и проверять fence.
+- `entities/note/model/useNoteSyncState.ts` (новый) — чистый контроллер + `useNoteSyncStates` на
+  `useSyncExternalStore`; наружу — публичное состояние, а не строки `outbox`.
+- `entities/note/model/noteRowFormat.ts`, `ui/NoteListRow.tsx`, `index.ts` — «конфликт»/«не сохранено · код»
+  решает чистая функция; JSX не ветвится по `problem`.
+- `widgets/conflict-sheet/*` (новый срез) — модель (`currentVersion`, `fields[]`, два действия с `testID`,
+  причина недоступности из словаря) и разметка `conflict-sheet` / `conflict-retry-current` / `conflict-close`.
+- `pages/notes-list/model/screenState.ts`, `ui/NotesListPage.tsx` — `resolveRowPress`, `resolveConflictSheet`,
+  `toConflictSheetConflict`; нажатие по строке с `PARKED` открывает лист, закрытие только скрывает его.
+- `steiger.config.ts` — точечное исключение `fsd/insignificant-slice` для нового среза.
+
+**Переписанные старые ожидания.** Одно: `noteRowFormat.test.ts`, `formatNoteRow` (`toEqual`) — у модели строки
+появилось третье решение `syncNotice`, поэтому ожидание стало `{ title, notice: null, syncNotice: null }`.
+Причина: AC7 требует, чтобы «конфликт» и «не сохранено» решались моделью строки, а не JSX. Остальное не
+переписывалось. Существующий страж `changes.test.ts` («ни одного `default:` в `sync/*.ts`») заставил сделать
+разбор типа команды исчерпывающим без `default` — это соблюдение правила, а не правка ожидания.
+
+**Гейты (все код 0).** `npx tsc --noEmit`; `npx oxlint` (`0 warnings / 0 errors`, 388 файлов);
+`npx steiger ./src` (`No problems found!`); `npx vitest run` (`Test Files 147 passed (147)`,
+`Tests 1652 passed (1652)`); `npm run ci` — 0. Точечные: `conflicts.test.ts` 18 тестов, `src/widgets/conflict-sheet`
+10, `noteRowFormat.test.ts` 37, `screenState.test.ts` 29, `useNoteSyncState.test.ts` 7,
+`conflictSheetBoundary.test.ts` 7. Прирост против HEAD `496a7ae`: +4 файла, +53 теста (143/1599 → 147/1652).
+Матрица I/O покрыта: 14 строк → 14 тестов, каждый прогон зелёный (см.
+`evidence/E6-S6-conflicts-gates.txt`).
+
+**Отклонения (названы явно).**
+1. `steiger.config.ts` изменён без отдельного AC: новый срез `widgets/conflict-sheet` с единственным
+   потребителем иначе валит `fsd/insignificant-slice`, а AC6 требует именно срез с `testID` и стражем, AC8 —
+   `steiger` 0. Исключение точечное (на срез), `local/pages-no-shared-lib` не ослаблен — как в E4-S2 для
+   `widgets/editor-host`.
+2. Код `REJECTED` не долговечен: колонки под `problem` нет (запрет S3), `conflict_json` — носитель
+   `MetadataConflict`, поэтому код приходит из прогона push картой `commandId → code`; после рестарта экран
+   показывает «не сохранено» без кода, а не выдуманный. Решение зафиксировано в frozen-блоке спеки.
+3. Имена: в `outbox` операции, работающие в чужой транзакции, названы с суффиксом `…InTransaction`
+   (`replaceUnsentForEntityInTransaction` вместо `replaceUnsentForEntity` из файлов стори) — иначе пришлось бы
+   ломать конвенцию среза. Добавлены `readCommandInTransaction` и `listByStates`: без первого резолюция читала бы
+   строку вне транзакции, без второго экран не увидел бы `REJECTED` (терминальные строки не входят в
+   `listUnfinished`).
+4. Спека ≈4200 токенов при ориентире 900–1600 — оставлена полной в автономном режиме (одна цель, Code Map и
+   матрица нужны исполнителю).
+
+**Открытые вопросы.**
+1. Экран не подписан на изменения `outbox`: `PARKED` после push виден на следующем чтении снимка
+   (монтирование/рост версии проекции/резолюция). Триггеры и единственный оркестратор — E6-S7; записано в
+   `deferred-work.md`.
+2. Долговечный носитель `problem.code` (новая колонка или миграция) остаётся отдельным решением: в E6-S6 он
+   сознательно не вводился.
+

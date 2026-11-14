@@ -59,6 +59,32 @@ SELECT ${OUTBOX_COLUMNS} FROM outbox WHERE entity_id = ? ORDER BY rowid ASC
 `;
 
 /**
+ * Отбор строк по набору состояний (E6-S6).
+ *
+ * Экрану нужны не только «незавершённые», но и `REJECTED`: терминальный отказ —
+ * это факт «не сохранено», который обязан пережить рестарт (AC5). Текст запроса
+ * собирается по числу состояний, потому что драйвер принимает только
+ * параметры-значения; перечень самих состояний остаётся один — `types.ts`
+ * (NFR5), а какие из них нужны, решает вызывающий.
+ */
+function selectByStatesSql(count: number): string {
+  const placeholders = Array.from({ length: count }, () => '?').join(', ');
+
+  return `SELECT ${OUTBOX_COLUMNS} FROM outbox WHERE state IN (${placeholders}) ORDER BY rowid ASC`;
+}
+
+/** Незавершённые строки сущности: то, что заменит резолюция (S6, AC4). */
+const SELECT_UNSENT_FOR_ENTITY_SQL = `
+SELECT command_id FROM outbox WHERE entity_id = ? AND state = ? AND attempts = ?
+ORDER BY rowid ASC
+`;
+
+/** Удаление заменяемых строк: они удаляются целиком, а не правятся (AD-29). */
+const DELETE_UNSENT_FOR_ENTITY_SQL = `
+DELETE FROM outbox WHERE entity_id = ? AND state = ? AND attempts = ?
+`;
+
+/**
  * Незавершённые строки — всё, что не терминально.
  *
  * Терминальные состояния передаются параметрами, а не литералами в тексте: одно
@@ -297,6 +323,23 @@ export async function readCommand(
   return rows[0] === undefined ? null : toOutboxCommand(rows[0]);
 }
 
+/**
+ * Читает строку внутри уже открытой транзакции вызывающего (S6, AC4).
+ *
+ * Резолюции нужно прочитать `state` и `conflict_json` **в той же** транзакции, в
+ * которой она меняет состояние и вставляет новую команду: чтение снаружи
+ * оставило бы окно, в котором строку уже разрешил другой проход, и решение
+ * применилось бы дважды.
+ */
+export async function readCommandInTransaction(
+  tx: SqlDriver,
+  commandId: string,
+): Promise<OutboxCommand | null> {
+  const rows = await tx.getAll<OutboxRow>(SELECT_BY_ID_SQL, [commandId]);
+
+  return rows[0] === undefined ? null : toOutboxCommand(rows[0]);
+}
+
 /** Все строки сущности в порядке вставки — для блокировки `PARKED` и разрешения (S6). */
 export async function listByEntity(
   driver: SqlDriver,
@@ -312,6 +355,27 @@ export async function listUnfinished(driver: SqlDriver): Promise<readonly Outbox
   const rows = await driver.getAll<OutboxRow>(SELECT_UNFINISHED_SQL, [
     ...TERMINAL_OUTBOX_STATES,
   ]);
+
+  return rows.map((row) => toOutboxCommand(row));
+}
+
+/**
+ * Строки выбранных состояний в порядке вставки (S6, AC5).
+ *
+ * Экран обязан видеть и терминальный `REJECTED` («не сохранено» переживает
+ * рестарт), поэтому «незавершённые» здесь не годятся. Состояния передаются
+ * вызывающим: список значений по-прежнему объявлен один раз (`types.ts`).
+ * Пустой набор состояний даёт пустой массив, а не запрос `IN ()`.
+ */
+export async function listByStates(
+  driver: SqlDriver,
+  states: readonly OutboxState[],
+): Promise<readonly OutboxCommand[]> {
+  if (states.length === 0) {
+    return [];
+  }
+
+  const rows = await driver.getAll<OutboxRow>(selectByStatesSql(states.length), [...states]);
 
   return rows.map((row) => toOutboxCommand(row));
 }
@@ -602,11 +666,67 @@ export async function rejectWithDependents(
   });
 }
 
-/** `PARKED → RESOLVED`: резолюция пришла новой командой (S6, AD-31). */
-export async function markResolved(driver: SqlDriver, commandId: string): Promise<boolean> {
-  return setState(driver, {
+/**
+ * `PARKED → RESOLVED` внутри уже открытой транзакции вызывающего (S6, AD-31).
+ *
+ * Резолюция — это «старая строка закрыта, новая вставлена» в одной транзакции
+ * (AC4). Отдельная транзакция допустила бы состояние, в котором парковка снята, а
+ * новой команды ещё нет: ветка сущности стала бы отправляемой без намерения.
+ * `false` — строки нет или она не `PARKED`; тогда вызывающий обязан откатить всё.
+ */
+export async function markResolvedInTransaction(
+  tx: SqlDriver,
+  commandId: string,
+): Promise<boolean> {
+  const rows = await tx.getAll<{ state: string }>(SELECT_STATE_SQL, [commandId]);
+
+  if (rows[0]?.state !== OUTBOX_STATE.parked) {
+    return false;
+  }
+
+  await tx.run(SET_STATE_SQL, [
+    OUTBOX_STATE.resolved,
     commandId,
-    from: OUTBOX_STATE.parked,
-    to: OUTBOX_STATE.resolved,
-  });
+    OUTBOX_STATE.parked,
+  ]);
+
+  return true;
 }
+
+/** `PARKED → RESOLVED` одной эксклюзивной транзакцией: резолюция без новой команды. */
+export async function markResolved(driver: SqlDriver, commandId: string): Promise<boolean> {
+  return driver.withExclusiveTransaction(async (tx) =>
+    markResolvedInTransaction(tx, commandId),
+  );
+}
+
+/**
+ * Удаляет неотправленные строки сущности внутри транзакции вызывающего (S6, AC4).
+ *
+ * «Неотправленная» — ровно то же условие, что у коалесценции (AD-29): `PENDING` и
+ * `attempts = 0`. Строки с историей (`IN_FLIGHT`, `PARKED`, терминальные) не
+ * удаляются: у них есть ответ сервера или незавершённая попытка, и решение о них
+ * принимает не резолюция.
+ *
+ * Возвращает число удалённых строк: вызывающему нужен факт замены, чтобы не
+ * выдавать «повторить поверх» за «в очереди ничего не было».
+ */
+export async function replaceUnsentForEntityInTransaction(
+  tx: SqlDriver,
+  entityId: string,
+): Promise<number> {
+  const rows = await tx.getAll<{ command_id: string }>(SELECT_UNSENT_FOR_ENTITY_SQL, [
+    entityId,
+    OUTBOX_STATE.pending,
+    0,
+  ]);
+
+  if (rows.length === 0) {
+    return 0;
+  }
+
+  await tx.run(DELETE_UNSENT_FOR_ENTITY_SQL, [entityId, OUTBOX_STATE.pending, 0]);
+
+  return rows.length;
+}
+

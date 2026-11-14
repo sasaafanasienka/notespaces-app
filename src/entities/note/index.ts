@@ -40,16 +40,41 @@ export type { NotesListResult, UseNotesListOptions } from './model/types';
 export type { NotesListFailureKind, NotesListStatus } from './model/types';
 export {
   NOTE_ROW_CONTENT_NOTICES,
+  NOTE_ROW_SYNC_NOTICES,
   formatNoteContentNotice,
   formatNoteRow,
+  formatNoteSyncNotice,
   resolveNoteRowContentState,
 } from './model/noteRowFormat';
 export type {
   NoteRowContentNotice,
   NoteRowContentState,
+  NoteRowSyncNotice,
   NoteRowView,
   ResolveNoteRowContentStateInput,
 } from './model/noteRowFormat';
+/*
+ * Состояние синхронизации заметки (E6-S6). Публичный API отдаёт снимок и одно
+ * действие: ни `outbox`-строк, ни `payload_json`, ни `attempts` наружу нет
+ * (AD-41, AD-50). Типы движка переиздаются под именами среза, чтобы страница не
+ * импортировала `shared/lib`.
+ */
+export {
+  createAppNoteSyncController,
+  createNoteSyncController,
+  EMPTY_NOTE_SYNC_SNAPSHOT,
+  useNoteSyncStates,
+} from './model/useNoteSyncState';
+export type {
+  NoteSyncConflictState,
+  NoteSyncController,
+  NoteSyncControllerDeps,
+  NoteSyncSnapshot,
+  NoteSyncState,
+  NoteSyncStatesResult,
+  UseNoteSyncStatesOptions,
+} from './model/useNoteSyncState';
+export type { ConflictResolutionBlockedReason } from '@/shared/lib/sync';
 export { NoteListRow } from './ui/NoteListRow';
 export type { NoteListRowProps } from './ui/NoteListRow';
 export { NoteListRowSkeleton } from './ui/NoteListRowSkeleton';

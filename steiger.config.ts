@@ -119,4 +119,19 @@ export default defineConfig([
       'fsd/insignificant-slice': 'off',
     },
   },
+  {
+    /*
+     * AD-50, E6-S6: `widgets/conflict-sheet` — второй срез слоя `widgets`, и его
+     * потребитель ровно один: экран списка заметок. Правило
+     * `fsd/insignificant-slice` предлагает «слить срез со страницей», но это
+     * запрещено AC6 E6-S6: лист обязан иметь собственный `testID`-контракт и
+     * статический страж, а `pages` не импортируют движки (AD-50). Поэтому шум
+     * снят точечно — на срез, а не на слой: второй виджет с двумя потребителями
+     * получит правило как обычно. `local/pages-no-shared-lib` не затрагивается.
+     */
+    files: ['src/widgets/conflict-sheet/**'],
+    rules: {
+      'fsd/insignificant-slice': 'off',
+    },
+  },
 ]);

@@ -6,6 +6,7 @@ import {
   NoteListRow,
   NoteListRowSkeleton,
   useNoteContentPrefetch,
+  useNoteSyncStates,
   useNotesList,
   type NoteProjection,
 } from '@/entities/note';
@@ -13,11 +14,15 @@ import { SessionNotice, sessionAuth, useSession } from '@/entities/session';
 import { useActiveWorkspace } from '@/entities/workspace';
 import { SignOutButton } from '@/features/auth';
 import { Box, Button, Screen, Text } from '@/shared/ui';
+import { ConflictSheet } from '@/widgets/conflict-sheet';
 
 import {
   NOTES_LIST_RESTART_MESSAGE,
   NOTES_LIST_RESTART_TITLE,
+  resolveConflictSheet,
   resolveNotesListScreen,
+  resolveRowPress,
+  toConflictSheetConflict,
 } from '../model/screenState';
 import { NotesListEmpty } from './NotesListEmpty';
 import { NotesListError } from './NotesListError';
@@ -101,20 +106,6 @@ export function NotesListPage() {
   const session = useSession();
   const router = useRouter();
 
-  /**
-   * Переход к открытой заметке (E3-S6, AC1 — разрешённая узкая правка Epic 2).
-   *
-   * Маршрут строится по `id` строки, а не по позиции в списке: после возврата
-   * список остаётся тем же, а заметка открывается заново по идентификатору.
-   * Обработчик стабилен между рендерами, поэтому `memo` строки не ломается.
-   */
-  const openNote = useCallback(
-    (noteId: string) => {
-      router.push('/note/' + noteId);
-    },
-    [router],
-  );
-
   const workspace = useActiveWorkspace({
     sessionState: session.state,
     // Поколение сессии: после явного выхода и нового входа проекция обязана
@@ -122,6 +113,54 @@ export function NotesListPage() {
     sessionEpoch: session.epoch,
     auth: sessionAuth,
   });
+
+  /**
+   * Снимок синхронизации и открытый лист конфликта (E6-S6, AC5–AC7).
+   *
+   * Снимок приходит из публичного API `entities/note`, а не из движка: страница не
+   * импортирует `shared/lib` (AD-50). Рост версии проекции перечитывает его так
+   * же, как список: после pull мог появиться `NOTE_UPSERT`, после push — `REJECTED`.
+   */
+  const sync = useNoteSyncStates({ revision: workspace.revision });
+  const [openEntityId, setOpenEntityId] = useState<string | null>(null);
+
+  /**
+   * Нажатие по строке (E3-S6, AC1; E6-S6, AC7).
+   *
+   * Что делать — открыть заметку или лист конфликта — решает чистая функция
+   * `resolveRowPress`: конфликт обязан быть виден до чтения, иначе пользователь
+   * откроет заметку, не узнав, что его изменение не сохранено. Маршрут строится
+   * по `id` строки, а не по позиции в списке.
+   */
+  const openNote = useCallback(
+    (noteId: string) => {
+      if (resolveRowPress(sync.states.get(noteId)) === 'open-sheet') {
+        setOpenEntityId(noteId);
+
+        return;
+      }
+
+      router.push('/note/' + noteId);
+    },
+    [router, sync.states],
+  );
+
+  /** Видимый лист конфликта: только пока у сущности есть `PARKED` (AC6). */
+  const sheet = useMemo(
+    () => resolveConflictSheet({ states: sync.states, openEntityId }),
+    [sync.states, openEntityId],
+  );
+
+  /**
+   * Пропсы листа: перевод публичного снимка в вид модели.
+   *
+   * Перевод — здесь, а не в виджете: лист не знает ни `commandId`, ни `resolution`,
+   * а страница не собирает поля руками (AC6, AD-50).
+   */
+  const sheetConflict = useMemo(
+    () => (sheet.conflict === null ? null : toConflictSheetConflict(sheet.conflict)),
+    [sheet.conflict],
+  );
 
   /**
    * Видимые id — единственное, что страница передаёт prefetch (AC5).
@@ -210,10 +249,11 @@ export function NotesListPage() {
           note={item.note}
           title={prefetch.titles.get(item.note.id)}
           contentState={prefetch.contentStateFor(item.note)}
+          sync={sync.states.get(item.note.id)}
           onPress={openNote}
         />
       ),
-    [prefetch.titles, prefetch.contentStateFor, openNote],
+    [prefetch.titles, prefetch.contentStateFor, openNote, sync.states],
   );
 
   const items = useMemo<readonly NotesListItem[]>(() => {
@@ -364,6 +404,21 @@ export function NotesListPage() {
             testID="notes-list"
           />
         </Box>
+      )}
+
+      {/* Лист конфликта монтируется по публичному API виджета (AD-50): решение
+          о видимости принято `resolveConflictSheet`, а закрытие только скрывает
+          лист — `PARKED` остаётся `PARKED` до явной резолюции (AC6). */}
+      {sheetConflict === null ? null : (
+        <ConflictSheet
+          conflict={sheetConflict}
+          onResolve={() => {
+            sync.resolve(sheetConflict.entityId);
+          }}
+          onClose={() => {
+            setOpenEntityId(null);
+          }}
+        />
       )}
     </Screen>
   );

@@ -22,9 +22,15 @@
  *   нового аккаунта (AC3), у него нет кнопки повтора.
  */
 
-import type { NotesListFailureKind, NotesListStatus } from '@/entities/note';
+import type {
+  NoteSyncConflictState,
+  NoteSyncState,
+  NotesListFailureKind,
+  NotesListStatus,
+} from '@/entities/note';
 import type { SessionState } from '@/entities/session';
 import type { ActiveWorkspaceStatus } from '@/entities/workspace';
+import type { ConflictSheetConflict } from '@/widgets/conflict-sheet';
 
 /**
  * Минимум скелетонов на первой загрузке (AC3).
@@ -195,4 +201,89 @@ export function resolveNotesListScreen(input: NotesListScreenInput): NotesListSc
   }
 
   return { ...base, kind: 'list', canRetry: false };
+}
+
+/*
+ * Конфликты и «не сохранено» на экране списка (E6-S6; AD-31, AD-41, AD-50).
+ *
+ * Решения принимаются здесь, а не в JSX, потому что рендерера в стеке нет: какое
+ * нажатие по строке открывает лист, какой лист виден и что из публичного снимка
+ * `entities/note` попадает в срез `widgets`, проверяется без рендера. Ни одного
+ * импорта `shared/lib`: страница работает только с публичными API сущностей и
+ * виджета (AD-50).
+ */
+
+/** Что делает нажатие по строке списка (AC7). */
+export type NotesListRowPress = 'open-sheet' | 'open-note';
+
+/**
+ * Решает, открыть лист конфликта или заметку (AC7).
+ *
+ * Конфликт — единственный случай, когда нажатие ведёт не в заметку: отправлять
+ * пользователя читать заметку, не сказав, что его изменение не сохранено, значит
+ * скрыть от него решение. Отказ (`unsaved`) и очередь — не повод менять навигацию:
+ * заметка открывается, а пометка остаётся в строке.
+ */
+export function resolveRowPress(sync: NoteSyncState | undefined): NotesListRowPress {
+  return sync?.kind === 'conflict' ? 'open-sheet' : 'open-note';
+}
+
+/** Что рисует экран: лист конфликта или ничего (AC6). */
+export interface NotesListConflictSheet {
+  /** Виден ли лист. */
+  readonly visible: boolean;
+  /** Конфликт, который показывает лист; `null` — лист скрыт. */
+  readonly conflict: NoteSyncConflictState | null;
+}
+
+/** Вход решения о листе: снимок синхронизации и открытая сущность. */
+export interface NotesListConflictSheetInput {
+  /** Снимок из `entities/note`; пустая карта — конфликтов нет. */
+  readonly states: ReadonlyMap<string, NoteSyncState>;
+  /** Какая сущность открыта в листе; `null` — лист закрыт. */
+  readonly openEntityId: string | null;
+}
+
+/**
+ * Решает, показывать ли лист (AC6).
+ *
+ * Лист живёт ровно столько, сколько у сущности есть конфликт: если команду успели
+ * разрешить другим путём (или её строку забрал purge), лист закрывается сам, а не
+ * показывает устаревший конфликт. Закрытие — это `openEntityId = null`: оно не
+ * трогает ни снимок, ни `PARKED` (AC6), поэтому решение остаётся чистым.
+ */
+export function resolveConflictSheet(
+  input: NotesListConflictSheetInput,
+): NotesListConflictSheet {
+  if (input.openEntityId === null) {
+    return { visible: false, conflict: null };
+  }
+
+  const state = input.states.get(input.openEntityId);
+
+  if (state === undefined || state.kind !== 'conflict') {
+    return { visible: false, conflict: null };
+  }
+
+  return { visible: true, conflict: state };
+}
+
+/**
+ * Переводит публичный снимок конфликта в вход листа (AC6).
+ *
+ * Единственное место, где снимок `entities/note` превращается в пропсы виджета:
+ * страница не собирает поля листа руками, а лист не знает про `commandId` и
+ * `resolution`. Испорченный конфликт (`conflict === null`) остаётся видимым: лист
+ * показывает причину, а не молчание.
+ */
+export function toConflictSheetConflict(
+  state: NoteSyncConflictState,
+): ConflictSheetConflict {
+  return {
+    entityId: state.entityId,
+    currentVersion: state.conflict === null ? null : state.conflict.currentVersion,
+    fields: state.conflict === null ? [] : state.conflict.fields,
+    resolvable: state.resolution.resolvable,
+    blockedReason: state.resolution.resolvable ? null : state.resolution.reason,
+  };
 }

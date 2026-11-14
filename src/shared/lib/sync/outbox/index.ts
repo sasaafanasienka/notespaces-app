@@ -23,7 +23,9 @@ export {
   assertDerivedColumns,
   bumpAttempts,
   insertCommand,
+  insertCommandInTransaction,
   listByEntity,
+  listByStates,
   listUnfinished,
   markApplied,
   markInFlight,
@@ -32,13 +34,17 @@ export {
   markPendingBatch,
   markRejected,
   markResolved,
+  markResolvedInTransaction,
   readCommand,
+  readCommandInTransaction,
   recoverInFlight,
   rejectWithDependents,
+  replaceUnsentForEntityInTransaction,
   type RejectCascadeResult,
 } from './repository';
 
 export {
+  assertCommandAllowed,
   buildOutboxCommand,
   enqueueCommand,
   toSyncCommand,
