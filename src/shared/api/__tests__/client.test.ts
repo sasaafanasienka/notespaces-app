@@ -523,3 +523,183 @@ describe('api client projection endpoints (E2-S3)', () => {
     });
   });
 });
+
+/**
+ * Отправка очереди намерения (E6-S3, AC1, AC2, AC7): путь, заголовки, тело из
+ * сохранённых строк, форма ответа и отсутствие автоповтора POST.
+ *
+ * Тело сравнивается **побайтово** с `'{"commands":[' + payloads.join(',') + ']}'`:
+ * именно это доказывает, что команда ушла теми байтами, которые сохранены, а не
+ * пересобранным объектом (AD-29).
+ */
+
+const PUSH_ORIGIN = 'https://api.test/v1';
+const PUSH_PAYLOADS = [
+  '{"commandId":"01JCOMMAND0000000000000001","type":"DELETE_NOTE","noteId":"01JNOTE00000000000000000001","baseVersion":2}',
+  '{"commandId":"01JCOMMAND0000000000000002","type":"RESTORE_NOTE","noteId":"01JNOTE00000000000000000002","baseVersion":5}',
+];
+
+const APPLIED_RESULT = {
+  commandId: '01JCOMMAND0000000000000001',
+  status: 'APPLIED',
+  duplicate: false,
+  entityId: '01JNOTE00000000000000000001',
+  version: 3,
+};
+
+function pushHarness(
+  steps: ConstructorParameters<typeof FakeTransport>[0],
+  options: Partial<ApiClientOptions> = {},
+) {
+  const transport = new FakeTransport(steps);
+  const client = createApiClient({
+    transport,
+    apiOrigin: PUSH_ORIGIN,
+    getAccessToken: () => 'access-1',
+    ...options,
+  });
+
+  return { transport, client };
+}
+
+describe('api client push (E6-S3)', () => {
+  it('posts exactly the saved payload strings with the contract headers (AC1)', async () => {
+    const { transport, client } = pushHarness([
+      {
+        status: 200,
+        body: JSON.stringify({
+          results: [
+            APPLIED_RESULT,
+            {
+              commandId: '01JCOMMAND0000000000000002',
+              status: 'APPLIED',
+              duplicate: false,
+              entityId: '01JNOTE00000000000000000002',
+              version: 6,
+            },
+          ],
+        }),
+      },
+    ]);
+
+    const result = await client.pushSyncCommands({ payloads: PUSH_PAYLOADS });
+
+    expect(transport.requests).toHaveLength(1);
+    const request = transport.requests[0];
+
+    expect(request?.method).toBe('POST');
+    expect(request?.url).toBe(`${PUSH_ORIGIN}/sync/push`);
+    expect(request?.body).toBe(`{"commands":[${PUSH_PAYLOADS.join(',')}]}`);
+    expect(request?.headers['Content-Type']).toBe('application/json');
+    expect(request?.headers['Authorization']).toBe('Bearer access-1');
+    // Идентичность несёт `commandId` внутри payload, а не заголовок.
+    expect(
+      Object.keys(request?.headers ?? {}).some((name) => name.toLowerCase() === 'idempotency-key'),
+    ).toBe(false);
+    expect(request?.url).not.toContain('access-1');
+
+    expect(result.results).toHaveLength(2);
+    expect(result.results[0]).toMatchObject({ status: 'APPLIED', version: 3 });
+  });
+
+  it('does not retry the POST on 503 and reports the typed problem (AC7)', async () => {
+    const { transport, client } = pushHarness([
+      {
+        status: 503,
+        headers: { 'Retry-After': '3' },
+        body: JSON.stringify({
+          type: 'about:blank',
+          title: 'Unavailable',
+          status: 503,
+          code: 'SERVICE_UNAVAILABLE',
+          traceId: 'trace-503',
+        }),
+      },
+    ]);
+
+    await expect(client.pushSyncCommands({ payloads: PUSH_PAYLOADS })).rejects.toMatchObject({
+      kind: 'problem',
+      code: 'SERVICE_UNAVAILABLE',
+      retryable: true,
+      retryAfterMs: 3000,
+    });
+
+    // Один POST: повтор — решение движка синхронизации, а не клиента.
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('replays the same body once after a single-flight refresh (AC7)', async () => {
+    const onUnauthorized = vi.fn(async () => undefined);
+    const { transport, client } = pushHarness(
+      [
+        {
+          status: 401,
+          body: JSON.stringify({
+            type: 'about:blank',
+            title: 'Unauthorized',
+            status: 401,
+            code: 'UNAUTHORIZED',
+            traceId: 'trace-401',
+          }),
+        },
+        { status: 200, body: JSON.stringify({ results: [APPLIED_RESULT] }) },
+      ],
+      { onUnauthorized },
+    );
+
+    await client.pushSyncCommands({ payloads: [PUSH_PAYLOADS[0] as string] });
+
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(transport.requests).toHaveLength(2);
+    expect(transport.requests[1]?.body).toBe(transport.requests[0]?.body);
+    expect(transport.requests[1]?.url).toBe(transport.requests[0]?.url);
+  });
+
+  it('rejects a result body that does not match the contract (AC2)', async () => {
+    const { client } = pushHarness([
+      {
+        status: 200,
+        body: JSON.stringify({
+          results: [{ commandId: APPLIED_RESULT.commandId, status: 'UNKNOWN', duplicate: false }],
+        }),
+      },
+    ]);
+
+    await expect(client.pushSyncCommands({ payloads: [PUSH_PAYLOADS[0] as string] })).rejects.toMatchObject({
+      kind: 'invalid-response',
+      code: 'INVALID_REQUEST',
+      retryable: false,
+    });
+  });
+
+  it('passes an unknown problem code through instead of mapping it (AD-38)', async () => {
+    const { client } = pushHarness([
+      {
+        status: 200,
+        body: JSON.stringify({
+          results: [
+            {
+              commandId: APPLIED_RESULT.commandId,
+              status: 'REJECTED',
+              duplicate: false,
+              problem: {
+                type: 'about:blank',
+                title: 'Rejected',
+                status: 422,
+                code: 'SOME_FUTURE_CODE',
+                traceId: 'trace-future',
+              },
+            },
+          ],
+        }),
+      },
+    ]);
+
+    const result = await client.pushSyncCommands({ payloads: [PUSH_PAYLOADS[0] as string] });
+
+    expect(result.results[0]).toMatchObject({
+      status: 'REJECTED',
+      problem: { code: 'SOME_FUTURE_CODE' },
+    });
+  });
+});

@@ -12,7 +12,7 @@
  * значением, потому что `304` не несёт тела и разбирать его нечем (AD-54).
  */
 
-import type { components } from './contract';
+import type { components, operations } from './contract';
 
 /** Тело `200` ответа `GET /notes/{noteId}/content`. */
 export type NoteContentBody = components['schemas']['NoteContent'];
@@ -92,6 +92,43 @@ export interface RefreshTokenInput {
 
 /** Документ `application/problem+json` как есть. */
 export type ProblemDocument = components['schemas']['Problem'];
+
+/**
+ * Команда очереди намерения (E6-S3, AC1; AD-29).
+ *
+ * `SyncCommand` — `oneOf` из шести команд контракта 1.1.0 с дискриминатором
+ * `type`. Алиас, а не локальная копия: клиент отправляет ровно ту команду,
+ * которую сохранил S2, и разойтись с контрактом ей негде.
+ */
+export type SyncCommand = components['schemas']['SyncCommand'];
+
+/**
+ * Результат одной команды (E6-S3, AC2; AD-30).
+ *
+ * `APPLIED` / `CONFLICT` / `REJECTED` с дискриминатором `status`; у всех трёх
+ * есть `duplicate`, и он терминален ровно как исходный результат.
+ */
+export type SyncCommandResult = components['schemas']['SyncCommandResult'];
+
+/**
+ * Тело `200` ответа `POST /sync/push` — `{ results }` (E6-S3, AC2).
+ *
+ * Тип берётся из операции, а не пишется руками: у ответа нет именованной схемы
+ * в контракте, и локальная копия поля `results` пережила бы изменение контракта.
+ * Длина и порядок результатов не типизируются (это рантайм-инвариант 1:1) —
+ * проверку делает движок и отвечает `INVALID_SYNC_RESULT`.
+ */
+export type SyncPushResult =
+  operations['pushSyncCommands']['responses'][200]['content']['application/json'];
+
+/**
+ * `MetadataConflict` из `CONFLICT`-результата (E6-S3, AC5; AD-31).
+ *
+ * `entityId`, `currentVersion` и `fields[]` с `path`/`base`/`local`/`remote`.
+ * Хранится в `outbox.conflict_json` как есть, без пересборки: это ответ
+ * сервера, а не наша структура.
+ */
+export type MetadataConflict = components['schemas']['MetadataConflict'];
 
 /**
  * Тело `201` ответа `POST /notes/{noteId}/realtime-ticket` (E3-S2, AC2).

@@ -21,6 +21,7 @@ export {
 
 export {
   assertDerivedColumns,
+  bumpAttempts,
   insertCommand,
   listByEntity,
   listUnfinished,
@@ -28,10 +29,13 @@ export {
   markInFlight,
   markParked,
   markPending,
+  markPendingBatch,
   markRejected,
   markResolved,
   readCommand,
   recoverInFlight,
+  rejectWithDependents,
+  type RejectCascadeResult,
 } from './repository';
 
 export {

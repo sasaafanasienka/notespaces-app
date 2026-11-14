@@ -100,6 +100,39 @@ const SET_PARKED_SQL = `
 UPDATE outbox SET state = ?, conflict_json = ? WHERE command_id = ? AND state = ?
 `;
 
+/**
+ * Ещё одна попытка уже отправленной строки: `attempts + 1`, состояние прежнее.
+ *
+ * Единственный `UPDATE`, который поднимает счётчик без смены состояния (E6-S3):
+ * повтор — это та же строка, а не новый переход.
+ */
+const BUMP_ATTEMPTS_SQL = `
+UPDATE outbox SET attempts = attempts + 1 WHERE command_id = ? AND state = ?
+`;
+
+/** Сущность и позиция строки: по ним выбираются зависимые команды (E6-S3, AC6). */
+const SELECT_STATE_AND_ENTITY_SQL = `
+SELECT entity_id, state, rowid FROM outbox WHERE command_id = ?
+`;
+
+/**
+ * Зависимые команды сущности — незавершённые и позже по `rowid` (E6-S3, AC6).
+ *
+ * Терминальные состояния приходят параметрами из `TERMINAL_OUTBOX_STATES`, а не
+ * литералами: список состояний объявлен один раз (`types.ts`).
+ */
+const SELECT_DEPENDENTS_SQL = `
+SELECT command_id FROM outbox
+WHERE entity_id = ? AND state NOT IN (?, ?, ?) AND rowid > ?
+ORDER BY rowid ASC
+`;
+
+/** Тот же отбор — для записи: одна причина отказа на всю цепочку (AD-31). */
+const REJECT_DEPENDENTS_SQL = `
+UPDATE outbox SET state = ?
+WHERE entity_id = ? AND state NOT IN (?, ?, ?) AND rowid > ?
+`;
+
 /** Строка очереди как она лежит в базе. */
 export interface OutboxRow {
   readonly command_id: string;
@@ -311,16 +344,24 @@ async function setState(driver: SqlDriver, transition: Transition): Promise<bool
  *
  * Одна транзакция на весь батч: половина батча в полёте, половина в очереди —
  * это неизвестное состояние после падения. Payload не трогается.
+ *
+ * Возвращает `commandId` строк, которые **действительно** стали `IN_FLIGHT`:
+ * между выборкой батча и этим вызовом неотправленную команду могла заменить
+ * коалесценция (`PENDING`/`attempts = 0` — единственное, что она вправе
+ * заменять), и отправлять её прежние байты значило бы отправить отменённое
+ * намерение (E6-S3).
  */
 export async function markInFlight(
   driver: SqlDriver,
   commandIds: readonly string[],
-): Promise<void> {
+): Promise<readonly string[]> {
   if (commandIds.length === 0) {
-    return;
+    return [];
   }
 
-  await driver.withExclusiveTransaction(async (tx) => {
+  return driver.withExclusiveTransaction(async (tx) => {
+    const marked: string[] = [];
+
     for (const commandId of commandIds) {
       const rows = await tx.getAll<{ state: string }>(SELECT_STATE_SQL, [commandId]);
 
@@ -329,7 +370,10 @@ export async function markInFlight(
       }
 
       await tx.run(MARK_IN_FLIGHT_SQL, [OUTBOX_STATE.inFlight, commandId, OUTBOX_STATE.pending]);
+      marked.push(commandId);
     }
+
+    return marked;
   });
 }
 
@@ -413,6 +457,148 @@ export async function markPending(driver: SqlDriver, commandId: string): Promise
     commandId,
     from: OUTBOX_STATE.inFlight,
     to: OUTBOX_STATE.pending,
+  });
+}
+
+/**
+ * Возврат всего батча в `PENDING` после исчерпания попыток (E6-S3, AC7).
+ *
+ * Почему отдельная функция, а не N вызовов `markPending`. Половина батча в
+ * `PENDING`, половина в `IN_FLIGHT` — это неизвестное состояние, из которого
+ * следующий триггер отправил бы только половину. Одна транзакция делает переход
+ * либо целиком, либо никак. Payload и `attempts` не трогаются: повтор уйдёт
+ * теми же байтами, а счётчик попыток останется правдой о прошлом.
+ *
+ * Возвращает число строк, вернувшихся в очередь.
+ */
+export async function markPendingBatch(
+  driver: SqlDriver,
+  commandIds: readonly string[],
+): Promise<number> {
+  if (commandIds.length === 0) {
+    return 0;
+  }
+
+  return driver.withExclusiveTransaction(async (tx) => {
+    let returned = 0;
+
+    for (const commandId of commandIds) {
+      const rows = await tx.getAll<{ state: string }>(SELECT_STATE_SQL, [commandId]);
+
+      if (rows[0]?.state !== OUTBOX_STATE.inFlight) {
+        continue;
+      }
+
+      await tx.run(SET_STATE_SQL, [
+        OUTBOX_STATE.pending,
+        commandId,
+        OUTBOX_STATE.inFlight,
+      ]);
+      returned += 1;
+    }
+
+    return returned;
+  });
+}
+
+/**
+ * Учитывает ещё одну попытку уже отправленной строки (E6-S3, AC7).
+ *
+ * Первая попытка — `markInFlight` (`PENDING → IN_FLIGHT`, `attempts + 1`).
+ * Каждый повтор — здесь: состояние остаётся `IN_FLIGHT`, счётчик растёт ровно на
+ * единицу. Так `attempts` отвечает на вопрос «сколько раз команда уходила с
+ * устройства», а не «сколько раз её выбирали», и переживает падение вместе с
+ * состоянием.
+ *
+ * Payload не трогается: попытка — свойство строки, а не команды (AD-29).
+ */
+export async function bumpAttempts(
+  driver: SqlDriver,
+  commandIds: readonly string[],
+): Promise<number> {
+  if (commandIds.length === 0) {
+    return 0;
+  }
+
+  return driver.withExclusiveTransaction(async (tx) => {
+    let bumped = 0;
+
+    for (const commandId of commandIds) {
+      const rows = await tx.getAll<{ state: string }>(SELECT_STATE_SQL, [commandId]);
+
+      if (rows[0]?.state !== OUTBOX_STATE.inFlight) {
+        continue;
+      }
+
+      await tx.run(BUMP_ATTEMPTS_SQL, [commandId, OUTBOX_STATE.inFlight]);
+      bumped += 1;
+    }
+
+    return bumped;
+  });
+}
+
+/** Итог каскада: применён ли отказ и сколько зависимых строк он забрал. */
+export interface RejectCascadeResult {
+  /** `false` — строки нет или она не была `IN_FLIGHT`; тогда ничего не изменено. */
+  readonly rejected: boolean;
+  /** Сколько зависимых незавершённых строк той же сущности стало `REJECTED`. */
+  readonly cascaded: number;
+}
+
+/**
+ * `IN_FLIGHT → REJECTED` вместе с зависимыми командами сущности (E6-S3, AC6).
+ *
+ * AD-31: `REJECTED` не откатывает контент, а зависимые команды тоже становятся
+ * `REJECTED`. «Зависимые» — все незавершённые строки той же сущности с большим
+ * `rowid`: они отправлялись бы против состояния, которое сервер уже отверг, и
+ * каждая получила бы свой отказ. Причина у всех одна — исходный `problem`
+ * отвергнутой команды, поэтому она не дублируется в каждую строку: `problem`
+ * остаётся результатом прогона (AD-39: без payload и текста).
+ *
+ * Одна транзакция, потому что «строка отвергнута, а зависимые ещё в очереди» —
+ * это состояние, в котором следующий батч отправил бы заведомо мёртвые команды.
+ * Терминальные строки сущности не трогаются: их исход уже состоялся.
+ */
+export async function rejectWithDependents(
+  driver: SqlDriver,
+  commandId: string,
+): Promise<RejectCascadeResult> {
+  return driver.withExclusiveTransaction(async (tx) => {
+    const rows = await tx.getAll<{ entity_id: string; state: string; rowid: number }>(
+      SELECT_STATE_AND_ENTITY_SQL,
+      [commandId],
+    );
+    const target = rows[0];
+
+    if (target === undefined || target.state !== OUTBOX_STATE.inFlight) {
+      return { rejected: false, cascaded: 0 };
+    }
+
+    await tx.run(SET_STATE_SQL, [
+      OUTBOX_STATE.rejected,
+      commandId,
+      OUTBOX_STATE.inFlight,
+    ]);
+
+    // Список читается до UPDATE: у `SqlDriver.run` нет счётчика изменённых строк,
+    // а `SELECT changes()` привязал бы правило к реализации драйвера (S2, AC7).
+    const dependents = await tx.getAll<{ command_id: string }>(SELECT_DEPENDENTS_SQL, [
+      target.entity_id,
+      ...TERMINAL_OUTBOX_STATES,
+      target.rowid,
+    ]);
+
+    if (dependents.length > 0) {
+      await tx.run(REJECT_DEPENDENTS_SQL, [
+        OUTBOX_STATE.rejected,
+        target.entity_id,
+        ...TERMINAL_OUTBOX_STATES,
+        target.rowid,
+      ]);
+    }
+
+    return { rejected: true, cascaded: dependents.length };
   });
 }
 

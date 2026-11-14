@@ -18,6 +18,7 @@ export {
   type ApiClient,
   type ApiClientOptions,
   type GetNoteContentInput,
+  type PushSyncCommandsInput,
   type Sleep,
 } from './client';
 export {
@@ -26,6 +27,7 @@ export {
   pageQuery,
   projectionPaths,
   realtimeTicketPath,
+  syncPaths,
 } from './endpoints';
 export type { PageQuery } from './endpoints';
 export {
@@ -79,6 +81,7 @@ export type {
   CreateRealtimeTicketResult,
   ListNotesMetadataInput,
   ListWorkspacesInput,
+  MetadataConflict,
   NoteContentBody,
   NoteContentResponse,
   NoteMetadata,
@@ -87,6 +90,9 @@ export type {
   ProblemDocument,
   RealtimeTicketBody,
   RefreshTokenInput,
+  SyncCommand,
+  SyncCommandResult,
+  SyncPushResult,
   ValidatedRealtimeTicket,
   Workspace,
   WorkspacePage,

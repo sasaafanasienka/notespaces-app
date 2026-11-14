@@ -31,6 +31,7 @@ import {
   pageQuery,
   projectionPaths,
   realtimeTicketPath,
+  syncPaths,
 } from './endpoints';
 import {
   ApiError,
@@ -54,6 +55,7 @@ import type {
   CreateRealtimeTicketResult,
   ListNotesMetadataInput,
   ListWorkspacesInput,
+  MetadataConflict,
   NoteContentBody,
   NoteContentResponse,
   NoteMetadata,
@@ -61,6 +63,8 @@ import type {
   PasswordAuthInput,
   RealtimeTicketBody,
   RefreshTokenInput,
+  SyncCommandResult,
+  SyncPushResult,
   ValidatedRealtimeTicket,
   Workspace,
   WorkspacePage,
@@ -125,6 +129,21 @@ export interface GetNoteContentInput {
   readonly signal?: AbortSignal;
 }
 
+/**
+ * Вход `pushSyncCommands` (E6-S3, AC1).
+ *
+ * Только сохранённые строки, а не объекты команд: `payload_json` из outbox уже
+ * сериализован один раз (AD-29), и любая пересборка в клиенте сделала бы ретрай
+ * уже другой командой под тем же `commandId`. Пустой массив не отправляется:
+ * контракт требует `minItems: 1`, а «нечего отправлять» — решение движка, а не
+ * запрос с пустым батчем.
+ */
+export interface PushSyncCommandsInput {
+  /** `payload_json` сохранённых команд в порядке `rowid`, по одной строке на команду. */
+  readonly payloads: readonly string[];
+  readonly signal?: AbortSignal;
+}
+
 export interface ApiClient {
   getNoteContent(input: GetNoteContentInput): Promise<NoteContentResponse>;
   /**
@@ -182,6 +201,23 @@ export interface ApiClient {
   createRealtimeTicket(
     input: CreateRealtimeTicketInput,
   ): Promise<CreateRealtimeTicketResult>;
+  /**
+   * `POST /sync/push` — один упорядоченный батч команд намерения (E6-S3).
+   *
+   * Тело собирается **конкатенацией сохранённых строк**:
+   * `{"commands":[<payload_json>,…]}`. Ни `JSON.parse`, ни `JSON.stringify` над
+   * командами здесь нет, иначе порядок ключей или форма числа изменились бы, и
+   * сервер увидел бы другую команду под тем же `commandId` (AD-29).
+   *
+   * `Idempotency-Key` не передаётся: идентичность несёт `commandId` внутри
+   * payload (контракт: идемпотентная запись повторяется только с тем же
+   * `commandId` и теми же байтами). Автоповтора POST нет
+   * (`shouldRetry('POST', …)` ложно при любом отказе): решение о повторе
+   * принимает движок синхронизации, который знает `attempts` и `Retry-After`.
+   * `401` обрабатывается как у остальных авторизованных запросов — один
+   * single-flight refresh и одна переигровка **того же** тела.
+   */
+  pushSyncCommands(input: PushSyncCommandsInput): Promise<SyncPushResult>;
 }
 
 interface SendOptions {
@@ -374,7 +410,131 @@ function isNoteMetadata(value: unknown): value is NoteMetadata {
   );
 }
 
-/** Схема `websocketUrl` из контракта: `format: uri`, `pattern: ^wss://`. */
+/**
+ * Поле конфликта: `path` плюс `base`/`local`/`remote` (E6-S3, AC5).
+ *
+ * Значения трёх последних по контракту — `{}`, то есть любые: сравнивать их с
+ * чем-то значило бы «нормализовать» конфликт, который AD-31 требует хранить как
+ * есть. Проверяется только наличие полей — форма контракта, не их содержимое.
+ */
+function isConflictField(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+
+  return (
+    typeof value['path'] === 'string' &&
+    'base' in value &&
+    'local' in value &&
+    'remote' in value
+  );
+}
+
+/** `MetadataConflict` из `CONFLICT`-результата: `entityId`, `currentVersion`, `fields[]`. */
+function isMetadataConflict(value: unknown): value is MetadataConflict {
+  if (!isRecord(value)) return false;
+
+  const currentVersion = value['currentVersion'];
+  const fields = value['fields'];
+
+  return (
+    typeof value['entityId'] === 'string' &&
+    typeof currentVersion === 'number' &&
+    Number.isInteger(currentVersion) &&
+    currentVersion >= 1 &&
+    Array.isArray(fields) &&
+    fields.length > 0 &&
+    fields.every(isConflictField)
+  );
+}
+
+/**
+ * `Problem` внутри `REJECTED`-результата (E6-S3, AC6).
+ *
+ * `code` проверяется как непустая строка, а не как значение enum: неизвестный
+ * код обязан доехать до вызывающего без подмены (`UNSUPPORTED` решает движок,
+ * AD-38), и отказ разбора на нём потерял бы сам отказ сервера.
+ */
+function isProblemDocument(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+
+  const status = value['status'];
+
+  return (
+    typeof value['code'] === 'string' &&
+    value['code'].length > 0 &&
+    typeof status === 'number' &&
+    Number.isInteger(status) &&
+    status >= 400 &&
+    status <= 599 &&
+    typeof value['traceId'] === 'string'
+  );
+}
+
+/**
+ * Один результат команды: ровно `SyncCommandResult` контракта (E6-S3, AC2).
+ *
+ * Дискриминатор — `status`; поля проверяются по ветке. Семантика 1:1 (длина и
+ * `commandId` по позиции) здесь **не** проверяется: это correspondence с нашим
+ * запросом, а не форма ответа, и её держит движок (`INVALID_SYNC_RESULT`).
+ */
+function isSyncCommandResult(value: unknown): value is SyncCommandResult {
+  if (!isRecord(value)) return false;
+
+  if (typeof value['commandId'] !== 'string' || typeof value['duplicate'] !== 'boolean') {
+    return false;
+  }
+
+  switch (value['status']) {
+    case 'APPLIED': {
+      const version = value['version'];
+
+      return (
+        typeof value['entityId'] === 'string' &&
+        typeof version === 'number' &&
+        Number.isInteger(version) &&
+        version >= 1
+      );
+    }
+    case 'CONFLICT':
+      return isMetadataConflict(value['conflict']);
+    case 'REJECTED':
+      return isProblemDocument(value['problem']);
+    default:
+      return false;
+  }
+}
+
+/**
+ * Разбирает `200` ответ `POST /sync/push` (E6-S3, AC2).
+ *
+ * Тело разбирается как JSON (это ответ, а не сохранённые байты команды), а
+ * каждый результат проверяется по форме контракта. Нарушение — `ApiError` с
+ * `kind: 'invalid-response'`: ответ, который нельзя применить, не превращается
+ * в «ноль результатов» и не применяется частично.
+ */
+function parseSyncPushResult(transport: HttpResponse): SyncPushResult {
+  const parsed = parseJsonBody(transport, 'sync push');
+
+  if (!isRecord(parsed)) {
+    throw ApiError.invalidResponse(transport.status, 'sync push body is not an object');
+  }
+
+  const rawResults = parsed['results'];
+
+  if (!Array.isArray(rawResults) || !rawResults.every(isSyncCommandResult)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'sync push results do not match SyncCommandResult',
+    );
+  }
+
+  const results: SyncCommandResult[] = rawResults;
+
+  return { results };
+}
+
+/**
+ * Схема `websocketUrl` из контракта: `format: uri`, `pattern: ^wss://`.
+ */
 const WSS_SCHEME = 'wss://';
 
 /**
@@ -874,6 +1034,25 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         ticket,
         socketUrl: buildRealtimeSocketUrl(ticket),
       };
+    },
+
+    async pushSyncCommands(input: PushSyncCommandsInput): Promise<SyncPushResult> {
+      // Тело — конкатенация сохранённых строк: открывающая скобка, `"commands":`,
+      // массив, сохранённые строки через запятую, закрывающие скобки. Ни одного
+      // `JSON.parse`/`JSON.stringify` над командами: порядок ключей и форма числа
+      // остаются теми, что записаны в outbox (AD-29), иначе ретрай стал бы другой
+      // командой под тем же `commandId`.
+      const body = `{"commands":[${input.payloads.join(',')}]}`;
+
+      // Ровно один POST: `Content-Type` ставится по наличию тела, `Authorization`
+      // берётся из сессии в заголовке, `Idempotency-Key` не передаётся. Повтор
+      // POST клиентом не выполняется — этим владеет движок синхронизации.
+      const response = await send('POST', syncPaths.push, {
+        body,
+        signal: input.signal,
+      });
+
+      return parseSyncPushResult(response);
     },
   };
 }

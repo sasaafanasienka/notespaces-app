@@ -2,7 +2,7 @@
 story: E6-S3
 epic: E6
 title: "Push: один батч, результаты 1:1, duplicate и терминальные отказы"
-status: ready
+status: done
 baseline_commit: f10f4dfae1504f88596620e01170b7c7ba185aa5
 depends_on: [E6-S1, E6-S2]
 ad: [AD-7, AD-25, AD-29, AD-30, AD-31, AD-38]
@@ -206,15 +206,110 @@ git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.
 
 ## Задачи (чеклист)
 
-- [ ] `syncPaths.push` и `ApiClient.pushSyncCommands`; тело из сохранённых строк.
-- [ ] `runPush`: батч ≤50, single-flight, порядок результатов, `INVALID_SYNC_RESULT`.
-- [ ] `APPLIED` меняет только outbox; проекция не выдумывается.
-- [ ] `duplicate` терминален для всех трёх статусов.
-- [ ] `CONFLICT` → `PARKED` + точный `conflict_json`; блокировка сущности.
-- [ ] `REJECTED` → `REJECTED` + `problem`; каскад на зависимые команды; `COMMAND_ID_REUSED` без ретрая.
-- [ ] Ретрай: те же байты, `nextDelayMs`/`HTTP_MAX_ATTEMPTS`, `Retry-After`; прочие 4xx терминальны.
-- [ ] Epoch-гейт: результат старого поколения не применяется; строки нормализуются на старте.
-- [ ] Фикстуры `sync` исполнены; `client.test.ts` и `push.test.ts` зелёные.
-- [ ] Гейты 0; границы без diff; логи без payload. Коммит `feat(E6-S3): …` делает разработчик стори.
+- [x] `syncPaths.push` и `ApiClient.pushSyncCommands`; тело из сохранённых строк.
+- [x] `runPush`: батч ≤50, single-flight, порядок результатов, `INVALID_SYNC_RESULT`.
+- [x] `APPLIED` меняет только outbox; проекция не выдумывается.
+- [x] `duplicate` терминален для всех трёх статусов.
+- [x] `CONFLICT` → `PARKED` + точный `conflict_json`; блокировка сущности.
+- [x] `REJECTED` → `REJECTED` + `problem`; каскад на зависимые команды; `COMMAND_ID_REUSED` без ретрая.
+- [x] Ретрай: те же байты, `nextDelayMs`/`HTTP_MAX_ATTEMPTS`, `Retry-After`; прочие 4xx терминальны.
+- [x] Epoch-гейт: результат старого поколения не применяется; строки нормализуются на старте.
+- [x] Фикстуры `sync` исполнены; `client.test.ts` и `push.test.ts` зелёные.
+- [x] Гейты 0; границы без diff; логи без payload. Коммит `feat(E6-S3): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+Стори закрыта одним коммитом `feat(E6-S3): …`. Спека — `_bmad-output/implementation-artifacts/spec-e6-s3-push-commands-and-results.md`
+(`status: done`, саморевью и вердикты — в её `## Review Triage Log`).
+
+### Что изменено
+
+- **`src/shared/api/endpoints.ts`** — `syncPaths.push = '/sync/push'`; шапка больше не обещает, что синхронизации
+  «нет потребителя».
+- **`src/shared/api/types.ts`** — алиасы `SyncCommand`, `SyncCommandResult`, `MetadataConflict` поверх
+  `components['schemas']` и `SyncPushResult` поверх
+  `operations['pushSyncCommands']['responses'][200]['content']['application/json']`; ни одного поля руками.
+- **`src/shared/api/client.ts`** — `pushSyncCommands({ payloads, signal })`: тело
+  `{"commands":[<payload_json>,…]}` собирается конкатенацией строк (ни одного `JSON.parse`/`JSON.stringify` над
+  командами), `Content-Type` по наличию тела, `Authorization` только в заголовке, `Idempotency-Key` не
+  передаётся; разбор `{ results }` — по форме контракта (`APPLIED`/`CONFLICT`/`REJECTED`, `duplicate`, поля
+  ветки); неизвестный `code` внутри `REJECTED` доезжает как есть. Автоповтора POST нет, `401` — один
+  single-flight refresh и одна переигровка того же тела.
+- **`src/shared/lib/sync/outbox/repository.ts`** — переходы для push: `markInFlight` теперь возвращает
+  `commandId` строк, реально ставших `IN_FLIGHT` (закрывает гонку с коалесценцией), плюс `bumpAttempts`
+  (счётчик повторной попытки), `markPendingBatch` (возврат батча в `PENDING` одной транзакцией) и
+  `rejectWithDependents` (`REJECTED` + каскад по `entity_id`/`rowid` в одной транзакции). Правки payload
+  по-прежнему нет: `UPDATE outbox` касается только `state`, `attempts`, `conflict_json`.
+- **`src/shared/lib/sync/push.ts`** — `runPush(ports)`: `nextBatch` → одна команда на сущность →
+  `markInFlight` → один `POST` → проверка 1:1 (`INVALID_SYNC_RESULT`) → применение каждого результата своей
+  транзакцией; ретрай только сеть/`429`/`503` теми же байтами с `nextDelayMs`/`Retry-After` и потолком
+  `HTTP_MAX_ATTEMPTS`, исчерпание — батч в `PENDING`; epoch-гейт до отправки и до применения. Плюс
+  `createPushRunner(ports)` — single-flight на сессию. Наблюдаемость — `onCommand` с `commandId`/`type`/
+  `status`/`duplicate`/`code`/`cascaded`/`payloadBytes`.
+- **`src/shared/lib/sync/index.ts`**, **`outbox/index.ts`**, **`src/shared/api/index.ts`** — публичные API без
+  SQL-текста и без лишней поверхности.
+- **Тесты** — `sync/__tests__/push.test.ts` (30), `pushCascade.test.ts` (6), `api/__tests__/client.test.ts`
+  (+5), `test/contract/syncFixtures.test.ts` (6) на настоящей SQLite и `FakeTransport`.
+
+### Переписанные старые ожидания
+
+Ни одного: существующие тесты E1–E6 не менялись и остаются зелёными (133 файла / 1476 тестов). Единственная
+правка существующего тестового файла — дописанный блок `api client push` в `client.test.ts`; ни одно прежнее
+утверждение не тронуто. Схема, миграции, `notes`/`yjs_*`, лимиты и backoff не менялись.
+
+### Гейты (фактические)
+
+| Команда | Код | Вывод |
+| --- | --- | --- |
+| `npx tsc --noEmit` | 0 | без вывода |
+| `npx oxlint` | 0 | `Found 0 warnings and 0 errors`, 360 файлов, 97 правил |
+| `npx steiger ./src` | 0 | `No problems found!` |
+| `npx vitest run src/shared/lib/sync/__tests__/push.test.ts` | 0 | 1 файл / 30 тестов |
+| `npx vitest run src/shared/lib/sync/__tests__/pushCascade.test.ts` | 0 | 1 файл / 6 тестов |
+| `npx vitest run src/shared/api/__tests__/client.test.ts` | 0 | 1 файл / 30 тестов |
+| `npx vitest run src/test/contract` | 0 | 2 файла / 14 тестов |
+| `npx vitest run` | 0 | 133 файла / 1476 тестов (по отчёту E6-S2 было 130 / 1426: +3 файла, +50 тестов) |
+| `npm run ci` | 0 | `typecheck` + `lint` + `steiger` + `test` — 133 / 1476 |
+
+Сканы: `Select-String` по `push.ts`/`client.ts` находит ровно одну сборку тела; по `push.ts` —
+единственный `JSON.stringify` над `conflict_json`, ни одного над командами. Диф границ
+(`contracts`, `ARCHITECTURE-SPINE.md`, `transport.ts`, `src/protocol`, `package.json`) пуст; `pages`/`widgets`
+не импортируют `shared/lib`, `outbox`/`push` не импортируют `session`/`realtime`; сеть в тестах запрещена
+(`src/test/setup.ts`), WebView не поднимался.
+
+### Отклонения
+
+1. **В батч идёт одна команда на сущность.** `nextBatch` (S2) не переделан: движок берёт первую по `rowid`
+   команду каждой сущности. Иначе AC5 («последующие команды той же сущности не отправляются ни в этом
+   батче») невыполним — конфликт выясняется только из ответа, а батч уходит одним запросом. Потолок 50 не
+   превышается; следующая команда уходит следующим проходом, а после `PARKED` — не уходит вовсе (S2).
+2. **`INVALID_SYNC_RESULT` не откатывает `IN_FLIGHT`.** AD-30 требует перехода до отправки, поэтому «ни одна
+   строка outbox не изменена» читается как «ни один результат не применён»: payload и `conflict_json` те же,
+   строки остаются `IN_FLIGHT` до старта следующей сессии. Тест называет это следствием перехода, а не
+   применением ответа.
+3. **`attempts` считает HTTP-попытки.** Первая — `markInFlight`, каждая следующая — `bumpAttempts`: после
+   одной неудачи и успеха `attempts = 2`. Переигровка `401` внутри клиента — та же попытка (переавторизация,
+   а не новый шаг синхронизации).
+4. **У зависимых команд нет своего `problem`.** Колонки для него нет и AC её запрещает; причина одна на
+   цепочку и записана в результат прогона (`code`, `cascaded`), экран видит состояние `REJECTED`.
+5. **Каскад включает `PARKED`-строки** по букве AC6 («все незавершённые»); состояние недостижимо, потому что
+   `nextBatch` не отдаёт сущность с `PARKED`.
+6. **AC8 про «фикстуры `sync`» исполнен по существу.** Секция `sync` в `contracts/fixtures.yaml` описывает
+   курсоры и generation (pull, S4) — push курсора не имеет. Исполнены трассы `deduplication`
+   (`APPLIED`/`CONFLICT`/`REJECTED`, `duplicate`, `COMMAND_ID_REUSED`, порядок 1:1), секция `sync`
+   транскрибирована построчно и названа не нашей.
+7. **Изменена сигнатура `markInFlight`** (`Promise<void>` → `Promise<readonly string[]>`): без списка реально
+   переведённых строк движок мог отправить команду, которую коалесценция заменила между выборкой батча и
+   переходом. Возвращаемое значение аддитивно, старые вызовы не менялись.
+8. **Измерений в стори нет.** AC S3 их не требует; `measurements.md` § `[E6]` — AC E6-S7, файл не тронут
+   (`git diff --numstat` по нему — 0 добавлений/0 удалений).
+
+### Открытые вопросы
+
+| Вопрос | Состояние |
+| --- | --- |
+| Потолок попыток на команду между сессиями | S3 только считает `attempts`; политика «когда перестать повторять отравленную команду» — решение S7 |
+| Код отказа зависимых команд для экрана | Причина одна и живёт в результате прогона; как S6/S8 показывают её по сущности — их AC. Запись в `deferred-work.md` добавлена (носитель причины — решение S6, новая колонка запрещена объёмом S3) |
+| Пустой батч на уровне клиента | Клиент не отправляет `{"commands":[]}` (контракт `minItems: 1`); «нечего отправлять» решает движок (`outcome: 'empty'`) |
+| Доля пустых проходов при многих командах одной сущности | Не измерялась: один проход — одна команда сущности; при 120 командах трёх сущностей проход отправляет 3 |
+| Секция `sync` фикстур | Исполнение — pull (S4); здесь только транскрипция, чтобы не изображать проверку |
