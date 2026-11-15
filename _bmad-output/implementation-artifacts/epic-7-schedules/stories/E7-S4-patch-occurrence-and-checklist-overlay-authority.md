@@ -2,7 +2,7 @@
 story: E7-S4
 epic: E7
 title: "PATCH_OCCURRENCE: ветка occurrence и авторитет checklist overlay"
-status: ready
+status: done
 baseline_commit: 1b53b7824c724137cc35e771d8a0ec1c3ebc564b
 depends_on: [E7-S2, E7-S3]
 ad: [AD-20, AD-31, AD-38, AD-43, AD-49]
@@ -236,19 +236,90 @@ UI не делается; workspace и участники (R2–R4) — онла
 
 ## Задачи (чеклист)
 
-- [ ] `SUPPORTED_OUTBOX_TYPES` += `PATCH_OCCURRENCE`; `deriveEntityId` → `occurrenceId`;
+- [x] `SUPPORTED_OUTBOX_TYPES` += `PATCH_OCCURRENCE`; `deriveEntityId` → `occurrenceId`;
       `commandBranch` → `occurrence`.
-- [ ] `toSyncCommand` собирает `PatchOccurrenceCommand` (`baseVersion`, `base`, `changes`).
-- [ ] `occurrences.ts`: `patchOccurrence`, `setOccurrenceStatus`, `toggleOccurrenceItem`, коды `OCCURRENCE_*`.
-- [ ] `changes.checklistState` — полная карта; тест «переключение одного пункта сохраняет остальные».
-- [ ] `conflicts.ts`: `canResolveConflict`/`toResolutionInput` += `PATCH_OCCURRENCE`; `default` нет.
-- [ ] Парный тест веток: конфликт occurrence не паркует заметку и наоборот.
-- [ ] `content/checklist/read.ts`: `{ id, text }`, `Unsupported` на нераспознанном/дубликате; без записи.
-- [ ] `entities/occurrence/model/occurrenceChecklist.ts`: `resolveOccurrenceChecklist`,
+- [x] `toSyncCommand` собирает `PatchOccurrenceCommand` (`baseVersion`, `base`, `changes`).
+- [x] `occurrences.ts`: `patchOccurrence`, `setOccurrenceStatus`, `toggleOccurrenceItem`, коды `OCCURRENCE_*`.
+- [x] `changes.checklistState` — полная карта; тест «переключение одного пункта сохраняет остальные».
+- [x] `conflicts.ts`: `canResolveConflict`/`toResolutionInput` += `PATCH_OCCURRENCE`; `default` нет.
+- [x] Парный тест веток: конфликт occurrence не паркует заметку и наоборот.
+- [x] `content/checklist/read.ts`: `{ id, text }`, `Unsupported` на нераспознанном/дубликате; без записи.
+- [x] `entities/occurrence/model/occurrenceChecklist.ts`: `resolveOccurrenceChecklist`,
       `nextChecklistState`, `unknownItemIds`; `ONE_TIME` → `checked` из Yjs.
-- [ ] Тест «overlay не создаёт `yjs_updates` и не меняет документ».
-- [ ] Тест «неизвестный item id → `422`/`VALIDATION_FAILED` без мутации».
-- [ ] `OCCURRENCE_NOT_PROJECTED`; тест отказа постановки без строки проекции.
-- [ ] Фикстуры `yjsSchema`; гейты 0; границы без diff. Коммит `feat(E7-S4): …` делает разработчик стори.
+- [x] Тест «overlay не создаёт `yjs_updates` и не меняет документ».
+- [x] Тест «неизвестный item id → `422`/`VALIDATION_FAILED` без мутации».
+- [x] `OCCURRENCE_NOT_PROJECTED`; тест отказа постановки без строки проекции.
+- [x] Фикстуры `yjsSchema`; гейты 0; границы без diff. Коммит `feat(E7-S4): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+**Что изменено.**
+- `src/shared/lib/sync/outbox/types.ts` — `SUPPORTED_OUTBOX_TYPES` += `PATCH_OCCURRENCE` (шестая и
+  последняя команда контракта), `PatchOccurrenceCommand`/`OccurrenceMutableFields`,
+  `PatchOccurrenceEnqueueInput` (`noteId?` — область fence, в payload не входит), `deriveEntityId` →
+  `occurrenceId`. Ветка `occurrence` была объявлена в E7-S3 и заработала без правок: `nextBatch`,
+  «одна команда на ветку», каскад `REJECTED` и замена неотправленных строк берут её из `COMMAND_BRANCHES`.
+- `src/shared/lib/sync/outbox/enqueue.ts` — `toSyncCommand` собирает `PatchOccurrenceCommand` ровно из
+  полей контракта; `assertCommandAllowed` проверяет fence occurrence по заметке-владельцу из входа.
+- `src/shared/lib/sync/outbox/occurrencePayload.ts` (новый) — один разбор сохранённой строки для
+  резолюции и намерения; `isOccurrenceMutableFields` — одна форма `minProperties: 1`/enum/карты на
+  очередь и движок.
+- `src/shared/lib/sync/occurrences.ts` (новый) — `patchOccurrence` (версия и `base` из проекции, форма
+  `changes`, overlay только `CHECKLIST`+`RECURRING`, локальная проверка item id), `setOccurrenceStatus`,
+  `toggleOccurrenceItem` (полная карта поверх прежнего намерения; `REJECTED` базой не становится),
+  `readOccurrenceIntent`, `OCCURRENCE_*`, `OccurrenceError` с `problemCode` контракта.
+- `src/shared/lib/sync/conflicts.ts` — `toResolutionInput` += `PATCH_OCCURRENCE` (прежние `base`/`changes`
+  из строки против `currentVersion`), `default` нет; fence occurrence в резолюции — по проекции в той же
+  транзакции (в payload заметки нет).
+- `src/shared/lib/content/checklist/read.ts` (новый) — `{ id, text }` в порядке документа; не-`Y.Map`
+  элемент, `id` не ULID и дубликат `id` — типизированный `ChecklistReadError`; корень не материализуется,
+  документ не меняется.
+- `src/entities/occurrence/` (новый срез) — `resolveChecklistAuthority`, `resolveOccurrenceChecklist`,
+  `nextChecklistState`, `unknownItemIds`; чистая модель без Yjs и без записи.
+- `src/shared/lib/core/ulid.ts` — `ULID_PATTERN` как один литерал на клиент; `schedules.ts` импортирует его
+  вместо своей копии (поведение то же).
+- Публичные API: `sync/index.ts`, `outbox/index.ts`, `content/index.ts`, `entities/occurrence/index.ts`.
+
+**Переписанные старые ожидания (с причиной).**
+- `outbox.test.ts` «refuses a command type that this build does not send» — `PATCH_OCCURRENCE` стал
+  поддержан (все шесть типов контракта ставятся), поэтому отказ проверяется на типе вне контракта
+  (`FUTURE_COMMAND`): очередь по-прежнему не угадывает ветку и `entity_id`.
+- `outbox.test.ts` «derives entityId for the five supported commands and refuses the rest» → «six»:
+  добавлен `PATCH_OCCURRENCE` → `occurrenceId`, отказ — на `FUTURE_COMMAND`.
+
+**Числа гейтов (2026-11-15).** `npx tsc --noEmit` 0; `npx oxlint` 0 (432 файла, 97 правил); `npx steiger
+./src` 0 («No problems found!»); `npx vitest run` 0 — **164 файла / 1956 тестов** (было 160 / 1893);
+`npm run ci` 0. Точечно: `occurrenceCommands` 26, `conflicts` 29 (было 21), `sync/outbox` 78 (было 77),
+`content/checklist` 11, `entities/occurrence` 13, `src/test/contract` 28 (было 24, включая новый
+`yjsSchemaFixtures` — 4). Стражи: `conflicts.ts` без `default`; `occurrences.ts` +
+`occurrenceChecklist.ts` — ни одного вызова Yjs; `UPDATE outbox` — только `state`/`attempts`/`conflict_json`;
+`occ:v1:` в production-источниках пусто; границы (`contracts/`, спина, `transport.ts`, `src/protocol/`,
+`package.json`) — без diff; новых зависимостей нет. Evidence: `evidence/E7-S4-patch-occurrence-gates.txt`.
+
+**Отклонения и решения.**
+- **`OCCURRENCE_INVALID_CHANGES`** добавлен к трём названным кодам: `minProperties: 1`, enum `status` и
+  `additionalProperties: false` требуют типизированного отказа формы, а коды `OUTBOX_*` говорят о строке
+  очереди, а не о значении с экрана. `UNKNOWN_ITEM`/`OVERLAY_FORBIDDEN`/`INVALID_CHANGES` несут
+  `problemCode: 'VALIDATION_FAILED'` (контракт отвечает `422`), `NOT_PROJECTED` — `null`.
+- **`steiger.config.ts`** — точечное исключение `fsd/insignificant-slice` для нового среза
+  `entities/occurrence`: до E7-S7 у него нет ни одной ссылки, а AD-20/AD-50 требуют, чтобы правило overlay
+  жило на слое сущности. Это смягчение риска 8 из `epics.md` E7 и прецедент `entities/note`/`workspace`;
+  правка конфига названа как отклонение от «не править без явного AC», потому что AC7 требует и срез, и
+  `steiger` = 0.
+- **Новые файлы** `outbox/occurrencePayload.ts` и `content/checklist/read.ts` сверх списка «Файлов/путей»:
+  один разбор payload на очередь/резолюцию/экран (по образцу `schedulePayload.ts`) и чтение документа там
+  же, где живёт контент (AD-43).
+- **`noteId?` в `PatchOccurrenceEnqueueInput`** — область fence, не поле контракта: `PatchOccurrenceCommand`
+  её не несёт (`additionalProperties: false`), а отозванный доступ обязан запрещать постановку (AD-32).
+  Резолюция проверяет fence сама, читая `occurrences` в своей транзакции.
+- **`executedBy` у трассы `duplicate checklist item id`**: `executedInThisStory: false` — факт про E3-S7 и
+  остаётся `false`; рядом появилось поле с файлом, который трассу исполняет с E7-S4. История не переписана.
+- **Порядок «строка проекции → fence → форма»**: `OCCURRENCE_NOT_PROJECTED` сильнее отказа формы (как в
+  E7-S3), поэтому `baseVersion` не выдумывается и команда не ставится.
+
+**Отложено.** Новых долгов нет; `deferred-work.md` не менялся. Q2, durable delete set, редактор checklist
+(R6), awareness и workspace/участники остаются вне объёма эпика, как и записано в `epics.md` (Приложение B).
+
+**Открытых вопросов нет.** Спина и контракт не противоречат реализации: границы без diff, формы — из
+`components['schemas']`, ни одной вычисленной даты или `occ:v1:` id в коде.
+

@@ -68,6 +68,29 @@ export {
   type ScheduleIntent,
 } from './schedules';
 
+/*
+ * Команды occurrence (E7-S4; AD-20, AD-21, AD-29, AD-31, AD-49). Наружу —
+ * постановка/пропуск/отметка и чтение намерения для экрана; ни Yjs, ни SQL, ни
+ * `payload_json` здесь нет: `occurrences` пишет только подтверждение сервера, а
+ * документ читает контентный слой.
+ */
+export {
+  OccurrenceError,
+  OCCURRENCE_ERROR_CODES,
+  occurrenceProblemCode,
+  patchOccurrence,
+  readOccurrenceIntent,
+  setOccurrenceStatus,
+  toggleOccurrenceItem,
+  type OccurrenceCommandOptions,
+  type OccurrenceErrorCode,
+  type OccurrenceIntent,
+  type OccurrenceStatus,
+  type PatchOccurrenceInput,
+  type SetOccurrenceStatusInput,
+  type ToggleOccurrenceItemInput,
+} from './occurrences';
+
 export {
   createSyncSession,
   failureCodeOf,

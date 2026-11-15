@@ -17,6 +17,9 @@
  * конфликта: события и сообщения проверяются на отсутствие `local`/`remote` (AD-39).
  */
 
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { MetadataConflict } from '@/shared/api';
@@ -51,12 +54,21 @@ import {
   commandIds,
   deleteNoteInput,
   deleteScheduleInput,
+  patchOccurrenceInput,
   putScheduleInput,
   readRows,
   restoreNoteInput,
+  TEST_CHECKLIST_ITEM_ID,
+  TEST_OCCURRENCE_ID,
   TEST_SCHEDULE_ID,
 } from '../outbox/__tests__/support';
-import { openPullFixture, noteUpsertChange, pullPage, pullResponse } from './pullSupport';
+import {
+  noteUpsertChange,
+  occurrenceUpsertChange,
+  openPullFixture,
+  pullPage,
+  pullResponse,
+} from './pullSupport';
 import { metadataConflict, openPersistentDatabase } from './pushSupport';
 
 let db: Db | undefined;
@@ -713,5 +725,335 @@ describe('резолюция конфликта расписания (E7-S3, AC5
 
     expect(failure.code).toBe(SYNC_CONFLICT_ERROR_CODES.invalidConflict);
     expect(await readRows(database)).toEqual(before);
+  });
+});
+
+/**
+ * Две ветки одной заметки (E7-S4, AC2; AD-21, AD-49).
+ *
+ * Ветка — объявленная пара «вид + `entity_id`», а не совпадение строк: конфликт
+ * одного дня не должен останавливать расписание, а конфликт расписания — отметку
+ * дня. Парный тест доказывает обе стороны.
+ */
+describe('ветки occurrence и заметки паркуются независимо (E7-S4, AC2)', () => {
+  const NOTE_ID = '01JNOTE-BRANCHES';
+
+  it('parks the occurrence branch and keeps the note branch sending', async () => {
+    const database = await openDatabase();
+    const { command } = await parkCommand(
+      database,
+      patchOccurrenceInput(TEST_OCCURRENCE_ID, { noteId: NOTE_ID }),
+      metadataConflict(TEST_OCCURRENCE_ID, 4),
+    );
+    const schedule = await enqueueCommand(
+      database.driver,
+      putScheduleInput(NOTE_ID, { noteBaseVersion: 1 }),
+      { createCommandId: commandIds() },
+    );
+    // Вторая команда той же ветки occurrence тоже не должна уехать.
+    const later = await enqueueCommand(database.driver, patchOccurrenceInput(TEST_OCCURRENCE_ID), {
+      createCommandId: commandIds(),
+    });
+
+    const batch = await nextBatch(database.driver);
+
+    expect(batch.commands.map((item) => item.commandId)).toEqual([schedule.commandId]);
+    expect(batch.commands.some((item) => item.type === 'PATCH_OCCURRENCE')).toBe(false);
+    expect((await readCommand(database.driver, command.commandId))?.state).toBe('PARKED');
+    expect((await readCommand(database.driver, later.commandId))?.state).toBe('PENDING');
+  });
+
+  it('parks the note branch and keeps the occurrence branch sending', async () => {
+    const database = await openDatabase();
+    const { command } = await parkCommand(
+      database,
+      putScheduleInput(NOTE_ID, { noteBaseVersion: 2 }),
+      metadataConflict(NOTE_ID, 5),
+    );
+    const occurrence = await enqueueCommand(
+      database.driver,
+      patchOccurrenceInput(TEST_OCCURRENCE_ID),
+      { createCommandId: commandIds() },
+    );
+
+    const batch = await nextBatch(database.driver);
+
+    expect(batch.commands.map((item) => item.commandId)).toEqual([occurrence.commandId]);
+    expect(batch.commands.some((item) => item.type === 'PUT_SCHEDULE')).toBe(false);
+    expect((await readCommand(database.driver, command.commandId))?.state).toBe('PARKED');
+  });
+
+  it('applies OCCURRENCE_UPSERT to the projection without unparking, and keeps it after a restart', async () => {
+    const persistent = await openPersistentDatabase();
+
+    try {
+      const { command, conflict } = await parkCommand(
+        persistent.db,
+        patchOccurrenceInput(TEST_OCCURRENCE_ID),
+        metadataConflict(TEST_OCCURRENCE_ID, 5),
+      );
+      const fixture = await openPullFixture({ db: persistent.db });
+      const before = (await readRows(persistent.db)).find(
+        (row) => row.command_id === command.commandId,
+      );
+
+      fixture.transport.push(
+        pullResponse(
+          pullPage({
+            changes: [
+              occurrenceUpsertChange({
+                changeId: 'change-1',
+                occurrenceId: TEST_OCCURRENCE_ID,
+                noteType: 'CHECKLIST',
+                scheduleKind: 'RECURRING',
+                version: 6,
+                checklistState: { [TEST_CHECKLIST_ITEM_ID]: true },
+              }),
+            ],
+            snapshot: true,
+            nextCursor: 'cursor-1',
+          }),
+        ),
+      );
+
+      expect((await fixture.run()).outcome).toBe('complete');
+
+      // Проекция обновилась по правилам S2: строка occurrence записана.
+      const rows = await persistent.db.driver.getAll<{
+        readonly version: number;
+        readonly checklist_state: string | null;
+      }>('SELECT version, checklist_state FROM occurrences WHERE id = ?', [TEST_OCCURRENCE_ID]);
+
+      expect(rows[0]?.version).toBe(6);
+      expect(JSON.parse(rows[0]?.checklist_state ?? 'null')).toEqual({
+        [TEST_CHECKLIST_ITEM_ID]: true,
+      });
+
+      // Парковка и конфликт не тронуты: pull не снимает `PARKED` (AD-31).
+      const after = (await readRows(persistent.db)).find(
+        (row) => row.command_id === command.commandId,
+      );
+
+      expect(after?.state).toBe('PARKED');
+      expect(after?.conflict_json).toBe(before?.conflict_json);
+      expect(JSON.parse(after?.conflict_json ?? 'null')).toEqual(conflict);
+
+      // После рестарта конфликт на месте: он durable, а не состояние памяти.
+      const reopened = await persistent.reopen();
+      const reopenedRow = (await readRows(reopened)).find(
+        (row) => row.command_id === command.commandId,
+      );
+
+      expect(reopenedRow?.state).toBe('PARKED');
+      expect(JSON.parse(reopenedRow?.conflict_json ?? 'null')).toEqual(conflict);
+    } finally {
+      await persistent.close();
+    }
+  });
+});
+
+/**
+ * Резолюция конфликта occurrence (E7-S4, AC3; AD-31, AD-49).
+ *
+ * Новая команда против `currentVersion` с прежним намерением: `base` и `changes`
+ * берутся из сохранённой строки, карта overlay не пересобирается из проекции, а
+ * заменяются только неотправленные строки **своей** ветки.
+ */
+describe('резолюция конфликта occurrence (E7-S4, AC3)', () => {
+  const NOTE_ID = '01JNOTE-OCCURRENCE-RESOLVE';
+  const OTHER_OCCURRENCE_ID = `occ:v1:${TEST_SCHEDULE_ID}:2:2026-11-15`;
+
+  /** Строка проекции occurrence: резолюция читает её для fence. */
+  async function insertOccurrenceRow(database: Db): Promise<void> {
+    await database.driver.run(
+      `INSERT INTO notes (id, workspace_id, title, type, lifecycle, note_generation, version, raw_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        NOTE_ID,
+        '01JWORKSPACE0000000000000A',
+        null,
+        'CHECKLIST',
+        'READY',
+        1,
+        1,
+        JSON.stringify({ id: NOTE_ID, type: 'CHECKLIST' }),
+        '2026-11-15T00:00:00.000Z',
+      ],
+    );
+    await database.driver.run(
+      `INSERT INTO occurrences (
+         id, note_id, schedule_id, note_type, schedule_kind, local_date, status, checklist_state, version
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        TEST_OCCURRENCE_ID,
+        NOTE_ID,
+        TEST_SCHEDULE_ID,
+        'CHECKLIST',
+        'RECURRING',
+        '2026-11-14',
+        'ACTIVE',
+        null,
+        5,
+      ],
+    );
+  }
+
+  it('creates a new PATCH_OCCURRENCE against currentVersion with the same base and changes', async () => {
+    const database = await openDatabase();
+    await insertOccurrenceRow(database);
+
+    const changes = { checklistState: { [TEST_CHECKLIST_ITEM_ID]: true } };
+    const { command, conflict } = await parkCommand(
+      database,
+      patchOccurrenceInput(TEST_OCCURRENCE_ID, {
+        noteId: NOTE_ID,
+        baseVersion: 5,
+        base: { checklistState: { [TEST_CHECKLIST_ITEM_ID]: false } },
+        changes,
+      }),
+      metadataConflict(TEST_OCCURRENCE_ID, 9),
+    );
+    // Неотправленная команда той же ветки: после конфликта её версия устарела.
+    const stale = await enqueueCommand(
+      database.driver,
+      patchOccurrenceInput(TEST_OCCURRENCE_ID, { baseVersion: 5 }),
+      { createCommandId: commandIds() },
+    );
+    // Неотправленная команда другой ветки той же заметки: её резолюция не трогает.
+    const noteBranch = await enqueueCommand(
+      database.driver,
+      putScheduleInput(NOTE_ID, { noteBaseVersion: 1 }),
+      { createCommandId: commandIds() },
+    );
+
+    const stored = await readCommand(database.driver, command.commandId);
+    expect(stored === null ? null : canResolveConflict(stored, conflict)).toEqual({
+      resolvable: true,
+    });
+
+    const newId = commandIds()();
+    const resolution = await resolveWithCurrentVersion(database.driver, command.commandId, {
+      createCommandId: () => newId,
+    });
+
+    expect(resolution.command.type).toBe('PATCH_OCCURRENCE');
+    expect(resolution.command.commandId).toBe(newId);
+    expect(resolution.command.entityId).toBe(TEST_OCCURRENCE_ID);
+    expect(resolution.command.state).toBe('PENDING');
+    expect(resolution.replaced).toBe(1);
+
+    // То же намерение против текущей версии: карта overlay не пересобрана.
+    expect(JSON.parse(resolution.command.payloadJson)).toEqual({
+      commandId: newId,
+      type: 'PATCH_OCCURRENCE',
+      occurrenceId: TEST_OCCURRENCE_ID,
+      baseVersion: 9,
+      base: { checklistState: { [TEST_CHECKLIST_ITEM_ID]: false } },
+      changes,
+    });
+
+    // Старая парковка закрыта, её байты не переписаны; устаревшая строка удалена.
+    expect(await readCommand(database.driver, command.commandId)).toMatchObject({
+      state: 'RESOLVED',
+      payloadJson: command.payloadJson,
+    });
+    expect(await readCommand(database.driver, stale.commandId)).toBeNull();
+
+    // Команда другой ветки не тронута и отправляема вместе с новой.
+    expect(await readCommand(database.driver, noteBranch.commandId)).toMatchObject({
+      state: 'PENDING',
+    });
+    expect(
+      (await nextBatch(database.driver)).commands.map((item) => item.commandId).sort(),
+    ).toEqual([newId, noteBranch.commandId].sort());
+  });
+
+  it('refuses a conflict whose entityId is not the command entity', async () => {
+    const database = await openDatabase();
+    const { command } = await parkCommand(
+      database,
+      patchOccurrenceInput(TEST_OCCURRENCE_ID),
+      metadataConflict(OTHER_OCCURRENCE_ID, 4),
+    );
+    const before = await readRows(database);
+
+    const stored = await readCommand(database.driver, command.commandId);
+    const failure = await rejectionOf(async () => {
+      if (stored !== null) readConflict(stored);
+    });
+
+    expect(failure.code).toBe(SYNC_CONFLICT_ERROR_CODES.invalidConflict);
+
+    const resolutionFailure = await rejectionOf(() =>
+      resolveWithCurrentVersion(database.driver, command.commandId),
+    );
+
+    expect(resolutionFailure.code).toBe(SYNC_CONFLICT_ERROR_CODES.invalidConflict);
+    expect(await readRows(database)).toEqual(before);
+  });
+
+  it('refuses to resolve a fenced note, using the occurrence projection for the fence (AD-32)', async () => {
+    const database = await openDatabase();
+    await insertOccurrenceRow(database);
+
+    const { command } = await parkCommand(
+      database,
+      patchOccurrenceInput(TEST_OCCURRENCE_ID, { noteId: NOTE_ID }),
+      metadataConflict(TEST_OCCURRENCE_ID, 5),
+    );
+    const before = await readRows(database);
+
+    fenceNotes([NOTE_ID], '01JWORKSPACE0000000000000A');
+
+    const failure = await rejectionOf(() =>
+      resolveWithCurrentVersion(database.driver, command.commandId),
+    );
+
+    expect(failure.code).toBe('ACCESS_REVOKED');
+    expect(await readRows(database)).toEqual(before);
+  });
+
+  it('refuses to resolve an occurrence conflict whose payload is unreadable', async () => {
+    const database = await openDatabase();
+    const commandId = '01JCOMMAND0000000000000000';
+
+    await database.driver.run(
+      'INSERT INTO outbox (command_id, entity_id, type, payload_json, state, attempts) VALUES (?, ?, ?, ?, ?, ?)',
+      [
+        commandId,
+        TEST_OCCURRENCE_ID,
+        'PATCH_OCCURRENCE',
+        // Нет `base`/`changes`: намерение из строки не восстанавливается (AD-38).
+        canonicalJson({
+          commandId,
+          type: 'PATCH_OCCURRENCE',
+          occurrenceId: TEST_OCCURRENCE_ID,
+          baseVersion: 1,
+        }),
+        'PENDING',
+        0,
+      ],
+    );
+    await markInFlight(database.driver, [commandId]);
+    await markParked(
+      database.driver,
+      commandId,
+      JSON.stringify(metadataConflict(TEST_OCCURRENCE_ID, 7)),
+    );
+
+    const before = await readRows(database);
+    const failure = await rejectionOf(() => resolveWithCurrentVersion(database.driver, commandId));
+
+    expect(failure.code).toBe(SYNC_CONFLICT_ERROR_CODES.invalidConflict);
+    expect(await readRows(database)).toEqual(before);
+  });
+
+  it('has no default branch that would silently refuse a new command type', () => {
+    const path = fileURLToPath(new URL('../conflicts.ts', import.meta.url));
+    const source = readFileSync(path, 'utf8');
+
+    // `switch` резолюции исчерпывающий: новый тип обязан появиться в нём явно.
+    expect(source).not.toContain('default:');
+    expect(source).toContain("case 'PATCH_OCCURRENCE'");
   });
 });

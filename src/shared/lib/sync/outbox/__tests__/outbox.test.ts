@@ -56,8 +56,11 @@ import {
   countRows,
   createNoteInput,
   deleteNoteInput,
+  patchOccurrenceInput,
   readRows,
   restoreNoteInput,
+  TEST_CHECKLIST_ITEM_ID,
+  TEST_OCCURRENCE_ID,
   TEST_WORKSPACE_ID,
 } from './support';
 
@@ -261,22 +264,20 @@ describe('колонки-индексы сверены с payload (AC2)', () => 
     expect(failure.code).toBe(OUTBOX_ERROR_CODES.entityMismatch);
   });
 
-  it('refuses a command type that this build does not send (AD-38)', async () => {
+  it('refuses a command type outside the contract (AD-38)', async () => {
     const database = await openDatabase();
-    // E7-S3: `PUT_SCHEDULE` теперь поддерживается, поэтому «неотправляемый» тип
-    // проверяется на `PATCH_OCCURRENCE` — он появится только в E7-S4.
-    const occurrence = canonicalJson({
+    // E7-S4: все шесть типов контракта поддержаны, поэтому «неотправляемый» тип
+    // проверяется на значении вне контракта: очередь не угадывает ветку и
+    // `entity_id` для того, чего не знает.
+    const future = canonicalJson({
       commandId: '01JCMD',
-      type: 'PATCH_OCCURRENCE',
-      occurrenceId: 'occ:v1:01K8E9J6DGNQ4X2ZH4T7W3C5YM:1:2026-11-14',
-      baseVersion: 1,
-      base: { status: 'ACTIVE' },
-      changes: { status: 'SKIPPED' },
+      type: 'FUTURE_COMMAND',
+      noteId: '01JNOTE',
     });
 
     await database.driver.run(
       'INSERT INTO outbox (command_id, entity_id, type, payload_json, state, attempts) VALUES (?, ?, ?, ?, ?, ?)',
-      ['01JCMD', '01JNOTE', 'PATCH_OCCURRENCE', occurrence, 'PENDING', 0],
+      ['01JCMD', '01JNOTE', 'FUTURE_COMMAND', future, 'PENDING', 0],
     );
 
     const failure = await rejectionOf(() => readCommand(database.driver, '01JCMD'));
@@ -284,7 +285,7 @@ describe('колонки-индексы сверены с payload (AC2)', () => 
     expect(failure.code).toBe(OUTBOX_ERROR_CODES.unsupportedCommand);
   });
 
-  it('derives entityId for the five supported commands and refuses the rest', () => {
+  it('derives entityId for the six supported commands and refuses the rest', () => {
     const supported = {
       commandId: '01JCMD',
       type: 'CREATE_NOTE',
@@ -315,8 +316,21 @@ describe('колонки-индексы сверены с payload (AC2)', () => 
       }),
     ).toBe('01JNOTE');
 
+    // E7-S4: occurrence — отдельный агрегат, его `entity_id` — серверный id
+    // occurrence, а не заметка (AD-49).
+    expect(
+      deriveEntityId({
+        commandId: '01JCMD',
+        type: 'PATCH_OCCURRENCE',
+        occurrenceId: TEST_OCCURRENCE_ID,
+        baseVersion: 2,
+        base: { status: 'ACTIVE' },
+        changes: { status: 'SKIPPED' },
+      }),
+    ).toBe(TEST_OCCURRENCE_ID);
+
     expect(() =>
-      deriveEntityId({ commandId: '01JCMD', type: 'PATCH_OCCURRENCE' } as unknown as OutboxSyncCommand),
+      deriveEntityId({ commandId: '01JCMD', type: 'FUTURE_COMMAND' } as unknown as OutboxSyncCommand),
     ).toThrow(OutboxError);
   });
 
@@ -406,6 +420,35 @@ describe('колонки-индексы сверены с payload (AC2)', () => 
 
     // Один и тот же вход дважды даёт те же байты: payload сериализуется один раз.
     expect(canonicalJson(JSON.parse(put.payloadJson) as OutboxSyncCommand)).toBe(put.payloadJson);
+  });
+
+  it('stores PATCH_OCCURRENCE with occurrenceId as the entity and no note in the payload (E7-S4, AC1)', async () => {
+    const database = await openDatabase();
+
+    const command = await enqueueCommand(database.driver, {
+      ...patchOccurrenceInput(TEST_OCCURRENCE_ID, {
+        noteId: '01JNOTE',
+        baseVersion: 5,
+        base: { checklistState: { [TEST_CHECKLIST_ITEM_ID]: true } },
+        changes: { checklistState: { [TEST_CHECKLIST_ITEM_ID]: false } },
+      }),
+    }, { createCommandId: commandIds() });
+
+    expect(command.entityId).toBe(TEST_OCCURRENCE_ID);
+    expect(JSON.parse(command.payloadJson)).toEqual({
+      commandId: command.commandId,
+      type: 'PATCH_OCCURRENCE',
+      occurrenceId: TEST_OCCURRENCE_ID,
+      baseVersion: 5,
+      base: { checklistState: { [TEST_CHECKLIST_ITEM_ID]: true } },
+      changes: { checklistState: { [TEST_CHECKLIST_ITEM_ID]: false } },
+    });
+
+    // `noteId` — область fence, а не поле команды: контракт его не объявляет.
+    expect(command.payloadJson).not.toContain('01JNOTE"');
+    expect(canonicalJson(JSON.parse(command.payloadJson) as OutboxSyncCommand)).toBe(
+      command.payloadJson,
+    );
   });
 });
 

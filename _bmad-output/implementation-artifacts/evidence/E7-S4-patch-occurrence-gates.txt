@@ -1,0 +1,49 @@
+﻿E7-S4 - PATCH_OCCURRENCE and checklist overlay authority - evidence
+Date: 2026-11-15 (Europe/Minsk). Host: Windows, PowerShell 5.1.
+baseline_commit: 8d2254ef936899f7bbcd026477a35b758c5a8125
+
+[npx tsc --noEmit] exit=0
+    (no summary line)
+[npx oxlint] exit=0
+    Found 0 warnings and 0 errors.
+[npx steiger ./src] exit=0
+    √ No problems found!
+[npx vitest run src/shared/lib/sync/__tests__/occurrenceCommands.test.ts] exit=0
+    Test Files  1 passed (1)
+    Tests  26 passed (26)
+[npx vitest run src/shared/lib/sync/__tests__/conflicts.test.ts] exit=0
+    Test Files  1 passed (1)
+    Tests  29 passed (29)
+[npx vitest run src/shared/lib/sync/outbox] exit=0
+    Test Files  5 passed (5)
+    Tests  78 passed (78)
+[npx vitest run src/shared/lib/content/checklist] exit=0
+    Test Files  1 passed (1)
+    Tests  11 passed (11)
+[npx vitest run src/entities/occurrence] exit=0
+    Test Files  1 passed (1)
+    Tests  13 passed (13)
+[npx vitest run src/test/contract] exit=0
+    Test Files  5 passed (5)
+    Tests  28 passed (28)
+[npx vitest run] exit=0
+    Test Files  164 passed (164)
+    Tests  1956 passed (1956)
+[npm run ci] exit=0
+    Found 0 warnings and 0 errors.
+    √ No problems found!
+    Test Files  164 passed (164)
+    Tests  1956 passed (1956)
+
+--- story guards (PowerShell Select-String) ---
+sync/*.ts branch/occurrence matches: 37 (informational)
+conflicts.ts 'default' matches: 0 (must be 0)
+occurrences.ts + occurrenceChecklist.ts Yjs calls: 0 (must be 0)
+content/checklist/read.ts getArray/id/text matches: 24 (must be > 0)
+repository.ts 'UPDATE outbox' lines: 7 (only state/attempts/conflict_json)
+production sources with occ:v1: 0 (must be 0; formula is server-side)
+
+--- boundaries ---
+git diff --stat (contracts, spine, transport.ts, src/protocol, package.json): empty
+git status --porcelain (same paths): empty
+no new dependencies: package.json unchanged (see above).

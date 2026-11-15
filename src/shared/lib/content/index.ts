@@ -154,6 +154,21 @@ export type { NoteSnapshotMeta } from './snapshot/types';
  */
 export { CHECKLIST_ROOT, TEXT_ROOT, TITLE_ROOT } from './document/schema';
 /*
+ * Чтение пунктов чек-листа (E7-S4, AC5; AD-20, AD-43).
+ *
+ * Наружу — один read-only ридер `{ id, text }` в порядке документа: `checked` он
+ * не возвращает вовсе (для recurring-расписания авторитетен overlay occurrence) и
+ * в документ не пишет. Полная схема элемента — R6, поэтому нераспознанный элемент
+ * и дубликат ULID отвергаются типизированно, а не «пропускаются».
+ */
+export {
+  CHECKLIST_ERROR_CODES,
+  ChecklistReadError,
+  readChecklistItems,
+  type ChecklistErrorCode,
+  type ChecklistItem,
+} from './checklist/read';
+/*
  * Версия схемы и её чтение из документа (E4-S2, AD-43).
  *
  * Гейт «редактор включается только для `TEXT` и известной схемы» живёт в

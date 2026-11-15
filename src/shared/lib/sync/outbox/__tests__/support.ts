@@ -16,6 +16,7 @@ import type {
   CreateNoteEnqueueInput,
   DeleteNoteEnqueueInput,
   DeleteScheduleEnqueueInput,
+  PatchOccurrenceEnqueueInput,
   PutScheduleEnqueueInput,
   PutScheduleValue,
   RestoreNoteEnqueueInput,
@@ -108,6 +109,35 @@ export function deleteScheduleInput(
   noteBaseVersion = 1,
 ): DeleteScheduleEnqueueInput {
   return { type: 'DELETE_SCHEDULE', noteId, noteBaseVersion };
+}
+
+/** ULID пункта чек-листа из фикстуры `yjsSchema` (E7-S4). */
+export const TEST_CHECKLIST_ITEM_ID = '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
+
+/** Второй ULID пункта: «остальные ключи карты» проверяются на нём. */
+export const TEST_CHECKLIST_ITEM_ID_2 = '01K8E9J6DGNQ4X2ZH4T7W3C5YN';
+
+/** Серверный идентификатор occurrence из фикстуры: формула живёт только тут. */
+export const TEST_OCCURRENCE_ID = `occ:v1:${TEST_SCHEDULE_ID}:1:2026-11-14`;
+
+/**
+ * Вход `PATCH_OCCURRENCE` (E7-S4, AC1).
+ *
+ * По умолчанию — смена статуса: `base`/`changes` уже формы контракта, поэтому
+ * тесты очереди и резолюции не собирают `OccurrenceMutableFields` руками.
+ */
+export function patchOccurrenceInput(
+  occurrenceId: string,
+  overrides: Partial<Omit<PatchOccurrenceEnqueueInput, 'type' | 'occurrenceId'>> = {},
+): PatchOccurrenceEnqueueInput {
+  return {
+    type: 'PATCH_OCCURRENCE',
+    occurrenceId,
+    baseVersion: 1,
+    base: { status: 'ACTIVE' },
+    changes: { status: 'SKIPPED' },
+    ...overrides,
+  };
 }
 
 /** Сырая строка очереди: ровно колонки миграции v4. */

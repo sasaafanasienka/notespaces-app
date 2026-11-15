@@ -30,7 +30,7 @@ import {
   type ProblemCodeValue,
 } from '../../api';
 import { createUlid } from '../core/ulid';
-import type { SqlDriver } from '../storage';
+import { readOccurrence, type SqlDriver } from '../storage';
 import { notifyLocalCommit } from './localCommits';
 import {
   assertCommandAllowed,
@@ -49,6 +49,8 @@ import {
   type OutboxState,
   type SupportedOutboxType,
 } from './outbox';
+import { assertNoteFence } from './outbox/enqueue';
+import { parseOccurrenceCommand } from './outbox/occurrencePayload';
 import { parseScheduleCommand } from './outbox/schedulePayload';
 
 /** Коды типизированных отказов конфликтного среза (AD-38). */
@@ -251,16 +253,20 @@ export function canResolveConflict(
  * (`PUT_SCHEDULE`) либо сам факт удаления (`DELETE_SCHEDULE`): байты берутся из
  * сохранённой строки, а не собираются заново из состояния экрана. `baseSchedule`
  * не подменяется ответом сервера: резолюция выражает то же намерение против
- * версии, а не «принять remote» (AD-8, AD-31). Испорченный payload — типизированный
- * отказ: резолюция без намерения создала бы команду, которой пользователь не делал.
+ * версии, а не «принять remote» (AD-8, AD-31). Для occurrence «прежнее намерение»
+ * — это сохранённые `base` и `changes` (E7-S4, AC3): карта overlay не
+ * пересобирается из проекции, иначе резолюция стала бы новой правкой. Заметки в
+ * команде occurrence нет (контракт её не объявляет): fence проверяется отдельно, по
+ * проекции. Испорченный payload — типизированный отказ: резолюция без намерения
+ * создала бы команду, которой пользователь не делал.
  */
 function toResolutionInput(
   command: OutboxCommand,
   baseVersion: number,
 ): EnqueueCommandInput {
-  // Исчерпывающий разбор без `default`: новый тип команды обязан появиться здесь,
-  // а не провалиться в «резолюции нет» (правило движка проверяется сканом в
-  // `changes.test.ts`).
+  // Исчерпывающий разбор: новый тип команды обязан появиться здесь явно, а не
+  // провалиться в «резолюции нет» (правило движка проверяется сканом в
+  // `changes.test.ts`, а отсутствие ветки-перехватчика — в `conflicts.test.ts`).
   switch (command.type) {
     case 'DELETE_NOTE':
       return { type: 'DELETE_NOTE', noteId: command.entityId, baseVersion };
@@ -283,6 +289,17 @@ function toResolutionInput(
         noteId: command.entityId,
         noteBaseVersion: baseVersion,
       };
+    case 'PATCH_OCCURRENCE': {
+      const intent = readOccurrenceIntentPayload(command);
+
+      return {
+        type: 'PATCH_OCCURRENCE',
+        occurrenceId: command.entityId,
+        baseVersion,
+        base: intent.base,
+        changes: intent.changes,
+      };
+    }
     case 'CREATE_NOTE':
       throw new SyncConflictError(
         SYNC_CONFLICT_ERROR_CODES.resolutionBlocked,
@@ -320,6 +337,41 @@ function readScheduleIntentPayload(
     throw new SyncConflictError(
       SYNC_CONFLICT_ERROR_CODES.invalidConflict,
       'stored command is not a PUT_SCHEDULE intent',
+    );
+  }
+
+  return parsed;
+}
+
+/**
+ * Прежнее намерение occurrence из сохранённой строки (E7-S4, AC3).
+ *
+ * Разбор — тот же, что у движка (`parseOccurrenceCommand`): второго чтения
+ * `payload_json` нет. Строка не `PATCH_OCCURRENCE` или испорчена —
+ * `CONFLICT_INVALID`: строить резолюцию из догадки запрещено (AD-38).
+ */
+function readOccurrenceIntentPayload(
+  command: OutboxCommand,
+): NonNullable<ReturnType<typeof parseOccurrenceCommand>> {
+  let parsed: ReturnType<typeof parseOccurrenceCommand>;
+
+  try {
+    parsed = parseOccurrenceCommand(command.payloadJson);
+  } catch (error) {
+    if (error instanceof OutboxError && error.code === OUTBOX_ERROR_CODES.invalidCommand) {
+      throw new SyncConflictError(
+        SYNC_CONFLICT_ERROR_CODES.invalidConflict,
+        'stored occurrence command is not readable',
+      );
+    }
+
+    throw error;
+  }
+
+  if (parsed === null) {
+    throw new SyncConflictError(
+      SYNC_CONFLICT_ERROR_CODES.invalidConflict,
+      'stored command is not a PATCH_OCCURRENCE intent',
     );
   }
 
@@ -407,6 +459,17 @@ export async function resolveWithCurrentVersion(
     // вызывается здесь, внутри неё.
     const input = toResolutionInput(command, conflict.currentVersion);
     assertCommandAllowed(input);
+
+    // У `PATCH_OCCURRENCE` в payload нет заметки (контракт её не объявляет),
+    // поэтому область fence берётся из проекции в этой же транзакции: иначе
+    // резолюция вставила бы команду в отозванный workspace (AD-32, E6-S5).
+    if (input.type === 'PATCH_OCCURRENCE') {
+      const occurrence = await readOccurrence(tx, input.occurrenceId);
+
+      if (occurrence !== null) {
+        assertNoteFence(occurrence.noteId);
+      }
+    }
 
     const row = buildOutboxCommand(input, (createCommandId ?? createUlid)());
     const marked = await markResolvedInTransaction(tx, commandId);

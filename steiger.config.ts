@@ -121,6 +121,22 @@ export default defineConfig([
   },
   {
     /*
+     * AD-50, E7-S4: `entities/occurrence` — модель авторитета checklist overlay.
+     * Её потребитель появляется в E7-S7 (экран occurrence), поэтому до него у
+     * среза нет ни одной ссылки, и правило `fsd/insignificant-slice` предлагает
+     * «удалить срез». Это прямая противоположность AD-20/AD-50: правило «для
+     * recurring `checked` в Yjs не читается, авторитетен overlay» обязано жить на
+     * слое сущности, а не в движке `shared/lib` и не в странице (страница не
+     * импортирует движки). Риск назван в `epics.md` E7 (№8) вместе с этим
+     * смягчением: исключение точечное, на срез, а не на слой.
+     */
+    files: ['src/entities/occurrence/**'],
+    rules: {
+      'fsd/insignificant-slice': 'off',
+    },
+  },
+  {
+    /*
      * AD-50, E6-S6: `widgets/conflict-sheet` — второй срез слоя `widgets`, и его
      * потребитель ровно один: экран списка заметок. Правило
      * `fsd/insignificant-slice` предлагает «слить срез со страницей», но это

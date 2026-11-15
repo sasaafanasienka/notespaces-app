@@ -151,18 +151,27 @@ export const YJS_SCHEMA_DOCUMENTS: readonly ContractYjsSchemaDocument[] = [
 /**
  * Трасса отказа `DOCUMENT_SCHEMA_INVALID` для дублирующегося ULID checklist.
  *
- * **Транскрибируется, но не исполняется** — осознанное сужение эпика (E3-S7,
- * раздел «Вне объёма»): checklist не входит ни в рендер, ни в контент, а отказ
- * требует валидатора схемы checklist, которого в объёме нет. Трасса остаётся
- * открытым вопросом до эпика checklist, а не «проверенной» (см. отчёт стори).
+ * **Транскрибируется, но не исполняется в E3-S7** — осознанное сужение эпика
+ * (E3-S7, раздел «Вне объёма»): checklist не входил ни в рендер, ни в контент, а
+ * отказ требует валидатора схемы checklist, которого в том объёме не было.
+ * `executedInThisStory` остаётся `false`: это факт про E3-S7, а не про сегодня.
+ *
+ * С E7-S4 валидатор появился (`content/checklist/read.ts`), и трассу исполняет
+ * `executedBy` — тест, который строит документ с двумя живыми пунктами с одним
+ * ULID и требует типизированного отказа без изменения документа. Клиентский код
+ * отказа (`CHECKLIST_DUPLICATE_ITEM_ID`) не равен серверному
+ * `DOCUMENT_SCHEMA_INVALID` намеренно: это разные стороны одной формы (AD-38), и
+ * подменять один другим клиент не имеет права.
  */
 export const DUPLICATE_CHECKLIST_ITEM_TRACE = {
   name: 'duplicate checklist item id',
   result: 'DOCUMENT_SCHEMA_INVALID',
   atomic: true,
   duplicateItemId: '01K8E9J6DGNQ4X2ZH4T7W3C5YM',
-  /** `false` — в этом эпике исполнение отложено: валидатора checklist нет. */
+  /** `false` — в E3-S7 исполнение было отложено: валидатора checklist не было. */
   executedInThisStory: false,
+  /** Файл, который исполняет трассу с E7-S4. */
+  executedBy: 'src/test/contract/yjsSchemaFixtures.test.ts',
 } as const;
 
 /**

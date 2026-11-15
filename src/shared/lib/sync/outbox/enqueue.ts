@@ -15,11 +15,11 @@
  * его для изменившегося намерения, и сервер ответил бы `COMMAND_ID_REUSED`.
  * Генератор инъектируется только тестам — чтобы ожидания были побайтовыми.
  *
- * Почему вход — пять отдельных структур, а не `SyncCommand`. Принять на входе
- * весь `SyncCommand` значило бы пообещать поддержку `PATCH_OCCURRENCE`, которой в
- * этой сборке нет: у неё нет ни локального потребителя, ни ветки occurrence до
- * E7-S4. Такие команды отвергаются типизированно как `Unsupported` (AD-38), а не
- * «принимаются на будущее».
+ * Почему вход — шесть отдельных структур, а не `SyncCommand`. Принять на входе
+ * весь `SyncCommand` значило бы пообещать поддержку любого будущего типа: у
+ * команды без потребителя нет ни локального смысла, ни ветки. Такие команды
+ * отвергаются типизированно как `Unsupported` (AD-38), а не «принимаются на
+ * будущее».
  */
 
 import { createUlid } from '../../core/ulid';
@@ -49,10 +49,13 @@ import {
  * Все поля берутся ровно теми, что объявлены контрактом: `CREATE_NOTE` —
  * `workspaceId` и полный `CreateNoteRequest`, `DELETE_NOTE`/`RESTORE_NOTE` —
  * `noteId` и `baseVersion`, `PUT_SCHEDULE` — `noteId`, `noteBaseVersion`,
- * `baseSchedule` и `schedule`, `DELETE_SCHEDULE` — `noteId` и `noteBaseVersion`.
+ * `baseSchedule` и `schedule`, `DELETE_SCHEDULE` — `noteId` и `noteBaseVersion`,
+ * `PATCH_OCCURRENCE` — `occurrenceId`, `baseVersion`, `base` и `changes`.
  * Ничего не добавляется и не нормализуется: payload существует в одном виде — том,
  * что записан. `baseSchedule` не подменяется текущим состоянием сервера и не
- * «улучшается» позже (AD-29): правки payload не существует.
+ * «улучшается» позже (AD-29): правки payload не существует. `noteId` входа
+ * `PATCH_OCCURRENCE` в payload не попадает: контракт поля заметки у этой команды
+ * не объявляет (`additionalProperties: false`), а область fence — не данные.
  */
 export function toSyncCommand(
   input: EnqueueCommandInput,
@@ -95,6 +98,18 @@ export function toSyncCommand(
         type: 'DELETE_SCHEDULE',
         noteId: input.noteId,
         noteBaseVersion: input.noteBaseVersion,
+      };
+    case 'PATCH_OCCURRENCE':
+      // `noteId` входа здесь не участвует: у команды контракта такого поля нет,
+      // и «добавить его для удобства» значило бы отправить серверу документ,
+      // который он отвергнет по `additionalProperties: false`.
+      return {
+        commandId,
+        type: 'PATCH_OCCURRENCE',
+        occurrenceId: input.occurrenceId,
+        baseVersion: input.baseVersion,
+        base: input.base,
+        changes: input.changes,
       };
     default:
       // Исчерпывающая проверка: новый вид команды обязан появиться здесь, а не
@@ -147,13 +162,21 @@ export function buildOutboxCommand(
 }
 
 /**
- * Проверяет fence до постановки команды (E6-S5, AC2; E7-S3, AC7).
+ * Проверяет fence до постановки команды (E6-S5, AC2; E7-S3, AC7; E7-S4).
  *
  * `CREATE_NOTE` — по workspace из payload: черновик ещё не имеет строки
  * проекции, поэтому «заметка отозвана» для него не проверяется, а workspace —
- * проверяется. Остальные команды — по `noteId`: и `DELETE_NOTE`/`RESTORE_NOTE`, и
- * `PUT_SCHEDULE`/`DELETE_SCHEDULE` адресованы заметке (AD-21), и её
- * принадлежность отозванному workspace уже зафиксирована набором fence'а.
+ * проверяется. Остальные команды заметки — по `noteId`: и
+ * `DELETE_NOTE`/`RESTORE_NOTE`, и `PUT_SCHEDULE`/`DELETE_SCHEDULE` адресованы
+ * заметке (AD-21), и её принадлежность отозванному workspace уже зафиксирована
+ * набором fence'а.
+ *
+ * `PATCH_OCCURRENCE` адресован occurrence, а не заметке (AD-49), и области fence
+ * в payload нет. Заметку-владельца знает тот, кто прочитал проекцию: движок и
+ * резолюция передают её в `noteId` входа. Если её нет — проверять нечем, и это
+ * названо здесь, а не спрятано: «нет id» не значит «доступ есть», поэтому такая
+ * постановка всё равно проходит через fence там, где заметка известна
+ * (`patchOccurrence`/`resolveWithCurrentVersion` проверяют её до записи).
  *
  * Экспортируется, потому что коалесценция — тоже вставка команды в очередь, а
  * снятие неотправленного намерения — тоже запись в неё: без этой проверки замена и
@@ -164,7 +187,9 @@ export function assertCommandAllowed(input: EnqueueCommandInput): void {
   const revoked =
     input.type === 'CREATE_NOTE'
       ? isWorkspaceFenced(input.workspaceId)
-      : isNoteFenced(input.noteId);
+      : input.type === 'PATCH_OCCURRENCE'
+        ? input.noteId !== undefined && isNoteFenced(input.noteId)
+        : isNoteFenced(input.noteId);
 
   if (!revoked) {
     return;

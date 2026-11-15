@@ -9,10 +9,12 @@
  * каждой записи и при каждом чтении (`repository.assertDerivedColumns`).
  *
  * Почему тип команды — узкое объединение, а не весь `SyncCommand` контракта.
- * С E7-S3 сборка ставит пять команд: три команды жизненного цикла заметки и две
- * команды расписания. `PATCH_OCCURRENCE` появится в E7-S4, а до тех пор
+ * С E7-S4 сборка ставит все шесть команд контракта 1.1.0: три команды жизненного
+ * цикла заметки, две команды расписания и `PATCH_OCCURRENCE`. Объединение
+ * остаётся явным списком, потому что «поддержано» — это решение сборки (есть
+ * потребитель и ветка), а не побочный эффект типа контракта: тип вне этого списка
  * отвергается типизированно как `Unsupported` (AD-38), а не «принимается на
- * будущее»: принять и не отправить — это потерянное намерение, которое выглядит
+ * будущее». Принять и не отправить — это потерянное намерение, которое выглядит
  * сохранённым.
  *
  * Ветка блокировки объявлена здесь же (AD-21, AD-49): `COMMAND_BRANCHES` — одна
@@ -51,6 +53,26 @@ export type PutScheduleCommand = components['schemas']['PutScheduleCommand'];
 
 /** `DELETE_SCHEDULE` из контракта (E7-S3): `noteId` и `noteBaseVersion`. */
 export type DeleteScheduleCommand = components['schemas']['DeleteScheduleCommand'];
+
+/**
+ * `PATCH_OCCURRENCE` из контракта (E7-S4, AC1; AD-49): occurrence, его
+ * `baseVersion`, увиденные `base` и новые `changes`.
+ *
+ * Отдельный агрегат: команда адресуется occurrence, а не заметкой, поэтому её
+ * `baseVersion` — `Occurrence.version`, и паркуется она своей веткой. Поля
+ * заметки в ней нет вовсе (`additionalProperties: false` контракта): заметка
+ * нужна только для fence и берётся из проекции.
+ */
+export type PatchOccurrenceCommand = components['schemas']['PatchOccurrenceCommand'];
+
+/**
+ * Поля occurrence, которые можно менять командой (`OccurrenceMutableFields`).
+ *
+ * `status` и `checklistState` — и только они (`minProperties: 1`). Тип
+ * контрактный: второй формы изменяемых полей в клиенте не появляется (AR6).
+ */
+export type OccurrenceMutableFields =
+  components['schemas']['OccurrenceMutableFields'];
 
 /**
  * Значение расписания в командах (`PutScheduleValue`): `id`, `startDate`,
@@ -112,9 +134,10 @@ export const TERMINAL_OUTBOX_STATES: readonly OutboxState[] = [
 /**
  * Типы команд, которые эта сборка умеет ставить в очередь (AD-29).
  *
- * E6 ставил три команды заметки; E7-S3 добавляет две команды расписания:
- * потребитель появился (экран E7-S5), а принять команду без потребителя — это
- * потерянное намерение, которое выглядит сохранённым.
+ * E6 ставил три команды заметки; E7-S3 добавил две команды расписания; E7-S4 —
+ * `PATCH_OCCURRENCE`. Потребитель появился у каждой: экран расписания (E7-S5) и
+ * экран occurrence (E7-S7), а принять команду без потребителя — это потерянное
+ * намерение, которое выглядит сохранённым.
  */
 export const SUPPORTED_OUTBOX_TYPES = [
   'CREATE_NOTE',
@@ -122,6 +145,7 @@ export const SUPPORTED_OUTBOX_TYPES = [
   'RESTORE_NOTE',
   'PUT_SCHEDULE',
   'DELETE_SCHEDULE',
+  'PATCH_OCCURRENCE',
 ] as const;
 
 /** Тип сохранённой команды. */
@@ -130,15 +154,17 @@ export type SupportedOutboxType = (typeof SUPPORTED_OUTBOX_TYPES)[number];
 /**
  * Команда, которую эта сборка умеет ставить в очередь.
  *
- * Подмножество `OutboxSyncCommand`: `PATCH_OCCURRENCE` появится в E7-S4, и до тех
- * пор её тип отвергается как `Unsupported` (AD-38), а не принимается «на будущее».
+ * Ровно шесть команд `SyncCommand` контракта 1.1.0. Тип вне этого объединения
+ * отвергается как `Unsupported` (AD-38), а не принимается «на будущее».
  */
 export type SupportedOutboxCommand =
   | CreateNoteCommand
   | DeleteNoteCommand
   | RestoreNoteCommand
   | PutScheduleCommand
-  | DeleteScheduleCommand;
+  | DeleteScheduleCommand
+  | PatchOccurrenceCommand;
+
 
 /**
  * Вид ветки блокировки (AD-21, AD-31, AD-49).
@@ -156,8 +182,9 @@ export type CommandBranch = 'note' | 'occurrence';
  * Здесь объявлена ветка — и только здесь. Коалесценция, «одна команда на ветку за
  * батч», каскад `REJECTED` и парковка `CONFLICT` берут ветку отсюда (в том числе
  * для SQL-списков типов), поэтому «ветка по совпадению id» невозможна по
- * построению. `PATCH_OCCURRENCE` уже назван, хотя ставится только с E7-S4: иначе
- * появление типа в очереди молча попало бы в ветку заметки.
+ * построению. `PATCH_OCCURRENCE` назван с E7-S3 и ставится с E7-S4: ветка
+ * occurrence существовала в таблице раньше самой команды, иначе появление типа в
+ * очереди молча попало бы в ветку заметки.
  */
 export const COMMAND_BRANCHES = {
   CREATE_NOTE: 'note',
@@ -343,13 +370,39 @@ export interface DeleteScheduleEnqueueInput {
   readonly noteBaseVersion: number;
 }
 
-/** Что вообще можно поставить в очередь (AD-29; occurrence — E7-S4). */
+/**
+ * Постановка `PATCH_OCCURRENCE` (E7-S4, AC1; AD-21, AD-49).
+ *
+ * `baseVersion` — `Occurrence.version` из проекции на момент постановки: у
+ * occurrence своя версия, потому что это отдельный агрегат, а не поле заметки.
+ * `base` — значения, которые клиент видел, `changes` — новые; оба
+ * `OccurrenceMutableFields` с `minProperties: 1`, и `changes.checklistState` —
+ * **полная** карта оверлея (merge-patch заменяет объект целиком).
+ *
+ * `noteId` — не поле контракта, а область fence: `PatchOccurrenceCommand` её не
+ * несёт (`additionalProperties: false`), а отозванный доступ обязан запрещать
+ * постановку (AD-32). Движок берёт её из проекции, резолюция — тоже; поэтому поле
+ * необязательно, но его отсутствие означает «заметку здесь взять негде», а не
+ * «проверка не нужна».
+ */
+export interface PatchOccurrenceEnqueueInput {
+  readonly type: 'PATCH_OCCURRENCE';
+  readonly occurrenceId: string;
+  readonly baseVersion: number;
+  readonly base: OccurrenceMutableFields;
+  readonly changes: OccurrenceMutableFields;
+  /** Заметка-владелец occurrence: только для fence и логов, в payload не входит. */
+  readonly noteId?: string;
+}
+
+/** Что вообще можно поставить в очередь (AD-29; все шесть команд контракта). */
 export type EnqueueCommandInput =
   | CreateNoteEnqueueInput
   | DeleteNoteEnqueueInput
   | RestoreNoteEnqueueInput
   | PutScheduleEnqueueInput
-  | DeleteScheduleEnqueueInput;
+  | DeleteScheduleEnqueueInput
+  | PatchOccurrenceEnqueueInput;
 
 /** Источник `commandId`: по умолчанию общий монотонный генератор процесса. */
 export interface OutboxCommandIdSource {
@@ -361,11 +414,11 @@ export interface OutboxCommandIdSource {
  * Выводит `entity_id` из готовой команды (AC2, AD-29).
  *
  * `CREATE_NOTE` — `note.id` (заметки ещё нет в проекции, её идентификатор
- * приходит в самой команде), `DELETE_NOTE`/`RESTORE_NOTE` — `noteId`,
- * `PUT_SCHEDULE`/`DELETE_SCHEDULE` — тоже `noteId` (AD-21: расписание адресуется
- * заметкой). `PATCH_OCCURRENCE` (E7-S4) назовёт `occurrenceId` — это отдельное
- * пространство, и здесь его пока нет: неизвестный тип — типизированный
- * `Unsupported` (AD-38), а не догадка.
+ * приходит в самой команде), `DELETE_NOTE`/`RESTORE_NOTE` —
+ * `PUT_SCHEDULE`/`DELETE_SCHEDULE` — `noteId` (AD-21: расписание адресуется
+ * заметкой), `PATCH_OCCURRENCE` — `occurrenceId` (E7-S4, AD-49: occurrence —
+ * отдельный агрегат, и его ветка не совпадает с веткой заметки даже по имени
+ * поля). Тип вне контракта — типизированный `Unsupported` (AD-38), а не догадка.
  */
 export function deriveEntityId(command: OutboxSyncCommand): string {
   switch (command.type) {
@@ -376,6 +429,8 @@ export function deriveEntityId(command: OutboxSyncCommand): string {
     case 'PUT_SCHEDULE':
     case 'DELETE_SCHEDULE':
       return command.noteId;
+    case 'PATCH_OCCURRENCE':
+      return command.occurrenceId;
     default:
       throw new OutboxError(
         OUTBOX_ERROR_CODES.unsupportedCommand,

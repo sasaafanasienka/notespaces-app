@@ -26,6 +26,7 @@
  */
 
 import type { Recurrence, Schedule, ScheduleValue } from '../../api';
+import { ULID_PATTERN } from '../core/ulid';
 import { readScheduleByNote, type SqlDriver } from '../storage';
 import {
   cancelUnsentScheduleIntent,
@@ -112,14 +113,12 @@ interface NoteRow {
   readonly lifecycle: string;
 }
 
-/** Уникальный шаблон ULID контракта (26 символов Crockford base32). */
-const ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-
 /**
  * Календарный день `YYYY-MM-DD` (AD-40).
  *
  * Проверяется форма строки, а не календарь: клиент не имеет права разбирать дату
  * в `Date` (AD-14), поэтому «31 февраля» отвергнет сервер, а не локальный расчёт.
+ * ULID-шаблон живёт в `core/ulid` — он один на клиент.
  */
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
