@@ -79,6 +79,40 @@ export const syncPaths = {
   pull: '/sync/pull',
 } as const;
 
+/**
+ * Диапазон дат occurrence в query-строке (E7-S6, AC2).
+ *
+ * Оба значения обязательны у операции `listNoteOccurrences`
+ * (`openapi.yaml:676–685`: `required: true`, `format: date`), и оба — строки
+ * `YYYY-MM-DD` как есть. Клиент их не разбирает и не переводит в таймзону
+ * устройства: это календарные дни серии (AD-40), а не инстанты.
+ */
+export interface OccurrenceRangeQuery {
+  readonly from: string;
+  readonly to: string;
+}
+
+/**
+ * Пути occurrence (E7-S6, AC2; AD-24, AD-54).
+ *
+ * `list(noteId, range)` — единственный шаблон пути к датам заметки
+ * (`openapi.yaml:671`). Собирается здесь, как и остальные пути, а не по месту в
+ * клиенте: тест сравнивает URL целиком, поэтому опечатка видна как расхождение
+ * с контрактом, а не как `404` на устройстве.
+ *
+ * `from`/`to` кодируются, как и `noteId`: значение приходит из состояния экрана,
+ * и `&`/`#` в нём иначе добавили бы параметр или обрезали запрос. Своего
+ * `pageQuery` у операции нет — курсора у неё не бывает.
+ */
+export const occurrencePaths = {
+  list(noteId: string, range: OccurrenceRangeQuery): string {
+    const from = encodeURIComponent(range.from);
+    const to = encodeURIComponent(range.to);
+
+    return `/notes/${encodeURIComponent(noteId)}/occurrences?from=${from}&to=${to}`;
+  },
+} as const;
+
 /** Параметры постраничного чтения в query-строке (AC1, AC2). */
 export interface PageQuery {
   /** Курсор предыдущей страницы; `null`/`undefined` — первая страница. */

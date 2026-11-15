@@ -2,7 +2,7 @@
 story: E7-S6
 epic: E7
 title: "Календарь occurrence: диапазон по localDate, окно через GET и «сегодня» в таймзоне серии"
-status: ready
+status: done
 baseline_commit: 1b53b7824c724137cc35e771d8a0ec1c3ebc564b
 depends_on: [E7-S1, E7-S2]
 ad: [AD-14, AD-24, AD-40, AD-51, AD-54]
@@ -226,18 +226,90 @@ AD-48; уборка Q16-хвоста — отдельная работа.
 
 ## Задачи (чеклист)
 
-- [ ] `occurrencePaths.list(noteId)`; `listNoteOccurrences({ noteId, from, to })` + валидатор
+- [x] `occurrencePaths.list(noteId)`; `listNoteOccurrences({ noteId, from, to })` + валидатор
       `{ items: Occurrence[] }` (`INVALID_OCCURRENCE_PAGE`).
-- [ ] `occurrenceRange`: `BETWEEN` включительно, порядок `local_date, id`, строковое сравнение, без `Date`.
-- [ ] `occurrenceWindow`: `GET`, запись через публичную функцию E7-S2, epoch/fence-гейты, состояния, без кеша.
-- [ ] `seriesToday`: один `Intl.DateTimeFormat` + `formatToParts`; кэш по зоне; `null` без поддержки.
-- [ ] Тест двух таймзон при одном мгновенном времени: разные «сегодня», ни одна дата occurrence не изменена.
-- [ ] Тест-страж: нет `getTimezoneOffset`/`toLocaleDateString`/`new Date(localDate)` в модулях occurrence.
-- [ ] `occurrenceListState`: строки, «сегодня», `todayAvailable`, `windowStatus`; `calendar-empty`,
+- [x] `occurrenceRange`: `BETWEEN` включительно, порядок `local_date, id`, строковое сравнение, без `Date`.
+- [x] `occurrenceWindow`: `GET`, запись через публичную функцию E7-S2, epoch/fence-гейты, состояния, без кеша.
+- [x] `seriesToday`: один `Intl.DateTimeFormat` + `formatToParts`; кэш по зоне; `null` без поддержки.
+- [x] Тест двух таймзон при одном мгновенном времени: разные «сегодня», ни одна дата occurrence не изменена.
+- [x] Тест-страж: нет `getTimezoneOffset`/`toLocaleDateString`/`new Date(localDate)` в модулях occurrence.
+- [x] `occurrenceListState`: строки, «сегодня», `todayAvailable`, `windowStatus`; `calendar-empty`,
       `calendar-no-schedule`.
-- [ ] `pages/note-schedule`: режим `calendar`, разметка и `testID`; `pages` не импортирует `shared/lib`.
-- [ ] Тест «окно не блокирует экран»: данные из БД видны до/без ответа сети.
-- [ ] Статический страж разметки; фикстуры `sync` не переписаны.
-- [ ] Гейты 0; границы без diff. Коммит `feat(E7-S6): …` делает разработчик стори.
+- [x] `pages/note-schedule`: режим `calendar`, разметка и `testID`; `pages` не импортирует `shared/lib`.
+- [x] Тест «окно не блокирует экран»: данные из БД видны до/без ответа сети.
+- [x] Статический страж разметки; фикстуры `sync` не переписаны.
+- [x] Гейты 0; границы без diff. Коммит `feat(E7-S6): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+**Что изменено.** Список дат заметки теперь виден на экране расписания, и ни одна дата не вычислена
+клиентом: `localDate` читается из SQLite и показывается как есть, диапазон — транспортный параметр, окно
+`GET /notes/{noteId}/occurrences` только наполняет ту же проекцию, а «сегодня» считается одним `Intl` в
+IANA-таймзоне серии.
+
+- `src/shared/api/` — `occurrencePaths.list(noteId, { from, to })` (оба параметра обязательны, значения
+  кодируются), `OccurrenceListPage`, `ListNoteOccurrencesInput`, `ApiClient.listNoteOccurrences`,
+  `parseOccurrenceListPage` (`INVALID_OCCURRENCE_PAGE`); `index.ts` — экспорт.
+- `src/shared/lib/sync/changes.ts` — `writeOccurrenceInTransaction` (общий шаг записи для страницы и окна) и
+  публичная `applyOccurrenceUpsertsInTransaction(driver, { noteId, occurrences })`: тот же разбор формы
+  (`readOccurrenceData`), тот же `upsertOccurrence` с guard'ом по `version`, одна `withExclusiveTransaction`,
+  fence по workspace заметки, счётчики `applied/ignored/fenced`; `index.ts` — экспорт.
+- `src/entities/occurrence/` — `model/occurrenceRange.ts` (границы и чтение диапазона, `readStoredRange`),
+  `model/seriesToday.ts` (один `Intl.DateTimeFormat` + `formatToParts`, кэш форматтеров по зоне, `null` без
+  поддержки, инъекция `now` и фабрики), `model/occurrenceWindow.ts` (фазы и причины отказа, epoch-гейт до
+  применения, номер обновления против обогнанного ответа, без кеша, `createAppOccurrenceWindow`),
+  `model/occurrenceListState.ts` (порядок `localDate, id`, `isToday` строковым равенством, `todayAvailable`,
+  три состояния), `model/useNoteOccurrences.ts` (контроллер + хук: SQLite → модель, сеть только по жесту,
+  после записи перечитывание БД), `ui/OccurrenceList.tsx`, `ui/OccurrenceRow.tsx`, `index.ts`.
+- `src/pages/note-schedule/` — `model/scheduleScreenState.ts` (режим `calendar`, `CALENDAR_SCREEN_TEST_IDS` —
+  9, `calendarScreenState`, прежние 14 идентификаторов не тронуты), `ui/NoteSchedulePage.tsx` (календарная
+  секция, поля диапазона, «Обновить», `ScrollView`), `index.ts`.
+- Тесты: `entities/occurrence/model/__tests__/{occurrenceRange,seriesToday,occurrenceWindow,occurrenceListState,useNoteOccurrences}.test.ts`,
+  `pages/note-schedule/model/__tests__/calendarScreenState.test.ts`,
+  `src/test/__tests__/occurrenceBoundary.test.ts`, раздел occurrences в `src/shared/api/__tests__/client.test.ts`.
+
+**Переписанные старые ожидания — одно, и только импорт.** `src/entities/occurrence/model/__tests__/occurrenceChecklist.test.ts`
+(E7-S4) импортировал `@/entities/occurrence`; публичный API среза теперь отдаёт UI, а node-окружение теста не
+разбирает `react-native`, поэтому тест берёт модель напрямую (`../occurrenceChecklist`) — так же, как тесты
+`entities/schedule`. Ни одно утверждение не изменено: 13 тестов зелёные с прежними ожиданиями.
+
+**Числа гейтов (2026-11-15, все exit 0).** `npx tsc --noEmit` — 0; `npx oxlint` — «Found 0 warnings and 0
+errors» (471 файл, 97 правил); `npx steiger ./src` — «No problems found»; `npx vitest run` — 180 файлов /
+2186 тестов (baseline E7-S5: 173 / 2094, то есть +7 файлов и +92 теста); `npm run ci` — 0. Evidence:
+`_bmad-output/implementation-artifacts/evidence/E7-S6-occurrence-calendar-gates.txt`.
+
+**Отклонения, названные явно.**
+
+1. **Календарь живёт на том же экране расписания**, режимом `calendar` в решении, без нового маршрута:
+   стори называет файлом `pages/note-schedule`, и отдельный экран дат не требуется — «Назначить» и даты
+   оказываются рядом, как и требует AC6.
+2. **Диапазон по умолчанию — границы сохранённых строк**, а не «текущий месяц»: месяц на клиенте был бы
+   вычислением дат (AD-14). Пока в проекции нет ни одной даты, поля пусты, экран подсказывает формат, запрос
+   не выполняется; при открытии сети нет вовсе (AC3).
+3. **Диапазон проверяется только по форме** `YYYY-MM-DD`: `2026-13-01` уйдёт на сервер и получит отказ
+   контракта. Календарная проверка была бы вторым календарём на клиенте, а её готовый аналог
+   (`isCalendarDate` из `entities/schedule`) недоступен без кросс-импорта срезов (AD-50).
+4. **Логов не добавлено.** AC7 перечисляет допустимое содержимое логов, а не требует их; статический страж
+   запрещает `console.` в срезе и на странице. Счётчики (`received/applied/ignored/fenced`) и коды отказов
+   отдаются в `OccurrenceWindowOutcome` и приведены в evidence.
+5. **`testID` живут в словарях, а не литералами в JSX.** Поэтому `Select-String`-стража из «Проверки»,
+   которая искала бы литералы в `NoteSchedulePage.tsx`, заменена статическим тестом
+   `occurrenceBoundary.test.ts`: он требует все девять идентификаторов в словаре и запрещает литералы в
+   срезах (проверка стала сильнее, прецедент — E7-S5).
+6. **`withExclusiveTransaction` в модуле окна — в описании, а не вызовом.** Транзакцию открывает
+   `applyOccurrenceUpsertsInTransaction` (движок), иначе она была бы вложенной в очередь писателя; стори
+   требует «окно пишет той же функцией», а не «окно открывает свою транзакцию».
+7. **Файлы сверх списка стори:** `model/useNoteOccurrences.ts` (React-привязка отдельно от чистых
+   решателей), `model/__tests__/useNoteOccurrences.test.ts` (контроллер), `calendarScreenState.test.ts`
+   (календарные состояния страницы — отдельным файлом, потому что `scheduleScreenState.test.ts` содержит
+   давнюю порчу кодировки части строк, и его перезапись переписала бы чужие ожидания).
+8. **Тест проводки использует транспорт, объявленный в тесте, а не `FakeTransport`** из
+   `shared/api/__tests__`: импорт тестового помощника чужого среза в `entities` — обход публичного API
+   (`fsd/no-public-api-sidestep`, проверено `npx steiger ./src`).
+
+**Открытые вопросы и долги.** Открытых вопросов нет: всё, чего стори не говорит, решено по контракту и спине
+и записано в `Design Notes` спеки. Долги, которые эта стори не закрывает и не прячет: (а) отметки
+`SKIPPED`/checklist-действия — E7-S7; (б) сквозной сценарий и замер `[E7]` — E7-S8; (в) закреплённая в
+`deferred-work.md` сирота `schedules`/`occurrences` (заметки ещё нет в `notes`) этой стори не закрыта:
+окно, как и страница, пишет строку, когда workspace неизвестен, и ограничение названо в `changes.ts`;
+(г) срок жизни кэша форматтеров `seriesToday` не ограничен — записей ровно по числу встреченных зон.

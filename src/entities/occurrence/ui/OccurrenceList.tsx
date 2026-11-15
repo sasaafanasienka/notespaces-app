@@ -1,0 +1,50 @@
+/**
+ * Список дат заметки (E7-S6, AC6; AD-14, AD-24, AD-52).
+ *
+ * Композиция строк — на странице, потому что только страница решает, что видно
+ * (`calendar` / `calendar-empty` / `calendar-no-schedule`). Список ничего не
+ * фильтрует и не сортирует: порядок `localDate`, `id` уже задан моделью, и
+ * второй порядок в разметке разошёлся бы с тем, что проверяет тест.
+ *
+ * Прокрутка — на странице: этот компонент не создаёт своего скролла, чтобы
+ * вложенный `ScrollView` не отобрал жест у экрана.
+ */
+
+import { Box } from '@/shared/ui';
+
+import type { OccurrenceCalendarRow } from '../model/occurrenceListState';
+import { OccurrenceRow } from './OccurrenceRow';
+
+export type OccurrenceListProps = {
+  readonly rows: readonly OccurrenceCalendarRow[];
+  /** `testID` списка. */
+  readonly listTestID: string;
+  /** `testID` строки. */
+  readonly rowTestID: string;
+  /** `testID` текста даты. */
+  readonly dateTestID: string;
+  /** `testID` пометки «сегодня». */
+  readonly todayTestID: string;
+};
+
+export function OccurrenceList({
+  rows,
+  listTestID,
+  rowTestID,
+  dateTestID,
+  todayTestID,
+}: OccurrenceListProps) {
+  return (
+    <Box gap="sm" testID={listTestID}>
+      {rows.map((row) => (
+        <OccurrenceRow
+          key={row.id}
+          row={row}
+          rowTestID={rowTestID}
+          dateTestID={dateTestID}
+          todayTestID={todayTestID}
+        />
+      ))}
+    </Box>
+  );
+}

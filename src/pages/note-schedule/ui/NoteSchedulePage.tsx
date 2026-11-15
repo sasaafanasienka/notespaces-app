@@ -21,7 +21,10 @@
 
 import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ScrollView } from 'react-native';
 
+import { OccurrenceList, useNoteOccurrences } from '@/entities/occurrence';
+import { sessionAuth } from '@/entities/session';
 import {
   buildScheduleValue,
   emptyScheduleForm,
@@ -42,6 +45,8 @@ import {
 import { Box, Button, Input, Screen, Text } from '@/shared/ui';
 
 import {
+  CALENDAR_SCREEN_TEST_IDS,
+  CALENDAR_SCREEN_TEXTS,
   SCHEDULE_SCREEN_TEST_IDS,
   scheduleScreenState,
   type ScheduleScreenView,
@@ -142,6 +147,31 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
 
   const confirmed = schedule.snapshot.confirmed;
 
+  /**
+   * Календарь дат (E7-S6, AC3–AC6).
+   *
+   * Срез сам читает SQLite и считает «сегодня» в таймзоне серии; сети при
+   * открытии нет, запрос — только по жесту «Обновить». `hasSchedule` берётся из
+   * подтверждённого расписания: без него секция честно предлагает «Назначить».
+   */
+  const occurrences = useNoteOccurrences({
+    noteId,
+    auth: sessionAuth,
+    timezone: confirmed === null ? null : confirmed.timezone,
+    hasSchedule: confirmed !== null,
+  });
+
+  // Диапазон — эфемерный ввод (AD-41): строки `YYYY-MM-DD` как есть, без
+  // datepicker и без вычисления месяца. Начальные значения — из сохранённых
+  // дат, поэтому экран открывается на том, что уже пришло с сервера.
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+
+  useEffect(() => {
+    setFrom(occurrences.calendar.range.from);
+    setTo(occurrences.calendar.range.to);
+  }, [occurrences.calendar.range.from, occurrences.calendar.range.to]);
+
   // Форма начинается с подтверждённого значения: «изменить» — это правка того,
   // что уже есть, а не пустая форма. Пока пользователь редактирует, снимок её не
   // перетирает.
@@ -174,6 +204,12 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
     // Подсказку формы собирает срез действия: код и путь поля → текст (AD-38).
     formError: describeScheduleFormIssues(issues),
     actionError,
+    mode: 'calendar',
+    calendar: {
+      state: occurrences.calendar,
+      loading: occurrences.loading,
+      error: occurrences.error,
+    },
   });
 
   const startEditing = useCallback(() => {
@@ -219,118 +255,209 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
     timezone: issues.some((entry) => entry.path === 'timezone'),
   };
 
+  // Жест «Обновить»: диапазон из полей → чтение SQLite → одно окно (AC2, AC3).
+  // `setRange` стабилен (`useCallback` в хуке), поэтому ссылка не пересоздаётся
+  // на каждый рендер и не запускает запрос сама по себе.
+  const setCalendarRange = occurrences.setRange;
+  const refreshCalendar = useCallback(() => {
+    setCalendarRange({ from, to });
+  }, [setCalendarRange, from, to]);
+
   // Подсказка по полям — та же строка, что видна в `schedule-error`: второй
   // поверхности ошибки нет (AD-38). Отдельного текста под формой не заводится.
 
   return (
     <Screen testID={SCHEDULE_SCREEN_TEST_IDS.screen}>
-      <Box padding="md" gap="md">
-        <Box className="flex-row justify-between items-center" gap="sm">
-          <Button
-            size="sm"
-            onPress={() => {
-              // Возврат штатным `back`: экран не вводит своих переходов и deep
-              // links (AC6).
-              router.back();
-            }}
-            testID={SCHEDULE_SCREEN_TEST_IDS.back}
-            accessibilityLabel="Назад к заметке"
-          >
-            Назад
-          </Button>
-          <Text variant="subtitle">Расписание</Text>
-        </Box>
-
-        {view.unavailableText === null ? null : (
-          <Box
-            padding="sm"
-            radius="md"
-            border="subtle"
-            background="surface"
-            testID={SCHEDULE_SCREEN_TEST_IDS.unavailable}
-          >
-            <Text variant="caption" tone="muted">
-              {view.unavailableText}
-            </Text>
-          </Box>
-        )}
-
-        {view.statusText === null ? null : (
-          <Text variant="caption" tone="muted" testID={SCHEDULE_SCREEN_TEST_IDS.state}>
-            {view.statusText}
-          </Text>
-        )}
-
-        {view.showUnsaved ? (
-          <Text variant="caption" tone="accent" testID={SCHEDULE_SCREEN_TEST_IDS.unsaved}>
-            Не подтверждено
-          </Text>
-        ) : null}
-
-        {view.showSummary && confirmed !== null ? (
-          <ScheduleSummary schedule={confirmed} testID={SCHEDULE_SCREEN_TEST_IDS.summary} />
-        ) : null}
-
-        {view.showResolve ? (
-          <Box className="flex-row justify-end">
+      <ScrollView className="flex-1">
+        <Box padding="md" gap="md">
+          <Box className="flex-row justify-between items-center" gap="sm">
             <Button
               size="sm"
               onPress={() => {
-                schedule.resolve();
+                // Возврат штатным `back`: экран не вводит своих переходов и deep
+                // links (AC6).
+                router.back();
               }}
-              testID={SCHEDULE_SCREEN_TEST_IDS.resolve}
-              accessibilityLabel="Повторить сохранение поверх текущей версии"
+              testID={SCHEDULE_SCREEN_TEST_IDS.back}
+              accessibilityLabel="Назад к заметке"
             >
-              Повторить
+              Назад
             </Button>
+            <Text variant="subtitle">Расписание</Text>
           </Box>
-        ) : null}
 
-        {view.showForm ? (
-          <Box gap="md" padding="sm" radius="md" border="subtle" background="surface">
-            <ScheduleTargetFields form={form} onChange={updateForm} invalid={invalid} />
-            {form.recurring ? (
-              <RecurrenceFields
-                form={form.recurrence}
-                onChange={(recurrence) => {
-                  updateForm({ ...form, recurrence });
+          {view.unavailableText === null ? null : (
+            <Box
+              padding="sm"
+              radius="md"
+              border="subtle"
+              background="surface"
+              testID={SCHEDULE_SCREEN_TEST_IDS.unavailable}
+            >
+              <Text variant="caption" tone="muted">
+                {view.unavailableText}
+              </Text>
+            </Box>
+          )}
+
+          {view.statusText === null ? null : (
+            <Text variant="caption" tone="muted" testID={SCHEDULE_SCREEN_TEST_IDS.state}>
+              {view.statusText}
+            </Text>
+          )}
+
+          {view.showUnsaved ? (
+            <Text variant="caption" tone="accent" testID={SCHEDULE_SCREEN_TEST_IDS.unsaved}>
+              Не подтверждено
+            </Text>
+          ) : null}
+
+          {view.showSummary && confirmed !== null ? (
+            <ScheduleSummary schedule={confirmed} testID={SCHEDULE_SCREEN_TEST_IDS.summary} />
+          ) : null}
+
+          {view.showResolve ? (
+            <Box className="flex-row justify-end">
+              <Button
+                size="sm"
+                onPress={() => {
+                  schedule.resolve();
                 }}
-                issues={issues}
-              />
-            ) : null}
-            <Box className="flex-row justify-end items-center" gap="sm">
-              <Button size="sm" onPress={stopEditing} testID={SCHEDULE_SCREEN_TEST_IDS.cancel} accessibilityLabel="Отменить">
-                Отмена
+                testID={SCHEDULE_SCREEN_TEST_IDS.resolve}
+                accessibilityLabel="Повторить сохранение поверх текущей версии"
+              >
+                Повторить
               </Button>
-              <ScheduleSaveButton
+            </Box>
+          ) : null}
+
+          {view.showForm ? (
+            <Box gap="md" padding="sm" radius="md" border="subtle" background="surface">
+              <ScheduleTargetFields form={form} onChange={updateForm} invalid={invalid} />
+              {form.recurring ? (
+                <RecurrenceFields
+                  form={form.recurrence}
+                  onChange={(recurrence) => {
+                    updateForm({ ...form, recurrence });
+                  }}
+                  issues={issues}
+                />
+              ) : null}
+              <Box className="flex-row justify-end items-center" gap="sm">
+                <Button size="sm" onPress={stopEditing} testID={SCHEDULE_SCREEN_TEST_IDS.cancel} accessibilityLabel="Отменить">
+                  Отмена
+                </Button>
+                <ScheduleSaveButton
+                  noteId={noteId}
+                  value={value}
+                  canEdit={schedule.availability.canEdit}
+                  onSaved={onChanged}
+                  onFailed={onFailed}
+                />
+              </Box>
+            </Box>
+          ) : null}
+
+          <Box className="flex-row justify-between items-center" gap="sm">
+            {view.showCreate ? (
+              <EditScheduleButton mode="create" onPress={startEditing} />
+            ) : null}
+            {view.showEdit ? <EditScheduleButton mode="edit" onPress={startEditing} /> : null}
+            {view.showRemove ? (
+              <ScheduleDeleteButton
                 noteId={noteId}
-                value={value}
+                canRemove={view.canRemove}
                 canEdit={schedule.availability.canEdit}
-                onSaved={onChanged}
+                onRemoved={onChanged}
                 onFailed={onFailed}
               />
-            </Box>
+            ) : null}
           </Box>
-        ) : null}
 
-        <Box className="flex-row justify-between items-center" gap="sm">
-          {view.showCreate ? (
-            <EditScheduleButton mode="create" onPress={startEditing} />
-          ) : null}
-          {view.showEdit ? <EditScheduleButton mode="edit" onPress={startEditing} /> : null}
-          {view.showRemove ? (
-            <ScheduleDeleteButton
-              noteId={noteId}
-              canRemove={view.canRemove}
-              canEdit={schedule.availability.canEdit}
-              onRemoved={onChanged}
-              onFailed={onFailed}
-            />
-          ) : null}
+          {view.calendar === null ? null : (
+            <Box gap="sm" padding="sm" radius="md" border="subtle" background="surface">
+              <Text variant="label" tone="muted">
+                Даты
+              </Text>
+
+              {view.calendar.showRangeFields ? (
+                <Box gap="sm">
+                  <Text variant="label" tone="muted">
+                    С даты (ГГГГ-ММ-ДД)
+                  </Text>
+                  <Input
+                    value={from}
+                    onChangeText={setFrom}
+                    placeholder="2026-10-01"
+                    keyboardType="numbers-and-punctuation"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    testID={CALENDAR_SCREEN_TEST_IDS.from}
+                    accessibilityLabel="Начало диапазона дат"
+                  />
+                  <Text variant="label" tone="muted">
+                    По дату (ГГГГ-ММ-ДД)
+                  </Text>
+                  <Input
+                    value={to}
+                    onChangeText={setTo}
+                    placeholder="2026-10-31"
+                    keyboardType="numbers-and-punctuation"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    testID={CALENDAR_SCREEN_TEST_IDS.to}
+                    accessibilityLabel="Конец диапазона дат"
+                  />
+                  {view.calendar.showRefresh ? (
+                    <Box className="flex-row justify-end">
+                      <Button
+                        size="sm"
+                        onPress={refreshCalendar}
+                        testID={CALENDAR_SCREEN_TEST_IDS.refresh}
+                        accessibilityLabel="Обновить даты"
+                      >
+                        Обновить
+                      </Button>
+                    </Box>
+                  ) : null}
+                </Box>
+              ) : null}
+
+              {view.calendar.showNoSchedule ? (
+                <Text variant="caption" tone="muted" testID={CALENDAR_SCREEN_TEST_IDS.noSchedule}>
+                  {CALENDAR_SCREEN_TEXTS.noSchedule}
+                </Text>
+              ) : null}
+
+              {view.calendar.showEmpty ? (
+                <Text variant="caption" tone="muted" testID={CALENDAR_SCREEN_TEST_IDS.empty}>
+                  {view.calendar.statusText ?? CALENDAR_SCREEN_TEXTS.empty}
+                </Text>
+              ) : null}
+
+              {view.calendar.showList || view.calendar.kind === 'loading' ? (
+                view.calendar.statusText === null ? null : (
+                  <Text variant="caption" tone="muted">
+                    {view.calendar.statusText}
+                  </Text>
+                )
+              ) : null}
+
+              {view.calendar.showList ? (
+                <OccurrenceList
+                  rows={view.calendar.rows}
+                  listTestID={CALENDAR_SCREEN_TEST_IDS.list}
+                  rowTestID={CALENDAR_SCREEN_TEST_IDS.row}
+                  dateTestID={CALENDAR_SCREEN_TEST_IDS.date}
+                  todayTestID={CALENDAR_SCREEN_TEST_IDS.today}
+                />
+              ) : null}
+            </Box>
+          )}
+
+          <ErrorLine text={view.errorText} />
         </Box>
-
-        <ErrorLine text={view.errorText} />
-      </Box>
+      </ScrollView>
     </Screen>
   );
 }

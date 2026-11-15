@@ -28,6 +28,7 @@ import {
 import {
   authPaths,
   noteContentPath,
+  occurrencePaths,
   pageQuery,
   projectionPaths,
   realtimeTicketPath,
@@ -60,6 +61,8 @@ import type {
   NoteContentResponse,
   NoteMetadata,
   NoteMetadataPage,
+  Occurrence,
+  OccurrenceListPage,
   PasswordAuthInput,
   PullSyncChangesInput,
   RealtimeTicketBody,
@@ -166,6 +169,22 @@ export interface PushSyncCommandsInput {
   readonly signal?: AbortSignal;
 }
 
+/**
+ * Вход `listNoteOccurrences` (E7-S6, AC2).
+ *
+ * `from` и `to` обязательны и передаются строками `YYYY-MM-DD` как есть: это
+ * транспортный параметр диапазона, а не вычисление расписания (AD-14, AD-40).
+ * Значения не нормализуются: `from > to`, пустая строка или `2026-13-01`
+ * остаются тем, что ввёл вызывающий, — решает сервер, а клиент не «исправляет»
+ * запрос под видом заботы.
+ */
+export interface ListNoteOccurrencesInput {
+  readonly noteId: string;
+  readonly from: string;
+  readonly to: string;
+  readonly signal?: AbortSignal;
+}
+
 export interface ApiClient {
   getNoteContent(input: GetNoteContentInput): Promise<NoteContentResponse>;
   /**
@@ -260,6 +279,23 @@ export interface ApiClient {
    * новым проходом, а не тем же запросом (AD-30).
    */
   pullSyncChanges(input?: PullSyncChangesInput): Promise<SyncPullPage>;
+  /**
+   * `GET /notes/{noteId}/occurrences?from&to` — даты серии за диапазон (E7-S6).
+   *
+   * Оба параметра обязательны (контракт: `required`, `format: date`) и уходят
+   * закодированными значениями; курсора и пагинации у операции нет. Ответ —
+   * ровно `{ items: Occurrence[] }`, и он проверяется по форме до движка:
+   * `items` не массив, элемент без обязательного поля, `version < 1` или
+   * `checklistState` не карта булевых — `ApiError` с `kind: 'invalid-response'`
+   * и `INVALID_OCCURRENCE_PAGE`. Применять половину такого ответа нельзя, а
+   * выдумать недостающее поле — тем более (AD-38).
+   *
+   * Значения enum здесь **не** проверяются: неизвестный `noteType` обязан доехать
+   * до движка, который ответит `Unsupported` (AD-38), а отказ разбора потерял бы
+   * сам факт ответа. Повтор GET по сети/`429`/`503` и один refresh на `401` —
+   * политика `send`; `404` терминален и не ретраится (AC2).
+   */
+  listNoteOccurrences(input: ListNoteOccurrencesInput): Promise<OccurrenceListPage>;
 }
 
 interface SendOptions {
@@ -748,6 +784,85 @@ function parseSyncPullPage(transport: HttpResponse): SyncPullPage {
     watermark: rawWatermark,
     authorizationGeneration: generation,
   };
+}
+
+/**
+ * Карта `checklistState`: объект `ULID → boolean` (E7-S6; AD-20).
+ *
+ * Проверяются значения, а не ключи: ключ — идентификатор пункта документа, и
+ * переписывать или валидировать его форму клиенту нельзя (AD-49). `null` и
+ * отсутствие ключа различаются: `null` контракт для поля не объявляет.
+ */
+function isChecklistStateMap(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+
+  return Object.values(value).every((checked) => typeof checked === 'boolean');
+}
+
+/**
+ * Один элемент `{ items }` ответа окна (E7-S6, AC2).
+ *
+ * Проверяется ровно то, без чего строку проекции нельзя записать честно:
+ * идентификаторы, `localDate` строкой, `version` ≥ 1 и карта `checklistState`,
+ * если поле пришло. Значения `noteType`/`scheduleKind`/`status` остаются
+ * строками: неизвестное значение — решение движка (`Unsupported`, AD-38), а не
+ * повод отбросить весь ответ.
+ */
+function isOccurrenceItem(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+
+  const version = value['version'];
+  const checklistState = value['checklistState'];
+
+  return (
+    typeof value['id'] === 'string' &&
+    value['id'].length > 0 &&
+    typeof value['noteId'] === 'string' &&
+    value['noteId'].length > 0 &&
+    typeof value['scheduleId'] === 'string' &&
+    value['scheduleId'].length > 0 &&
+    typeof value['noteType'] === 'string' &&
+    typeof value['scheduleKind'] === 'string' &&
+    typeof value['localDate'] === 'string' &&
+    value['localDate'].length > 0 &&
+    typeof value['status'] === 'string' &&
+    typeof version === 'number' &&
+    Number.isInteger(version) &&
+    version >= 1 &&
+    (checklistState === undefined || isChecklistStateMap(checklistState))
+  );
+}
+
+/**
+ * Разбирает `200` ответ `GET /notes/{noteId}/occurrences` (E7-S6, AC2).
+ *
+ * Форма проверяется целиком до движка: окно применяет `items` одной
+ * транзакцией, и «применить то, что разобралось» дало бы частично применённый
+ * ответ. Поэтому любое расхождение — `invalid-response` с кодом
+ * `INVALID_OCCURRENCE_PAGE` в `detail`, и окно не пишет ни одной строки.
+ */
+function parseOccurrenceListPage(transport: HttpResponse): OccurrenceListPage {
+  const parsed = parseJsonBody(transport, 'occurrence list');
+
+  if (!isRecord(parsed)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'INVALID_OCCURRENCE_PAGE: occurrence list body is not an object',
+    );
+  }
+
+  const rawItems = parsed['items'];
+
+  if (!Array.isArray(rawItems) || !rawItems.every(isOccurrenceItem)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'INVALID_OCCURRENCE_PAGE: items do not match Occurrence',
+    );
+  }
+
+  const items: Occurrence[] = rawItems;
+
+  return { items };
 }
 
 /**
@@ -1292,6 +1407,22 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       });
 
       return parseSyncPullPage(response);
+    },
+
+    async listNoteOccurrences(
+      input: ListNoteOccurrencesInput,
+    ): Promise<OccurrenceListPage> {
+      // Ровно один GET: диапазон — два обязательных query-параметра, курсора нет.
+      // Повтор по сети/`429`/`503` и одна переигровка после `401` — политика
+      // `send`; `404` терминален (`NOT_FOUND` — «дат больше нет»), и повторять его
+      // значило бы показывать офлайн вместо честного «недоступно» (AC2).
+      const response = await send(
+        'GET',
+        occurrencePaths.list(input.noteId, { from: input.from, to: input.to }),
+        { signal: input.signal },
+      );
+
+      return parseOccurrenceListPage(response);
     },
   };
 }

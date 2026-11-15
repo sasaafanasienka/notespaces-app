@@ -818,12 +818,118 @@ export async function applyScheduleUpsert(
   return synchronizeScheduleProjection(tx, entry.schedule.noteId, entry.schedule);
 }
 
+/**
+ * Запись одного подтверждённого occurrence — **общий** шаг страницы и окна (AR8).
+ *
+ * Одна и та же функция стоит на двух дорогах: `OCCURRENCE_UPSERT` страницы pull
+ * (ниже) и элемент ответа `GET /notes/{noteId}/occurrences` (E7-S6). Guard по
+ * `version` живёт в репозитории, поэтому окно не может перетереть более новый
+ * агрегат, а повторная доставка того же элемента не даёт второго эффекта.
+ *
+ * Почему это функция, а не строка в двух местах. «Второй путь записи» начинается
+ * ровно с копии вызова: копия переживает изменение guard'а и расходится с
+ * оригиналом молча. Здесь копии нет — оба вызова идут через этот шаг.
+ */
+async function writeOccurrenceInTransaction(
+  tx: SqlDriver,
+  occurrence: Occurrence,
+): Promise<ProjectionWriteOutcome> {
+  return upsertOccurrence(tx, occurrence);
+}
+
 /** Применяет `OCCURRENCE_UPSERT` внутри открытой транзакции страницы (AC2). */
 export async function applyOccurrenceUpsert(
   tx: SqlDriver,
   entry: Extract<ChangeClass, { readonly kind: 'occurrence-upsert' }>,
 ): Promise<{ readonly written: boolean; readonly existed: boolean }> {
-  return upsertOccurrence(tx, entry.occurrence);
+  return writeOccurrenceInTransaction(tx, entry.occurrence);
+}
+
+/** Вход окна occurrence: заметка запроса и `items` ответа (E7-S6, AC2). */
+export interface OccurrenceWindowApplyInput {
+  /** `noteId` из пути запроса: строка чужой заметки в ответ не применяется. */
+  readonly noteId: string;
+  /**
+   * `items` ответа как есть.
+   *
+   * Тип — `unknown`-элементы, а не `Occurrence`: форма проверяется здесь тем же
+   * разбором (`readOccurrenceData`), что и у страницы. Клиент проверил только
+   * наличие полей и типов, а известность enum — решение движка (AD-38).
+   */
+  readonly occurrences: readonly unknown[];
+}
+
+/** Итог применения окна — только счётчики, ни контента (AD-39). */
+export interface OccurrenceWindowApplyResult {
+  /** Строк проекции записано (вставка или обновление). */
+  readonly applied: number;
+  /** Элементов применено без записи: `version` не выше сохранённой. */
+  readonly ignored: number;
+  /** Элементов не применено: доступ к workspace отозван (AD-32). */
+  readonly fenced: number;
+}
+
+/**
+ * Применяет `items` окна `GET /notes/{noteId}/occurrences` (E7-S6, AC2; AR8).
+ *
+ * Три свойства, которые здесь держатся и проверяются тестом «окно и страница
+ * дают одинаковую строку»:
+ * - **та же форма, тот же отказ.** Каждый элемент проходит `readOccurrenceData` —
+ *   тот же разбор, что у `OCCURRENCE_UPSERT`; неизвестное значение enum,
+ *   расхождение `noteId` с путём запроса или поле `checklistState` там, где
+ *   контракт его запрещает, — типизированный `Unsupported`, и тогда не пишется
+ *   **ни один** элемент (ответ применяется целиком, AD-25);
+ * - **та же запись.** Строки пишет `writeOccurrenceInTransaction`, то есть
+ *   `upsertOccurrence` с guard'ом по `version`; второго SQL нет;
+ * - **тот же fence.** Отозванный workspace не получает строк: workspace
+ *   выводится из `notes` по `noteId`, как у страницы (у `occurrences` нет
+ *   `workspace_id`). Заметки может не быть локально — тогда ограничивать нечего,
+ *   и это ограничение названо, а не замаскировано (см. `workspaceOf`).
+ *
+ * Транзакция — ровно одна и эксклюзивная (AD-25): либо в проекции лежат все
+ * элементы ответа, либо ни одного. Курсор окно не двигает — это чтение, а не шаг
+ * сессии (AD-30).
+ */
+export async function applyOccurrenceUpsertsInTransaction(
+  driver: SqlDriver,
+  input: OccurrenceWindowApplyInput,
+): Promise<OccurrenceWindowApplyResult> {
+  const occurrences: Occurrence[] = [];
+
+  for (const item of input.occurrences) {
+    const occurrence = readOccurrenceData(item);
+
+    if (occurrence === null || occurrence.noteId !== input.noteId) {
+      // Сообщение без значений полей: дата и id — не контент для лога, но и
+      // сообщение об ошибке не место для них (AD-39).
+      throw new ChangesError(
+        'UNSUPPORTED_CHANGE_KIND',
+        'Occurrence window item does not match the Occurrence contract',
+      );
+    }
+
+    occurrences.push(occurrence);
+  }
+
+  return driver.withExclusiveTransaction(async (tx) => {
+    const workspaceId = await readNoteWorkspaceId(tx, input.noteId);
+
+    if (workspaceId !== null && isWorkspaceFenced(workspaceId)) {
+      return { applied: 0, ignored: 0, fenced: occurrences.length };
+    }
+
+    let applied = 0;
+    let ignored = 0;
+
+    for (const occurrence of occurrences) {
+      const outcome = await writeOccurrenceInTransaction(tx, occurrence);
+
+      if (outcome.written) applied += 1;
+      else ignored += 1;
+    }
+
+    return { applied, ignored, fenced: 0 };
+  });
 }
 
 /**

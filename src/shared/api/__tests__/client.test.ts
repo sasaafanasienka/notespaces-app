@@ -891,3 +891,180 @@ describe('api client pull (E6-S4)', () => {
     expect(transport.requests[1]?.url).toBe(transport.requests[0]?.url);
   });
 });
+
+/**
+ * Окно occurrence (E7-S6, AC2; AD-14, AD-24, AD-39, AD-54).
+ *
+ * Проверяется транспорт, а не применение: URL с обязательными `from`/`to`,
+ * разбор `{ items }` и типизированные отказы. Применение и запись живут в
+ * движке и сущности — здесь ни одной даты не вычисляется.
+ */
+describe('api client: occurrence window', () => {
+  const SCHEDULE_ID = '01JSCHEDULE00000000000000A';
+  const OCCURRENCE_URL = `https://api.test/v1/notes/${NOTE_ID}/occurrences?from=2026-10-01&to=2026-10-31`;
+
+  const ITEM = {
+    id: `occ:v1:${SCHEDULE_ID}:1:2026-10-01`,
+    noteId: NOTE_ID,
+    scheduleId: SCHEDULE_ID,
+    noteType: 'CHECKLIST',
+    scheduleKind: 'RECURRING',
+    localDate: '2026-10-01',
+    status: 'ACTIVE',
+    checklistState: { '01K8E9J6DGNQ4X2ZH4T7W3C5YM': false },
+    version: 1,
+  };
+
+  it('запрашивает диапазон двумя обязательными параметрами и возвращает items', async () => {
+    const { transport, client } = makeHarness(
+      [{ status: 200, body: JSON.stringify({ items: [ITEM] }) }],
+      { getAccessToken: () => 'access-1' },
+    );
+
+    const page = await client.listNoteOccurrences({
+      noteId: NOTE_ID,
+      from: '2026-10-01',
+      to: '2026-10-31',
+    });
+
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]?.localDate).toBe('2026-10-01');
+    expect(transport.requests).toHaveLength(1);
+    expect(transport.requests[0]?.method).toBe('GET');
+    expect(transport.requests[0]?.url).toBe(OCCURRENCE_URL);
+    expect(transport.requests[0]?.headers['Authorization']).toBe('Bearer access-1');
+  });
+
+  it('кодирует диапазон в query, не добавляя курсора', async () => {
+    const { transport, client } = makeHarness([
+      { status: 200, body: JSON.stringify({ items: [] }) },
+    ]);
+
+    await client.listNoteOccurrences({
+      noteId: NOTE_ID,
+      from: '2026-10-01',
+      to: '2026-10-31',
+    });
+
+    expect(transport.requests[0]?.url).not.toContain('cursor=');
+    expect(transport.requests[0]?.url).not.toContain('limit=');
+  });
+
+  it('тело не объект — INVALID_OCCURRENCE_PAGE как invalid-response', async () => {
+    const { client } = makeHarness([{ status: 200, body: 'null' }]);
+
+    await expect(
+      client.listNoteOccurrences({ noteId: NOTE_ID, from: '2026-10-01', to: '2026-10-31' }),
+    ).rejects.toMatchObject({ kind: 'invalid-response' });
+  });
+
+  it('items не массив — INVALID_OCCURRENCE_PAGE', async () => {
+    const { client } = makeHarness([
+      { status: 200, body: JSON.stringify({ items: { '0': ITEM } }) },
+    ]);
+
+    await expect(
+      client.listNoteOccurrences({ noteId: NOTE_ID, from: '2026-10-01', to: '2026-10-31' }),
+    ).rejects.toMatchObject({
+      kind: 'invalid-response',
+      detail: expect.stringContaining('INVALID_OCCURRENCE_PAGE') as string,
+    });
+  });
+
+  it('элемент без version — INVALID_OCCURRENCE_PAGE', async () => {
+    const { version, ...withoutVersion } = ITEM;
+
+    expect(version).toBe(1);
+
+    const { client } = makeHarness([
+      { status: 200, body: JSON.stringify({ items: [withoutVersion] }) },
+    ]);
+
+    await expect(
+      client.listNoteOccurrences({ noteId: NOTE_ID, from: '2026-10-01', to: '2026-10-31' }),
+    ).rejects.toMatchObject({ kind: 'invalid-response' });
+  });
+
+  it('неизвестный enum доезжает до движка, а не отвергается разбором (AD-38)', async () => {
+    const { client } = makeHarness([
+      {
+        status: 200,
+        body: JSON.stringify({ items: [{ ...ITEM, status: 'POSTPONED' }] }),
+      },
+    ]);
+
+    const page = await client.listNoteOccurrences({
+      noteId: NOTE_ID,
+      from: '2026-10-01',
+      to: '2026-10-31',
+    });
+
+    expect((page.items[0] as { status: string }).status).toBe('POSTPONED');
+  });
+
+  it('не повторяет 404 и отдаёт типизированный отказ (AC2)', async () => {
+    const { transport, client } = makeHarness([
+      {
+        status: 404,
+        headers: { 'Content-Type': 'application/problem+json' },
+        body: JSON.stringify({ code: 'NOT_FOUND', traceId: 't-404', status: 404 }),
+      },
+    ]);
+
+    await expect(
+      client.listNoteOccurrences({ noteId: NOTE_ID, from: '2026-10-01', to: '2026-10-31' }),
+    ).rejects.toMatchObject({ kind: 'problem', code: 'NOT_FOUND', status: 404 });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('повторяет GET на 503 с тем же запросом', async () => {
+    const { transport, client } = makeHarness([
+      {
+        status: 503,
+        headers: { 'Retry-After': '1' },
+        body: JSON.stringify({ code: 'SERVICE_UNAVAILABLE', traceId: 't-503' }),
+      },
+      { status: 200, body: JSON.stringify({ items: [ITEM] }) },
+    ]);
+
+    const page = await client.listNoteOccurrences({
+      noteId: NOTE_ID,
+      from: '2026-10-01',
+      to: '2026-10-31',
+    });
+
+    expect(page.items).toHaveLength(1);
+    expect(transport.requests).toHaveLength(2);
+    expect(transport.requests[1]?.url).toBe(transport.requests[0]?.url);
+  });
+
+  it('401 — один refresh и одна переигровка того же запроса (AD-36)', async () => {
+    let token = 'access-1';
+    const onUnauthorized = vi.fn(async () => {
+      token = 'access-2';
+    });
+
+    const { transport, client } = makeHarness(
+      [
+        {
+          status: 401,
+          body: JSON.stringify({ code: 'UNAUTHORIZED', traceId: 't-401' }),
+        },
+        { status: 200, body: JSON.stringify({ items: [] }) },
+      ],
+      { getAccessToken: () => token, onUnauthorized },
+    );
+
+    await client.listNoteOccurrences({
+      noteId: NOTE_ID,
+      from: '2026-10-01',
+      to: '2026-10-31',
+    });
+
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(transport.requests).toHaveLength(2);
+    expect(transport.requests[1]?.headers['Authorization']).toBe('Bearer access-2');
+    expect(transport.requests[1]?.url).toBe(transport.requests[0]?.url);
+  });
+});

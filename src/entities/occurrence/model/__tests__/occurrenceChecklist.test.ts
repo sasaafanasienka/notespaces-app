@@ -24,7 +24,7 @@ import {
   resolveOccurrenceChecklist,
   unknownItemIds,
   type OccurrenceChecklistItem,
-} from '@/entities/occurrence';
+} from '../occurrenceChecklist';
 
 const ITEM_A = '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
 const ITEM_B = '01K8E9J6DGNQ4X2ZH4T7W3C5YN';

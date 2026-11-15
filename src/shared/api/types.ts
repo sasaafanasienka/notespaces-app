@@ -216,6 +216,18 @@ export type Recurrence = components['schemas']['Recurrence'];
 export type Occurrence = components['schemas']['Occurrence'];
 
 /**
+ * Ответ `GET /notes/{noteId}/occurrences` (E7-S6, AC2; AD-14, AD-24).
+ *
+ * Ровно `{ items: Occurrence[] }` контракта (`openapi.yaml:686–697`): тела с
+ * другим набором полей не бывает, поэтому локальная форма не заводится. Массив
+ * читается как страница целиком: частично применённых дат не существует, как и
+ * частично применённой страницы pull (AD-25).
+ */
+export interface OccurrenceListPage {
+  readonly items: readonly Occurrence[];
+}
+
+/**
  * Поля occurrence, которые можно менять командой `PATCH_OCCURRENCE` (E7-S1; AD-49).
  *
  * `status` и `checklistState` — и только они. Тип берётся из контракта, поэтому

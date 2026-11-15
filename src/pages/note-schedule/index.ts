@@ -1,16 +1,25 @@
 /**
- * Публичный API страницы `pages/note-schedule` (E7-S5, AC4, AC5; AD-50).
+ * Публичный API страницы `pages/note-schedule` (E7-S5, E7-S6; AD-50).
  *
- * Наружу — экран и чистое решение о его состоянии: маршрут `app` монтирует
- * страницу, тест проверяет `scheduleScreenState` без рендера. Второго словаря
- * `testID` нет: страница, тест и статический страж читают `SCHEDULE_SCREEN_TEST_IDS`.
+ * Наружу — экран и чистые решения о его состоянии: маршрут `app` монтирует
+ * страницу, тесты проверяют `scheduleScreenState`/`calendarScreenState` без
+ * рендера. Второго словаря `testID` нет: страница, тест и статический страж
+ * читают `SCHEDULE_SCREEN_TEST_IDS` и `CALENDAR_SCREEN_TEST_IDS`.
  */
 
 export {
+  CALENDAR_SCREEN_REQUIRED_TEST_IDS,
+  CALENDAR_SCREEN_TEST_IDS,
+  CALENDAR_SCREEN_TEXTS,
+  calendarScreenState,
   SCHEDULE_SCREEN_TEST_IDS,
   scheduleScreenState,
+  type CalendarScreenInput,
+  type CalendarScreenKind,
+  type CalendarScreenView,
   type ScheduleScreenInput,
   type ScheduleScreenKind,
+  type ScheduleScreenMode,
   type ScheduleScreenView,
 } from './model/scheduleScreenState';
 

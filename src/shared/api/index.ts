@@ -19,18 +19,20 @@ export {
   type ApiClient,
   type ApiClientOptions,
   type GetNoteContentInput,
+  type ListNoteOccurrencesInput,
   type PushSyncCommandsInput,
   type Sleep,
 } from './client';
 export {
   authPaths,
   noteContentPath,
+  occurrencePaths,
   pageQuery,
   projectionPaths,
   realtimeTicketPath,
   syncPaths,
 } from './endpoints';
-export type { PageQuery } from './endpoints';
+export type { OccurrenceRangeQuery, PageQuery } from './endpoints';
 export {
   ApiError,
   isProblemCode,
@@ -88,6 +90,7 @@ export type {
   NoteMetadata,
   NoteMetadataPage,
   Occurrence,
+  OccurrenceListPage,
   OccurrenceMutableFields,
   PasswordAuthInput,
   ProblemDocument,

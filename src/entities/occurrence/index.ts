@@ -1,18 +1,22 @@
 /**
- * Публичный API среза `entities/occurrence` (E7-S4, AC4, AC7; AD-20, AD-50).
+ * Публичный API среза `entities/occurrence` (E7-S4, E7-S6; AD-20, AD-24, AD-40,
+ * AD-50, AD-51).
  *
- * Наружу уходит одна чистая модель: какой `checked` авторитетен для пары «тип
- * заметки + вид расписания», как собрать строки чек-листа из пунктов документа и
- * карты overlay, как получить полную карту после переключения и какие ключи
- * overlay не соответствуют ни одному пункту. Ни Yjs, ни SQL, ни очереди здесь нет:
- * документ читает контентный слой, команду ставит `sync`, а модель только
- * применяет правило AD-20 к тому, что ей дали.
+ * Наружу уходят четыре вещи:
+ * - **модель overlay** (E7-S4): какой `checked` авторитетен для пары «тип
+ *   заметки + вид расписания» и как собрать строки чек-листа;
+ * - **календарь** (E7-S6): диапазон как транспортный параметр, строки за
+ *   диапазон из SQLite, окно `GET /notes/{id}/occurrences` и «сегодня» в
+ *   таймзоне серии;
+ * - **модель списка**: порядок `localDate`, `id`, признак «сегодня»,
+ *   `todayAvailable`, состояние окна и три состояния календаря;
+ * - **UI сущности** и хук: страница не импортирует движки (AD-50), а получает
+ *   готовое представление `useNoteOccurrences`.
  *
- * Почему срез существует до своего экрана. Модель — не UI: её потребитель
- * появляется в E7-S7 (экран occurrence), но правило авторитета обязано быть
- * объявлено там, где ему место по AD-50, — на слое сущности, а не в движке и не в
- * странице. Слияние со страницей запрещено: страница не импортирует движки и не
- * решает, что авторитетно.
+ * Чего здесь нет: ни Yjs, ни SQL по месту, ни второго пути записи occurrence.
+ * Запись окна идёт через публичную функцию движка
+ * (`applyOccurrenceUpsertsInTransaction`), а не через этот срез: сущность
+ * решает «что показать», движок — «что записать» (AR8).
  */
 
 export {
@@ -28,3 +32,64 @@ export {
   type OccurrenceChecklistRow,
   type ResolveOccurrenceChecklistInput,
 } from './model/occurrenceChecklist';
+
+export {
+  isRangeReady,
+  readOccurrenceRange,
+  readStoredRange,
+  WHOLE_RANGE,
+  type OccurrenceRange,
+} from './model/occurrenceRange';
+
+export {
+  resetSeriesTodayCacheForTests,
+  seriesToday,
+  type SeriesTodayFormatFactory,
+  type SeriesTodayFormatter,
+  type SeriesTodayOptions,
+  type SeriesTodayPart,
+} from './model/seriesToday';
+
+export {
+  createAppOccurrenceWindow,
+  createOccurrenceWindow,
+  IDLE_OCCURRENCE_WINDOW,
+  OCCURRENCE_WINDOW_FAILURES,
+  OCCURRENCE_WINDOW_PHASES,
+  type AppOccurrenceWindowInput,
+  type OccurrenceWindowClient,
+  type OccurrenceWindowController,
+  type OccurrenceWindowFailure,
+  type OccurrenceWindowOutcome,
+  type OccurrenceWindowPhase,
+  type OccurrenceWindowPorts,
+  type OccurrenceWindowState,
+} from './model/occurrenceWindow';
+
+export {
+  buildOccurrenceListState,
+  describeOccurrenceStatus,
+  OCCURRENCE_CALENDAR_KINDS,
+  OCCURRENCE_STATUS_LABELS,
+  type OccurrenceCalendarKind,
+  type OccurrenceCalendarRow,
+  type OccurrenceListInput,
+  type OccurrenceListState,
+} from './model/occurrenceListState';
+
+export {
+  createAppNoteOccurrencesController,
+  createNoteOccurrencesController,
+  EMPTY_NOTE_OCCURRENCES_VIEW,
+  useNoteOccurrences,
+  type AppNoteOccurrencesInput,
+  type NoteOccurrencesController,
+  type NoteOccurrencesControllerDeps,
+  type NoteOccurrencesResult,
+  type NoteOccurrencesView,
+  type OccurrenceSessionAuth,
+  type UseNoteOccurrencesOptions,
+} from './model/useNoteOccurrences';
+
+export { OccurrenceList, type OccurrenceListProps } from './ui/OccurrenceList';
+export { OccurrenceRow, type OccurrenceRowProps } from './ui/OccurrenceRow';

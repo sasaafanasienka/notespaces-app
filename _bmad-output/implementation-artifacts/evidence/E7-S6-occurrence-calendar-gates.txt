@@ -1,0 +1,97 @@
+E7-S6 — календарь occurrence и «сегодня» в таймзоне серии
+Evidence сборки (Windows PowerShell 5.1, 2026-11-15, baseline 9f9b1994ac22d40c6bd8493cbc9c6f2b644d2b42)
+
+=== 1. Гейты (все exit 0) ===
+npx tsc --noEmit            -> 0 ошибок
+npx oxlint                  -> Found 0 warnings and 0 errors (471 файл, 97 правил)
+npx steiger ./src           -> No problems found
+npx vitest run              -> Test Files 180 passed (180), Tests 2186 passed (2186)
+npm run ci                  -> exit 0 (typecheck + lint + steiger + vitest)
+
+Baseline (E7-S5: 173 файла / 2094 теста) -> 180 файлов / 2186 тестов:
++7 файлов, +92 теста.
+Разбивка новых: occurrenceRange 8, seriesToday 9, occurrenceWindow 13,
+occurrenceListState 10, useNoteOccurrences 9, calendarScreenState 17,
+occurrenceBoundary 17, раздел occurrences в shared/api/__tests__/client.test.ts 9.
+Переписанных ожиданий нет: в occurrenceChecklist.test.ts (E7-S4) изменён только
+путь импорта (публичный API среза теперь отдаёт UI, а node-тест не разбирает
+react-native); 13 прежних тестов зелёные с теми же утверждениями.
+
+=== 2. Точечные прогоны ===
+npx vitest run src/entities/occurrence              -> 6 файлов / 62 теста, passed
+npx vitest run src/pages/note-schedule              -> 2 файла / 36 тестов, passed
+npx vitest run src/shared/api/__tests__/client.test.ts -> 57 тестов, passed
+npx vitest run src/test/__tests__/occurrenceBoundary.test.ts -> 17 тестов, passed
+npx vitest run src/test/contract                    -> passed (фикстуры sync не переписаны)
+
+=== 3. Страж «диапазон читается строковым BETWEEN» (AC1) ===
+Select-String -Path src\entities\occurrence\model\occurrenceRange.ts -Pattern "local_date|BETWEEN|ORDER BY"
+  line 2:  * Диапазон occurrence: чтение проекции по `local_date` (E7-S6, AC1; ...
+  line 8:  * `WHERE note_id = ? AND local_date BETWEEN ? AND ? ORDER BY local_date ASC, id ASC`
+  line 14: * лексикографически так же, как календарно, поэтому `BETWEEN` включителен с
+  line 50: * `YYYY-MM-DD`, поэтому `BETWEEN` берёт все строки.
+  line 67: * Строки заметки за диапазон включительно, в порядке `local_date ASC, id ASC`.
+
+=== 4. Страж «одно Intl» (AC4) ===
+Select-String -Path src\entities\occurrence\model\seriesToday.ts -Pattern "Intl.DateTimeFormat|formatToParts|timeZone"
+  line 5:  * той зоне, в которой сервер материализует серию. Ровно один `Intl.DateTimeFormat`
+  line 7:  * `formatToParts` дают три части, из которых складывается `YYYY-MM-DD`;
+  line 36: /** Минимум `Intl.DateTimeFormat`, который нужен: `formatToParts` от timestamp. */
+  line 38: formatToParts(instant: number): readonly SeriesTodayPart[];
+  line 67: new Intl.DateTimeFormat('en-US', {
+  line 68: timeZone,
+  line 169: parts = formatter.formatToParts((options.now ?? Date.now)());
+Вызовов конструктора ровно один (проверено тестом occurrenceBoundary: /new Intl\.DateTimeFormat\(/ -> 1).
+
+=== 5. Страж «нет Date и таймзоны устройства» (AC5) — пусто ===
+Select-String -Path src\entities\occurrence -Pattern "getTimezoneOffset|toLocaleDateString|new Date\(|getDate\(|getMonth\(" -Include *.ts,*.tsx
+  (пусто)
+
+=== 6. Окно пишет через движок (AC2) ===
+Select-String -Path src\entities\occurrence\model\occurrenceWindow.ts -Pattern "listNoteOccurrences|withExclusiveTransaction|applyOccurrence"
+  line 7:   * (`applyOccurrenceUpsertsInTransaction` — тот же путь записи, что у страницы
+  line 32:  applyOccurrenceUpsertsInTransaction,
+  line 281: listNoteOccurrences(input: {
+  line 298: * одну эксклюзивную транзакцию движка (`withExclusiveTransaction` живёт внутри
+  line 299: * `applyOccurrenceUpsertsInTransaction`, ...
+  line 310: const page = await input.client.listNoteOccurrences({
+  line 321: apply: (payload) => applyOccurrenceUpsertsInTransaction(input.driver, payload),
+
+Select-String -Path src\shared\api\endpoints.ts,src\shared\api\client.ts -Pattern "occurrences|listNoteOccurrences"
+  endpoints.ts:85, endpoints.ts:112, client.ts:173, client.ts:181, client.ts:283,
+  client.ts:298, client.ts:837, client.ts:1412, client.ts:1413
+
+=== 7. Слои (AD-50) — пусто ===
+Select-String -Path src\pages\note-schedule -Pattern "shared/lib|heroui-native" -Include *.ts,*.tsx
+  (пусто)
+
+=== 8. Границы без diff — пусто ===
+git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+  (пусто)
+git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+  (пусто)
+
+=== 9. Точечные стражи, которые теперь живут в тестах ===
+occurrenceBoundary.test.ts (17 тестов):
+  - 9 testID AC7 объявлены словарём и все девять используются разметкой;
+  - литералов testID в срезах нет;
+  - нет Date.parse / new Date( / toISOString / occ:v1: / getTimezoneOffset /
+    toLocaleDateString / getDate( / getMonth( / getFullYear(;
+  - ровно один вызов new Intl.DateTimeFormat и есть formatToParts/timeZone;
+  - occurrenceRange документирует local_date/BETWEEN/ORDER BY;
+  - нет rrule/date-fns/react-native-calendars/react-native-webview/NetInfo;
+  - окно зовёт applyOccurrenceUpsertsInTransaction, своего SQL в срезе нет;
+  - срез не занимает второй push/pull (нет pullPages/runPush/pushSyncCommands/
+    writeSyncStateInTransaction) — AD-30;
+  - страница не импортирует shared/lib, heroui-native, widgets и внутренности
+    @/entities/occurrence/*; срез не импортирует другие срезы и верхние слои;
+  - нет heroui-native/StyleSheet.create/hex вне shared/ui; pages и widgets без
+    shared/lib.
+
+=== 10. Числа отчёта ===
+occurrencePaths.list -> /notes/{id}/occurrences?from=…&to=… (оба обязательны)
+фаз окна 4 (idle|loading|ready|error), причин отказа 6
+состояний календаря 3 (calendar|calendar-empty|calendar-no-schedule)
+testID календаря 9, прежних testID экрана расписания 14 (не изменены)
+новых зависимостей 0; миграций 0; новых колонок 0
+диф: 27 файлов, +4365 / -113 до патчей саморевью; после патчей — см. коммит
