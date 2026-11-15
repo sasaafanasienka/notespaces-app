@@ -152,6 +152,28 @@ export default defineConfig([
   },
   {
     /*
+     * AD-50, E7-S5: три среза экрана расписания — `entities/schedule` (модель и
+     * UI подтверждённого расписания), `features/edit-schedule` (жест сохранения и
+     * удаления) и `pages/note-schedule` (сам экран). У каждого ровно один
+     * потребитель — страница, поэтому `fsd/insignificant-slice` предлагает
+     * «слить срез со страницей». Слить нельзя: страница не имеет права
+     * импортировать движки `shared/lib` (правило `local/pages-no-shared-lib`
+     * ниже), а `entities/schedule` обязан читать `schedules` и outbox, то есть
+     * именно то, что странице запрещено. Исключение — на три среза, а не на
+     * слои `entities`/`features`/`pages`: у второго потребителя правило
+     * вернётся как обычно.
+     */
+    files: [
+      'src/entities/schedule/**',
+      'src/features/edit-schedule/**',
+      'src/pages/note-schedule/**',
+    ],
+    rules: {
+      'fsd/insignificant-slice': 'off',
+    },
+  },
+  {
+    /*
      * AD-50, E6-S8 AC6: `features/create-note` и `features/delete-note` —
      * действия пользователя, и их потребитель ровно один: экран списка. Правило
      * `fsd/insignificant-slice` предлагает слить их со страницей, но это прямо

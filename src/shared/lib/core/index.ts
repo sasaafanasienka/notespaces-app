@@ -8,6 +8,7 @@ export {
   createUlid,
   createUlidGenerator,
   ULID_LENGTH,
+  ULID_PATTERN,
   type RandomBytesSource,
   type UlidOptions,
 } from './ulid';

@@ -133,6 +133,12 @@ function SessionGate() {  const { needsSignIn, restoring } = useSession();
             состояниях, что и список — `AUTHENTICATED`/`DEGRADED`, — потому что
             `needsSignIn` истинно только для `REJECTED`/`LOGGED_OUT` (AD-36). */}
         <Stack.Screen name="note/[noteId]" />
+        {/* Расписание заметки (E7-S5, AC6): вложенный маршрут того же экрана,
+            в той же защищённой группе и с тем же условием. Имя `note/[noteId]`
+            не меняется: файл заметки остаётся `app/note/[noteId].tsx`, а новый
+            экран добавлен каталогом, поэтому `Stack.Protected` не ослаблен и
+            второй маршрут не открывает доступа без сессии. */}
+        <Stack.Screen name="note/[noteId]/schedule" />
         <Stack.Screen name="dev-seed" />
         <Stack.Screen name="dev-content" />
       </Stack.Protected>

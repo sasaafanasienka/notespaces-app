@@ -1,0 +1,13 @@
+
+=== 9. Итоговые гейты после саморевью (все команды — exit 0) ===
+npx tsc --noEmit            -> 0 ошибок
+npx oxlint                  -> Found 0 warnings and 0 errors (456 файлов, 97 правил)
+npx steiger ./src           -> No problems found
+npx vitest run              -> Test Files 172 passed (172), Tests 2087 passed (2087)
+npm run ci                  -> exit 0 (typecheck + lint + steiger + vitest)
+
+Baseline (141a5554…, evidence E7-S4: 164 файла / 1956 тестов) -> 172 файла / 2087 тестов:
++8 файлов, +131 тест. Старые ожидания не переписаны ни одного: все прежние тесты зелёные.
+Разбивка новых файлов: recurrenceForm 32, scheduleIntent 10, scheduleState 16,
+scheduleSummary 13, editScheduleState 14, scheduleScreenState 19,
+scheduleBoundary 18, recurrenceFixtures 9.

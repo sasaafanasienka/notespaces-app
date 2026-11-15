@@ -120,21 +120,46 @@ interface NoteRow {
  * в `Date` (AD-14), поэтому «31 февраля» отвергнет сервер, а не локальный расчёт.
  * ULID-шаблон живёт в `core/ulid` — он один на клиент.
  */
-const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+export const SCHEDULE_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
-/** Допустимые частоты и дни недели — ровно enum контракта. */
-const FREQUENCIES: readonly string[] = ['DAILY', 'WEEKLY', 'MONTHLY'];
-const WEEKDAYS: readonly string[] = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+/**
+ * Допустимые частоты и дни недели — ровно enum контракта.
+ *
+ * Экспортируются, потому что форма расписания на экране (E7-S5) обязана проверять те
+ * же значения: второй список в `entities/schedule` разошёлся бы с контрактом молча.
+ */
+export const RECURRENCE_FREQUENCIES: readonly string[] = ['DAILY', 'WEEKLY', 'MONTHLY'];
+export const RECURRENCE_WEEKDAYS: readonly string[] = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+
+/**
+ * Числа контракта в одном месте (1.1.0): `timezone` — 1…64 символа, `interval` —
+ * 1…365, `Recurrence.end.count` — 1…10000.
+ *
+ * Экспорт, а не копия: экран проверяет ту же форму, и второй литерал запрещён
+ * (Приложение A `epics.md`). Значения не меняются — это те же числа, что были
+ * приватными константами ниже.
+ */
+export const SCHEDULE_VALUE_LIMITS = {
+  timezoneMinLength: 1,
+  timezoneMaxLength: 64,
+  intervalMin: 1,
+  intervalMax: 365,
+  countMin: 1,
+  countMax: 10_000,
+} as const;
+
+const FREQUENCIES: readonly string[] = RECURRENCE_FREQUENCIES;
+const WEEKDAYS: readonly string[] = RECURRENCE_WEEKDAYS;
 
 /** Минимальная и максимальная длина `timezone` (контракт: 1…64). */
-const TIMEZONE_MIN_LENGTH = 1;
-const TIMEZONE_MAX_LENGTH = 64;
+const TIMEZONE_MIN_LENGTH = SCHEDULE_VALUE_LIMITS.timezoneMinLength;
+const TIMEZONE_MAX_LENGTH = SCHEDULE_VALUE_LIMITS.timezoneMaxLength;
 
 /** Границы `Recurrence.interval` и `Recurrence.end.count` (контракт). */
-const INTERVAL_MIN = 1;
-const INTERVAL_MAX = 365;
-const COUNT_MIN = 1;
-const COUNT_MAX = 10_000;
+const INTERVAL_MIN = SCHEDULE_VALUE_LIMITS.intervalMin;
+const INTERVAL_MAX = SCHEDULE_VALUE_LIMITS.intervalMax;
+const COUNT_MIN = SCHEDULE_VALUE_LIMITS.countMin;
+const COUNT_MAX = SCHEDULE_VALUE_LIMITS.countMax;
 
 /** Отказ «значение вне формы»: имя поля, без значения (AD-39). */
 function invalid(field: string): never {
@@ -221,7 +246,7 @@ function assertRecurrence(recurrence: Recurrence): void {
   if (hasUntilDate) {
     const untilDate = end['untilDate'];
 
-    if (typeof untilDate !== 'string' || !DATE_PATTERN.test(untilDate)) {
+    if (typeof untilDate !== 'string' || !SCHEDULE_DATE_PATTERN.test(untilDate)) {
       invalid('recurrence.end.untilDate');
     }
 
@@ -248,7 +273,7 @@ export function assertScheduleValue(schedule: ScheduleValue): void {
 
   const startDate = value['startDate'];
 
-  if (typeof startDate !== 'string' || !DATE_PATTERN.test(startDate)) {
+  if (typeof startDate !== 'string' || !SCHEDULE_DATE_PATTERN.test(startDate)) {
     invalid('startDate');
   }
 

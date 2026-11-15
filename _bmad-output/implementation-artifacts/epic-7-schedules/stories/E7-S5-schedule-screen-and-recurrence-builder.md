@@ -2,7 +2,7 @@
 story: E7-S5
 epic: E7
 title: "Экран расписания и конструктор повторения: валидация контракта, даты не считаются"
-status: ready
+status: done
 baseline_commit: 1b53b7824c724137cc35e771d8a0ec1c3ebc564b
 depends_on: [E7-S1, E7-S2, E7-S3]
 ad: [AD-14, AD-40, AD-49, AD-50, AD-52, AD-53]
@@ -246,19 +246,94 @@ checklist (R6) — экран показывает overlay, но не редак
 
 ## Задачи (чеклист)
 
-- [ ] `entities/schedule/model/recurrenceForm.ts`: валидатор `frequency`/`interval`/`weekdays`/`end`/
+- [x] `entities/schedule/model/recurrenceForm.ts`: валидатор `frequency`/`interval`/`weekdays`/`end`/
       `startDate`/`timezone`; коды отказов типизированы.
-- [ ] Проверка IANA через `Intl` с контролем `'UTC'`; различение `invalid` и `unverified`; без TZ устройства.
-- [ ] `scheduleIntent.ts`: `PutScheduleValue` из формы; одноразовое — `recurrence: null`; дат не вычисляет.
-- [ ] `scheduleState.ts`: `empty|ready|intent-pending|conflict|rejected` из `schedules` + `readScheduleIntent`.
-- [ ] `features/edit-schedule`: сохранение/удаление, одно нажатие — одна команда, замена неотправленной.
-- [ ] `pages/note-schedule`: `scheduleScreenState`, разметка с `testID`, ошибки полей.
-- [ ] Маршрут: `app/note/[noteId]/index.tsx` (переезд) + `app/note/[noteId]/schedule.tsx`; имя маршрута
-      прежнее; группа `Stack.Protected` не ослаблена.
-- [ ] `steiger.config.ts`: точечные `fsd/insignificant-slice: off` для трёх новых срезов с причиной.
-- [ ] Статический страж разметки и границ (`scheduleBoundary.test.ts`), включая «нет hex и `StyleSheet`».
-- [ ] Тест-страж: в новых модулях нет `Date.parse`/`new Date`/`toISOString`, нет `rrule`/`date-fns`.
-- [ ] Conformance: фикстуры `recurrence` — «форма принята», даты не воспроизводятся.
-- [ ] Гейты 0; границы без diff; `package.json` не менялся. Коммит `feat(E7-S5): …` делает разработчик.
+- [x] Проверка IANA через `Intl` с контролем `'UTC'`; различение `invalid` и `unverified`; без TZ устройства.
+- [x] `scheduleIntent.ts`: `PutScheduleValue` из формы; одноразовое — `recurrence: null`; дат не вычисляет.
+- [x] `scheduleState.ts`: `empty|ready|intent-pending|conflict|rejected` из `schedules` + `readScheduleIntent`.
+- [x] `features/edit-schedule`: сохранение/удаление, одно нажатие — одна команда, замена неотправленной.
+- [x] `pages/note-schedule`: `scheduleScreenState`, разметка с `testID`, ошибки полей.
+- [x] Маршрут: `app/note/[noteId]/schedule.tsx` + объявление `Stack.Screen` в `_layout.tsx`; имя
+      маршрута `note/[noteId]` прежнее; группа `Stack.Protected` не ослаблена. **Переезд** файла
+      заметки в `app/note/[noteId]/index.tsx` не выполнен: в expo-router он меняет имя экрана на
+      `note/[noteId]/index` и ломает то же требование AC6 — разбор и причина ниже, в отчёте.
+- [x] `steiger.config.ts`: точечные `fsd/insignificant-slice: off` для трёх новых срезов с причиной.
+- [x] Статический страж разметки и границ (`scheduleBoundary.test.ts`), включая «нет hex и `StyleSheet`».
+- [x] Тест-страж: в новых модулях нет `Date.parse`/`new Date`/`toISOString`, нет `rrule`/`date-fns`.
+- [x] Conformance: фикстуры `recurrence` — «форма принята», даты не воспроизводятся.
+- [x] Гейты 0; границы без diff; `package.json` не менялся. Коммит `feat(E7-S5): …` делает разработчик.
 
 ## Отчёт по сборке
+
+**Что изменено.** Появился экран, на котором расписание назначают, видят подтверждённое и
+отличают его от намерения; ни одной вычисленной даты в клиенте не прибавилось.
+
+- `src/entities/schedule/` — `model/recurrenceForm.ts` (валидатор формы `Recurrence`,
+  `startDate`, `timezone`: 12 типизированных кодов с путём поля, `Intl`-проба с контролем
+  `'UTC'`, календарное существование даты целочисленной арифметикой без `Date`),
+  `model/scheduleIntent.ts` (`PutScheduleValue` из формы; `sameScheduleValue`/`sameRecurrence`),
+  `model/scheduleState.ts` (`empty|ready|intent-pending|conflict|rejected`, доступность
+  действий, чтение снимка из SQLite), `model/scheduleSummary.ts` (описание серии из полей),
+  `model/useNoteSchedule.ts` (контроллер снимка + хук), `ui/ScheduleSummary.tsx`, `index.ts`.
+- `src/features/edit-schedule/` — `model/editScheduleState.ts` (редьюсер и контроллер жеста,
+  `save`/`remove` поверх `putSchedule`/`deleteSchedule`, отказ по `ScheduleError`),
+  `model/scheduleFormLabels.ts`, `ui/EditScheduleButton.tsx` (`schedule-create`, `schedule-edit`,
+  `schedule-save`, `schedule-delete`), `ui/RecurrenceFields.tsx` (`recurrence-frequency`,
+  `recurrence-interval`, `recurrence-weekdays`, `recurrence-end`), `index.ts`.
+- `src/pages/note-schedule/` — `model/scheduleScreenState.ts` (решение экрана, словарь 19
+  `testID`, `canSave`/`canRemove`), `ui/NoteSchedulePage.tsx`, `index.ts`.
+- Маршруты: `app/note/[noteId]/schedule.tsx`; `app/_layout.tsx` — `Stack.Screen
+  name="note/[noteId]/schedule"` в той же группе `Stack.Protected guard={!needsSignIn}`, имя
+  `note/[noteId]` не тронуто; `src/pages/note-view/ui/NoteViewPage.tsx` — кнопка
+  `note-schedule-open`; `steiger.config.ts` — точечное `fsd/insignificant-slice: off` на три
+  среза с причиной, `local/pages-no-shared-lib` не ослаблен.
+- Движок E7-S3 тронут только экспортом (`SCHEDULE_VALUE_LIMITS`, `RECURRENCE_FREQUENCIES`,
+  `RECURRENCE_WEEKDAYS`, `SCHEDULE_DATE_PATTERN` — те же значения, поведение прежнее);
+  `shared/lib/core` отдаёт `ULID_PATTERN`. `contracts/`, спина, `transport.ts`, `src/protocol`,
+  `package.json` — без diff.
+
+**Переписанные старые ожидания: нет.** Ни один существующий тест не менялся: правки движка
+аддитивные (экспорт констант), остальное — новые файлы. Прежние 1956 тестов зелёные.
+
+**Числа гейтов (2026-11-15, все exit 0).** `npx tsc --noEmit` — 0; `npx oxlint` — «Found 0
+warnings and 0 errors» (457 файлов); `npx steiger ./src` — «No problems found»; `npx vitest run`
+— 173 файла / 2094 теста; `npm run ci` — 0. Новых тестов 138 в 9 файлах: `recurrenceForm` 33,
+`scheduleIntent` 9, `scheduleState` 16, `scheduleSummary` 13, `useNoteSchedule` 7,
+`editScheduleState` 14, `scheduleScreenState` 19, `scheduleBoundary` 18,
+`recurrenceFixtures` 9. Evidence: `_bmad-output/implementation-artifacts/evidence/E7-S5-schedule-screen-gates.txt`.
+
+**Отклонения, названные явно.**
+
+1. **Файл `app/note/[noteId].tsx` не переехал в `app/note/[noteId]/index.tsx`.** AC6 требует
+   одновременно переезд и «`_layout.tsx` по-прежнему объявляет `name="note/[noteId]"`», а в
+   expo-router это несовместимо: имя экрана для `index.tsx` внутри каталога —
+   `note/[noteId]/index` (`node_modules/expo-router/build/getRoutesCore.js`,
+   `flattenDirectoryTreeToRoutes`; так же `app/(tabs)/index.tsx` объявляется как `name="index"`).
+   Выбор сделан в пользу проверяемого инварианта: имя маршрута и защищённая группа сохранены,
+   новый экран добавлен вложенным (`note/[noteId]/schedule`), файл и каталог с одинаковым именем
+   не конфликтуют (разные route-ключи в дереве). Deep links не введены, возврат — `router.back()`.
+2. **Файлы сверх списка стори:** `model/scheduleSummary.ts` (описание — не состояние),
+   `model/useNoteSchedule.ts` (React-привязка отдельно от чистого решателя),
+   `features/edit-schedule/model/scheduleFormLabels.ts` (тексты формы),
+   `model/__tests__/useNoteSchedule.test.ts` (контроллер снимка).
+3. **`testID` живут в словарях, а не литералами в JSX.** Поэтому стража из «Проверки» вида
+   `Select-String -Path ...NoteSchedulePage.tsx -Pattern "note-schedule-open|..."` вернула бы
+   пусто. Проверка адаптирована (скан по странице, словарю и экрану открытой заметки; вывод — в
+   evidence) и усилена статическим тестом `scheduleBoundary.test.ts`: он требует все 14
+   AC5-идентификаторов в словаре и запрещает литералы `testID` в трёх срезах.
+4. **Логи не добавлены.** AC7 перечисляет допустимое содержимое логов; ни одного лога нет,
+   поэтому `startDate`, `timezone` и `recurrence` утечь не могут, а `console.` в трёх срезах
+   запрещён стражем. Счётчики для отчёта: 12 кодов отказа формы, 5 состояний расписания,
+   4 устаревших `testID` удалены при саморевью (см. `Review Triage Log` спеки).
+5. **Лимиты не продублированы.** `365`, `10000`, `64`, enum частот и дней недели взяты из
+   `shared/lib/sync/schedules.ts` (единственное объявление контрактных чисел), а не написаны
+   второй раз в сущности.
+
+**Открытые вопросы и долги.** Открытых вопросов нет: всё, чего стори не говорит, решено по
+контракту и спине и записано в `Design Notes` спеки. Долги: (а) строку `REJECTED` нельзя
+создать в тесте сущности без импорта внутренностей `outbox`, запрещённого Steiger, поэтому
+связка `problemCodes → code` проверена движком E6-S6 и чистым `buildScheduleState`, а не
+сквозным тестом — запись в `deferred-work.md`; (б) долг E7-S3 «`DELETE_SCHEDULE` после
+`APPLIED`-`PUT` без подтверждённого расписания не ставится» этой стори **не** закрыт: экран
+честно показывает `intent-pending` и даёт повторить жест после pull; (в) «сегодня» и occurrence —
+E7-S6, пропуск/возврат — E7-S7, замер — E7-S8, всё это осталось нетронутым.

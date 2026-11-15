@@ -17,6 +17,7 @@
  * делает, — читает снимок и зовёт `retry` по кнопке.
  */
 
+import { useRouter } from 'expo-router';
 import { ScrollView } from 'react-native';
 import { useEffect, useRef } from 'react';
 
@@ -28,7 +29,7 @@ import {
   useOpenNote,
 } from '@/entities/note';
 import { sessionAuth, useSession } from '@/entities/session';
-import { Box, Screen, Text } from '@/shared/ui';
+import { Box, Button, Screen, Text } from '@/shared/ui';
 import { EditorHost } from '@/widgets/editor-host';
 
 import { logNoteConnection, logNoteViewOpened } from '../model/noteViewDiagnostics';
@@ -50,6 +51,7 @@ export type NoteViewPageProps = {
  */
 export function NoteViewPage({ noteId }: NoteViewPageProps) {
   const session = useSession();
+  const router = useRouter();
 
   const note = useOpenNote({
     noteId,
@@ -125,7 +127,24 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
   return (
     <Screen testID="note-view-screen">
       <Box padding="md" gap="sm">
-        <Box className="flex-row justify-end" align="center">
+        <Box className="flex-row justify-between items-center" gap="sm">
+          {/*
+            Переход на расписание (E7-S5, AC6). Кнопка есть у открытой заметки, а
+            не у списка: расписание принадлежит заметке, и вернуться из него нужно
+            штатным `back`. Маршрут вложенный (`/note/<id>/schedule`), поэтому
+            существующий `note/[noteId]` не меняется и глубокие ссылки не
+            вводятся.
+          */}
+          <Button
+            size="sm"
+            onPress={() => {
+              router.push('/note/' + noteId + '/schedule');
+            }}
+            testID="note-schedule-open"
+            accessibilityLabel="Открыть расписание заметки"
+          >
+            Расписание
+          </Button>
           <NoteConnectionBadge
             status={note.connection}
             label={view.connectionLabel}
