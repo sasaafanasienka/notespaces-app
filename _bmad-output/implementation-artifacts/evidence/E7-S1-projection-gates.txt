@@ -1,0 +1,109 @@
+E7-S1 — доказательство проекции: миграции v6/v7, репозитории, wipe
+====================================================================
+Стенд: Windows, PowerShell 5.1, node v22.23.4, npm 10.9.9, npx vitest 5.1.0.
+Все команды запущены в C:\DIY\notespaces\notespaces-app, вывод — дословный.
+Baseline на входе стори (HEAD): 2ae7f17befcbe11b4ca2b87bbdacd324b70191a4
+(во frontmatter стоит baseline_commit нарезки 1b53b78 — он не перезаписывался).
+Сети нет: globalThis.fetch и WebSocket бросают (src/test/setup.ts); WebView не поднимается.
+Таблицы: schedules и occurrences добавляют схемы v6/v7 ПОСЛЕ прогона ревью-патчей.
+
+[1] npx tsc --noEmit
+(вывод пуст)
+exit 0
+
+[2] npx oxlint
+Found 0 warnings and 0 errors.
+exit 0
+
+[3] npx steiger ./src
+√ No problems found!
+exit 0
+
+[4] npx vitest run src/shared/lib/storage
+Test Files  8 passed (8) | Tests  105 passed (105) | Duration  3.75s (tests 95%, transform 2%, import 1%, setup 1%)
+
+[5] npx vitest run src/shared/lib/storage/repositories
+Test Files  3 passed (3) | Tests  57 passed (57) | Duration  2.28s (tests 95%, transform 2%, import 1%, setup 1%)
+
+[6] npx vitest run src/shared/lib/session/__tests__/wipe.test.ts
+Test Files  1 passed (1) | Tests  5 passed (5) | Duration  623ms (tests 48%, transform 29%, import 19%, setup 2%, worker 1%)
+
+[7] npx vitest run
+Test Files  159 passed (159) | Tests  1780 passed (1780) | Duration  8.98s (tests 65%, import 22%, transform 8%, setup 4%, worker 2%)
+
+[8] npm run ci (typecheck + lint + steiger + test)
+exit 0; хвост вывода:
+
+    Isolate  159 workers spawned · ~352ms startup each (spawn + environment, per file)
+             at least ~2.59s faster with isolate: false — reuses workers across files instead of one per file
+
+[9] Схема v6/v7 — из самих миграций
+0006_schedules.ts:71: CREATE TABLE schedules (
+0006_schedules.ts:80: CREATE INDEX idx_schedules_note
+0006_schedules.ts:86: version: 6,
+0006_schedules.ts:87: name: 'schedules',
+0007_occurrences.ts:73: CREATE TABLE occurrences (
+0007_occurrences.ts:85: CREATE INDEX idx_occurrences_note_date
+0007_occurrences.ts:91: version: 7,
+0007_occurrences.ts:92: name: 'occurrences',
+
+[10] Реестр миграций
+index.ts:16: import { migration as migration0006 } from './0006_schedules';
+index.ts:17: import { migration as migration0007 } from './0007_occurrences';
+index.ts:34: migration0006,
+index.ts:35: migration0007,
+index.ts:39: export const LATEST_SCHEMA_VERSION: number = MIGRATIONS.reduce(
+
+[11] AC3: в путях записи и чтения нет разбора и форматирования даты
+Select-String -Path src\shared\lib\storage\repositories\*.ts -Pattern "Date.parse|new Date|toISOString|toLocaleDateString"
+OK: совпадений нет (страж AC3 пуст)
+
+[12] AC4: литерал occ:v1: во всём src (разрешён только тестам и будущему валидатору)
+src\shared\lib\session\__tests__\wipe.test.ts:154
+src\shared\lib\storage\migrations\__tests__\migrations.test.ts:649
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:40
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:79
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:98
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:102
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:108
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:112
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:117
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:130
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:131
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:139
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:140
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:141
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:142
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:257
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:263
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:277
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:386
+src\shared\lib\storage\repositories\__tests__\occurrencesRepository.test.ts:394
+src\shared\lib\sync\__tests__\pullSupport.ts:253
+src\shared\lib\sync\__tests__\pullSupport.ts:257
+
+[13] AC6: SESSION_SCOPED_TABLES
+export const SESSION_SCOPED_TABLES = [
+  'notes',
+  'yjs_snapshot',
+  'yjs_updates',
+  'sync_state',
+  'outbox',
+  'access_revocations',
+  'schedules',
+  'occurrences',
+] as const;
+
+
+[14] Границы без diff
+git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+(пусто)
+git status --porcelain (те же пути)
+(пусто)
+
+[15] Ревью
+Субагенты недоступны (глубина делегирования исчерпана) — три слоя пройдены саморевью по
+review-prompts/*; находки и вердикты — в «## Review Triage Log» стори.
+Патчи после ревью: анти-вакуумные проверки статических стражей; checklistState отсутствует, а не null;
+тест атомарности wipe (падение второго DELETE откатывает всё); снят лишний export двух констант колонок.
+Отложено: purge.ts для SCHEDULE/OCCURRENCE — записано в deferred-work.md, закрывается AC E7-S2.

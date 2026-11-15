@@ -21,6 +21,8 @@ import {
 import {
   insertMany,
   type Db,
+  type SqlDriver,
+  type SqlValue,
 } from '@/shared/lib/storage';
 import { fenceNotes, isNoteFenced, resetFenceForTests } from '@/shared/lib/content';
 import { createSessionApi } from '@/shared/lib/session/api';
@@ -55,6 +57,30 @@ async function countRows(database: Db, table: string): Promise<number> {
   return rows[0]?.total ?? 0;
 }
 
+/**
+ * Драйвер, у которого второй `DELETE` падает внутри той же эксклюзивной
+ * транзакции. Нужен, чтобы доказать: wipe — одна транзакция, а не цикл
+ * независимых удалений (AC6).
+ */
+function failingSecondDelete(driver: SqlDriver, onFailure: () => void): SqlDriver {
+  let deletes = 0;
+
+  return {
+    exec: (sql: string) => driver.exec(sql),
+    run: async (sql: string, params?: readonly SqlValue[]) => {
+      deletes += 1;
+      if (deletes === 2) {
+        onFailure();
+        throw new Error('injected wipe failure');
+      }
+      await driver.run(sql, params);
+    },
+    getAll: <T>(sql: string, params?: readonly SqlValue[]) => driver.getAll<T>(sql, params),
+    withExclusiveTransaction: <T>(task: (tx: SqlDriver) => Promise<T>) =>
+      driver.withExclusiveTransaction((tx) => task(failingSecondDelete(tx, onFailure))),
+  };
+}
+
 describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
   it('includes yjs_updates and the revocation marker in the session-scoped tables', () => {
     expect(SESSION_SCOPED_TABLES).toEqual([
@@ -64,6 +90,8 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
       'sync_state',
       'outbox',
       'access_revocations',
+      'schedules',
+      'occurrences',
     ]);
   });
 
@@ -110,6 +138,30 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
       'INSERT INTO access_revocations (workspace_id, authorization_generation, purged_at) VALUES (?, ?, ?)',
       ['workspace-1', 8, 1_760_000_000_000],
     );
+    // Расписание и его occurrence — проекция подтверждённого (E7-S1, AC6):
+    // после logout на устройстве не должно остаться чужих дат серии.
+    await database.driver.run(
+      `INSERT INTO schedules (id, note_id, generation, start_date, timezone, recurrence)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      ['schedule-1', 'note-1', 2, '2026-10-25', 'Pacific/Kiritimati', '{"frequency":"DAILY","interval":2}'],
+    );
+    await database.driver.run(
+      `INSERT INTO occurrences (
+        id, note_id, schedule_id, note_type, schedule_kind,
+        local_date, status, checklist_state, version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        'occ:v1:01KSCHEDULE00000000000000A:2:2026-10-25',
+        'note-1',
+        'schedule-1',
+        'CHECKLIST',
+        'RECURRING',
+        '2026-10-25',
+        'SKIPPED',
+        '{"01KITEM":true}',
+        3,
+      ],
+    );
     const fencedNoteId = 'note-1';
     fenceNotes([fencedNoteId]);
     expect(isNoteFenced(fencedNoteId)).toBe(true);
@@ -122,12 +174,14 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
     expect(await countRows(database, 'sync_state')).toBe(0);
     expect(await countRows(database, 'outbox')).toBe(0);
     expect(await countRows(database, 'access_revocations')).toBe(0);
+    expect(await countRows(database, 'schedules')).toBe(0);
+    expect(await countRows(database, 'occurrences')).toBe(0);
     // Fence сбрасывается вместе с маркером: иначе после входа другого
     // пользователя workspace остался бы запертым без строки-доказательства.
     expect(isNoteFenced(fencedNoteId)).toBe(false);
   });
 
-  it('leaves the schema and the six user tables in place after a wipe', async () => {
+  it('leaves the schema and the eight user tables in place after a wipe', async () => {
     const database = await openTestDatabase();
     db = database;
 
@@ -140,12 +194,53 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
     expect(tables.map(({ name }) => name)).toEqual([
       'access_revocations',
       'notes',
+      'occurrences',
       'outbox',
+      'schedules',
       'sync_state',
       'yjs_snapshot',
       'yjs_updates',
     ]);
-    expect(database.schemaVersion).toBe(5);
+    expect(database.schemaVersion).toBe(7);
+  });
+
+  it('wipes in one exclusive transaction: a failure leaves every row in place (AC6)', async () => {
+    const database = await openTestDatabase();
+    db = database;
+
+    await insertMany(database.driver, [
+      {
+        id: 'note-1',
+        workspaceId: 'workspace-1',
+        type: 'TEXT',
+        lifecycle: 'READY',
+        noteGeneration: 1,
+        version: 1,
+        updatedAt: '2026-11-15T00:00:00.000Z',
+      },
+    ]);
+    await database.driver.run(
+      `INSERT INTO schedules (id, note_id, generation, start_date, timezone, recurrence)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      ['schedule-1', 'note-1', 1, '2026-10-25', 'Pacific/Kiritimati', null],
+    );
+    fenceNotes(['note-1']);
+
+    let failureReached = false;
+    const driver = failingSecondDelete(database.driver, () => {
+      failureReached = true;
+    });
+
+    await expect(wipeSessionData({ driver })).rejects.toThrow('injected wipe failure');
+
+    // Второй `DELETE` действительно упал внутри транзакции…
+    expect(failureReached).toBe(true);
+    // …и откатил первый: полустёртого пользователя не существует.
+    expect(await countRows(database, 'notes')).toBe(1);
+    expect(await countRows(database, 'schedules')).toBe(1);
+    // Fence сбрасывается только после успеха (AD-37): при откате запрет записи
+    // в отозванный workspace обязан остаться в силе.
+    expect(isNoteFenced('note-1')).toBe(true);
   });
 });
 

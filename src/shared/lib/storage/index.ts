@@ -1,13 +1,21 @@
 /**
  * Публичный API среза `shared/lib/storage` (AC1, AD-50).
  *
- * Наружу уходят только открытие базы, контракт драйвера и шесть функций
- * репозитория заметок — всё, что нужно списку, сиду, выгрузке проекции с сервера
- * (E2-S3) и окну prefetch (E2-S5: `listByIds`, `listAfter`). Ни `expo-sqlite`, ни
- * конкретный драйвер не протекают.
+ * Наружу уходят только открытие базы, контракт драйвера, шесть функций
+ * репозитория заметок и три функции чтения расписаний и occurrence — всё, что
+ * нужно списку, сиду, выгрузке проекции с сервера (E2-S3), окну prefetch (E2-S5:
+ * `listByIds`, `listAfter`) и экранам расписания (E7-S5/S6: `readScheduleByNote`,
+ * `listOccurrencesInRange`, `readOccurrence`). Ни `expo-sqlite`, ни конкретный
+ * драйвер не протекают.
  * Драйвер для тестов (`db/nodeDriver`) здесь сознательно отсутствует — он
  * тянет `node:sqlite`, которого нет в runtime Expo, и Metro не должен увидеть
  * этот импорт; тесты берут его по прямому пути.
+ *
+ * Формы строк (`ScheduleRow`, `OccurrenceRow`) и маппинг наружу не выходят: это
+ * деталь SQLite. Наружу идёт `OccurrenceRecord` — occurrence контракта с
+ * enum'ами, расширенными до строки, чтобы незнакомое значение сервера
+ * дочиталось как есть (AD-38). `Schedule` — контрактный тип, его вызывающий
+ * берёт из `shared/api`: второй двери к той же форме срез не открывает.
  *
  * Своей точки входа у сида (`./seed`) нет в этом файле намеренно: dev-сид —
  * не часть production-поверхности хранилища, его подключает только маршрут
@@ -32,6 +40,12 @@ export {
   type ProjectionWriteOutcome,
   type TombstoneInput,
 } from './repositories/notesRepository';
+export {
+  listOccurrencesInRange,
+  readOccurrence,
+  type OccurrenceRecord,
+} from './repositories/occurrencesRepository';
+export { readScheduleByNote } from './repositories/schedulesRepository';
 export {
   UNSUPPORTED,
   type CountNotesOptions,

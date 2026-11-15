@@ -466,13 +466,18 @@ describe('AC8: ни колонки-флага, ни миграции', () => {
     ]);
   });
 
-  it('adds no migration file', () => {
+  it('adds no migration file for the delete set row', () => {
     // Список миграций — часть схемы: новая строка здесь означала бы, что DS-строка
     // получила колонку или таблицу, а этого поправка AD-34 не требует.
     // `0004_outbox.ts` — миграция очереди намерения (E6-S2, AD-29): она не трогает
     // `yjs_updates` (шесть колонок, проверено выше) и DS-строку не переносит.
     // `0005_access_revocations.ts` — маркер барьера (E6-S5, AD-32): отдельная
     // таблица из трёх колонок, `yjs_updates` и DS-строки не касается.
+    //
+    // Переписано в E7-S1: список вырос на две миграции эпика расписаний —
+    // `0006_schedules.ts` и `0007_occurrences.ts`. Обе добавляют свои таблицы и
+    // `yjs_updates` не трогают (проверено ниже по содержимому), поэтому
+    // утверждение AC8 остаётся прежним: под DS-строку миграции нет.
     const files = readdirSync(new URL('../../../storage/migrations/', import.meta.url))
       .filter((name) => name.endsWith('.ts'))
       .sort();
@@ -483,9 +488,23 @@ describe('AC8: ни колонки-флага, ни миграции', () => {
       '0003_yjs_updates.ts',
       '0004_outbox.ts',
       '0005_access_revocations.ts',
+      '0006_schedules.ts',
+      '0007_occurrences.ts',
       'index.ts',
       'migrate.ts',
     ]);
+
+    // Ни одна новая миграция не касается tail'а и DS-строки: они добавляют
+    // `schedules`/`occurrences`, а не колонку или таблицу под delete set.
+    for (const name of ['0006_schedules.ts', '0007_occurrences.ts']) {
+      const source = readFileSync(
+        new URL(`../../../storage/migrations/${name}`, import.meta.url),
+        'utf8',
+      );
+
+      expect(source).not.toContain('yjs_updates');
+      expect(source).not.toContain('yjs_snapshot');
+    }
   });
 
   it('carries no second rule that identifies a delete set row', () => {

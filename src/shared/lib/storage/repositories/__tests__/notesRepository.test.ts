@@ -663,6 +663,11 @@ describe('storage public API', () => {
     // `UNSUPPORTED` нужен списку, чтобы тип черновика из outbox не подменялся
     // известным значением (AD-38). Все три — с потребителями в `entities/note`
     // и `sync/notes.ts`, не «на будущее».
+    // Переписано в E7-S1: у расписания и occurrence появились свои таблицы, и
+    // публичный API среза вырос ровно на три читателя — `readScheduleByNote`,
+    // `listOccurrencesInRange`, `readOccurrence`. У каждого есть потребитель
+    // (экраны E7-S5/S6) и тест; писателей в S1 нет намеренно: строки пишет
+    // подтверждение сервера (E7-S2/S6), а не оптимистичная запись (AD-24).
     expect(Object.keys(storageApi).sort()).toEqual([
       'SchemaNewerThanAppError',
       'UNSUPPORTED',
@@ -676,8 +681,11 @@ describe('storage public API', () => {
       'listByIds',
       'listByLifecycle',
       'listByWorkspace',
+      'listOccurrencesInRange',
       'mergeTombstone',
       'openAppDatabase',
+      'readOccurrence',
+      'readScheduleByNote',
       'upsertMany',
       'upsertProjectionNote',
     ]);

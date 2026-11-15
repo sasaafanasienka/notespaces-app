@@ -175,6 +175,56 @@ export interface PullSyncChangesInput {
 export type MetadataConflict = components['schemas']['MetadataConflict'];
 
 /**
+ * Расписание заметки из контракта 1.1.0 (E7-S1, AC5; AR6).
+ *
+ * Ровно `components['schemas']['Schedule']`: `id`, `noteId`, `generation`,
+ * `startDate` (формат `date`), `timezone`, `recurrence`. Локальной копии полей
+ * нет — иначе она пережила бы изменение контракта и разошлась бы с ним молча.
+ * `startDate` остаётся строкой `YYYY-MM-DD`: это календарный день серии, а не
+ * инстант (AD-40), и разбирать его в дату клиент не имеет права (AD-14).
+ */
+export type Schedule = components['schemas']['Schedule'];
+
+/**
+ * Значение расписания в командах и теле `PUT` (E7-S1; AD-21, AD-29).
+ *
+ * `PutScheduleValue` — расписание без `noteId` и `generation`: их владелец —
+ * заметка и сервер. Локальное имя короче, но тип — контрактный: второй формы
+ * расписания в клиенте не появляется (AR6).
+ */
+export type ScheduleValue = components['schemas']['PutScheduleValue'];
+
+/**
+ * Правило повторения из контракта 1.1.0 (E7-S1, AC5; AD-14, AD-40).
+ *
+ * `frequency`, `interval`, необязательные `weekdays` и `end`
+ * (`{untilDate}` | `{count}` | `null`). Клиент это правило только валидирует по
+ * форме (E7-S5) и хранит как пришло: даты повторения и `occurrence.id` считает
+ * сервер, поэтому `interval`, `weekdays` и `end` здесь — данные, а не алгоритм.
+ */
+export type Recurrence = components['schemas']['Recurrence'];
+
+/**
+ * Occurrence — материализованная сервером дата серии (E7-S1, AC5; AD-14, AD-40).
+ *
+ * Ровно `components['schemas']['Occurrence']`. `localDate` — `YYYY-MM-DD` в
+ * таймзоне серии, `id` — строка, собранная сервером, которую клиент хранит
+ * дословно и никогда не собирает. `checklistState` необязателен по контракту:
+ * он есть только у `CHECKLIST` + `RECURRING`, и это же условие определяет
+ * авторитетность overlay (AD-20, AD-49).
+ */
+export type Occurrence = components['schemas']['Occurrence'];
+
+/**
+ * Поля occurrence, которые можно менять командой `PATCH_OCCURRENCE` (E7-S1; AD-49).
+ *
+ * `status` и `checklistState` — и только они. Тип берётся из контракта, поэтому
+ * `PATCH_OCCURRENCE` не сможет унести поле, которого контракт не разрешает.
+ */
+export type OccurrenceMutableFields =
+  components['schemas']['OccurrenceMutableFields'];
+
+/**
  * Тело `201` ответа `POST /notes/{noteId}/realtime-ticket` (E3-S2, AC2).
  *
  * Ровно схема закреплённого контракта: `ticket` 43 символа, `websocketUrl`

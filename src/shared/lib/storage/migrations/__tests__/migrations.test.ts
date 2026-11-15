@@ -101,6 +101,51 @@ const ACCESS_REVOCATIONS_COLUMNS = [
   { name: 'purged_at', type: 'INTEGER', notnull: 1, dflt: null, pk: 0 },
 ];
 
+/**
+ * Колонки `schedules` из `Schedule` контракта 1.1.0 (v6, AC1): ровно шесть.
+ * `recurrence` — единственная NULL-able колонка (одноразовое расписание),
+ * `generation` и обе даты — обязательные, `start_date` — TEXT, чтобы дата
+ * серии не пересчитывалась (AD-40).
+ */
+const SCHEDULES_COLUMNS = [
+  { name: 'id', type: 'TEXT', notnull: 0, dflt: null, pk: 1 },
+  { name: 'note_id', type: 'TEXT', notnull: 1, dflt: null, pk: 0 },
+  { name: 'generation', type: 'INTEGER', notnull: 1, dflt: null, pk: 0 },
+  { name: 'start_date', type: 'TEXT', notnull: 1, dflt: null, pk: 0 },
+  { name: 'timezone', type: 'TEXT', notnull: 1, dflt: null, pk: 0 },
+  { name: 'recurrence', type: 'TEXT', notnull: 0, dflt: null, pk: 0 },
+];
+
+/**
+ * Колонки `occurrences` из `Occurrence` контракта 1.1.0 (v7, AC1): ровно девять.
+ * `checklist_state` — единственная NULL-able колонка (обязательна ⇔
+ * `CHECKLIST` + `RECURRING`), `local_date` — TEXT, `version` — целое.
+ */
+const OCCURRENCES_COLUMNS = [
+  { name: 'id', type: 'TEXT', notnull: 0, dflt: null, pk: 1 },
+  { name: 'note_id', type: 'TEXT', notnull: 1, dflt: null, pk: 0 },
+  { name: 'schedule_id', type: 'TEXT', notnull: 1, dflt: null, pk: 0 },
+  { name: 'note_type', type: 'TEXT', notnull: 1, dflt: null, pk: 0 },
+  { name: 'schedule_kind', type: 'TEXT', notnull: 1, dflt: null, pk: 0 },
+  { name: 'local_date', type: 'TEXT', notnull: 1, dflt: null, pk: 0 },
+  { name: 'status', type: 'TEXT', notnull: 1, dflt: null, pk: 0 },
+  { name: 'checklist_state', type: 'TEXT', notnull: 0, dflt: null, pk: 0 },
+  { name: 'version', type: 'INTEGER', notnull: 1, dflt: null, pk: 0 },
+];
+
+/**
+ * Таблицы, существующие до E7 (v1…v5), — ровно тот объём данных, который
+ * миграции v6/v7 обязаны не тронуть (AC2).
+ */
+const E1_E6_TABLES = [
+  'notes',
+  'yjs_snapshot',
+  'yjs_updates',
+  'sync_state',
+  'outbox',
+  'access_revocations',
+] as const;
+
 const openedHandles: Opened[] = [];
 const temporaryDirectories: string[] = [];
 
@@ -183,6 +228,48 @@ async function readAccessRevocationsColumns(db: Db): Promise<unknown[]> {
   }));
 }
 
+async function readSchedulesColumns(db: Db): Promise<unknown[]> {
+  const rows = await db.driver.getAll<TableInfoRow>('PRAGMA table_info(schedules)');
+  return rows.map(({ name, type, notnull, dflt_value, pk }) => ({
+    name,
+    type,
+    notnull,
+    dflt: dflt_value,
+    pk,
+  }));
+}
+
+async function readOccurrencesColumns(db: Db): Promise<unknown[]> {
+  const rows = await db.driver.getAll<TableInfoRow>('PRAGMA table_info(occurrences)');
+  return rows.map(({ name, type, notnull, dflt_value, pk }) => ({
+    name,
+    type,
+    notnull,
+    dflt: dflt_value,
+    pk,
+  }));
+}
+
+/**
+ * Снимок данных E1–E6: все строки каждой существующей таблицы в порядке
+ * вставки. Сравнение «до/после» этим снимком покрывает и `COUNT(*)`, и
+ * содержимое колонок — миграция вперёд не имеет права ни потерять строку, ни
+ * переписать значение (AC2).
+ */
+async function readE1E6Snapshot(
+  driver: SqlDriver,
+): Promise<Record<string, ReadonlyArray<Record<string, unknown>>>> {
+  const snapshot: Record<string, ReadonlyArray<Record<string, unknown>>> = {};
+
+  for (const table of E1_E6_TABLES) {
+    snapshot[table] = await driver.getAll<Record<string, unknown>>(
+      `SELECT * FROM ${table} ORDER BY rowid`,
+    );
+  }
+
+  return snapshot;
+}
+
 async function readTableNames(db: Db): Promise<string[]> {
   const rows = await db.driver.getAll<{ name: string }>(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -214,16 +301,18 @@ afterEach(async () => {
 });
 
 describe('storage migrations', () => {
-  it('applies migrations from scratch and lands on schema version 5', async () => {
+  it('applies migrations from scratch and lands on schema version 7', async () => {
     const db = await openTrackedDatabase(await createTemporaryDatabasePath());
 
-    expect(db.schemaVersion).toBe(5);
-    expect(await readUserVersion(db)).toBe(5);
+    expect(db.schemaVersion).toBe(7);
+    expect(await readUserVersion(db)).toBe(7);
 
     expect(await readTableNames(db)).toEqual([
       'access_revocations',
       'notes',
+      'occurrences',
       'outbox',
+      'schedules',
       'sync_state',
       'yjs_snapshot',
       'yjs_updates',
@@ -479,6 +568,189 @@ describe('storage migrations', () => {
     ]);
   });
 
+  it('creates schedules with exactly the six Schedule columns and the note index (AC1)', async () => {
+    const db = await openTrackedDatabase(await createTemporaryDatabasePath());
+
+    expect(await readSchedulesColumns(db)).toEqual(SCHEDULES_COLUMNS);
+
+    // Индекс «на будущее» не создаётся: у таблицы ровно один явный индекс.
+    const indexes = await db.driver.getAll<{ name: string; origin: string }>(
+      "PRAGMA index_list('schedules')",
+    );
+    expect(indexes.filter(({ origin }) => origin === 'c').map(({ name }) => name)).toEqual([
+      'idx_schedules_note',
+    ]);
+
+    const indexColumns = await db.driver.getAll<{
+      seqno: number;
+      name: string | null;
+      key: number;
+    }>("PRAGMA index_xinfo('idx_schedules_note')");
+    expect(
+      indexColumns
+        .filter(({ key }) => key === 1)
+        .sort((left, right) => left.seqno - right.seqno)
+        .map(({ name }) => name),
+    ).toEqual(['note_id']);
+
+    // Одноразовое расписание: `recurrence` — NULL, дата серии — те же байты.
+    await db.driver.run(
+      `INSERT INTO schedules (id, note_id, generation, start_date, timezone, recurrence)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      ['01JSCHEDULE', '01JNOTE', 1, '2026-10-25', 'Pacific/Kiritimati', null],
+    );
+
+    const rows = await db.driver.getAll<{
+      start_date: string;
+      timezone: string;
+      recurrence: string | null;
+    }>('SELECT start_date, timezone, recurrence FROM schedules');
+    expect(rows).toEqual([
+      {
+        start_date: '2026-10-25',
+        timezone: 'Pacific/Kiritimati',
+        recurrence: null,
+      },
+    ]);
+  });
+
+  it('creates occurrences with exactly the nine Occurrence columns and the range index (AC1)', async () => {
+    const db = await openTrackedDatabase(await createTemporaryDatabasePath());
+
+    expect(await readOccurrencesColumns(db)).toEqual(OCCURRENCES_COLUMNS);
+
+    const indexes = await db.driver.getAll<{ name: string; origin: string }>(
+      "PRAGMA index_list('occurrences')",
+    );
+    expect(indexes.filter(({ origin }) => origin === 'c').map(({ name }) => name)).toEqual([
+      'idx_occurrences_note_date',
+    ]);
+
+    const indexColumns = await db.driver.getAll<{
+      seqno: number;
+      name: string | null;
+      key: number;
+    }>("PRAGMA index_xinfo('idx_occurrences_note_date')");
+    expect(
+      indexColumns
+        .filter(({ key }) => key === 1)
+        .sort((left, right) => left.seqno - right.seqno)
+        .map(({ name }) => name),
+    ).toEqual(['note_id', 'local_date', 'id']);
+
+    // `CHECK` на enum нет: незнакомое значение сервера обязано сохраниться
+    // дословно, а не упасть на вставке (AD-38).
+    await db.driver.run(
+      `INSERT INTO occurrences (
+        id, note_id, schedule_id, note_type, schedule_kind,
+        local_date, status, checklist_state, version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        'occ:v1:01JSCHEDULE00000000000000A:1:2026-10-25',
+        '01JNOTE',
+        '01JSCHEDULE',
+        'AUDIO',
+        'ZOMBIE',
+        '2026-10-25',
+        'PAUSED',
+        '{"01JITEM":true}',
+        4,
+      ],
+    );
+
+    const rows = await db.driver.getAll<{
+      note_type: string;
+      schedule_kind: string;
+      local_date: string;
+      status: string;
+      version: number;
+    }>('SELECT note_type, schedule_kind, local_date, status, version FROM occurrences');
+    expect(rows).toEqual([
+      {
+        note_type: 'AUDIO',
+        schedule_kind: 'ZOMBIE',
+        local_date: '2026-10-25',
+        status: 'PAUSED',
+        version: 4,
+      },
+    ]);
+  });
+
+  it('upgrades a v5 database with E1–E6 data to v7 without changing or losing a row (AC2)', async () => {
+    const path = await createTemporaryDatabasePath();
+    const raw = await openNodeDatabase(path);
+    openedHandles.push(raw);
+
+    // Ровно состояние базы Epic 1–6: применены миграции v1…v5.
+    await applyMigrations(raw.driver, 0, MIGRATIONS.slice(0, 5));
+    const versions = await raw.driver.getAll<{ user_version: number }>('PRAGMA user_version');
+    expect(versions[0]?.user_version).toBe(5);
+
+    await raw.driver.run(
+      `INSERT INTO notes (
+        id, workspace_id, title, type, lifecycle,
+        note_generation, version, raw_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['01JNOTE', '01JWORKSPACE', 'Title', 'CHECKLIST', 'READY', 3, 5, '{"id":"01JNOTE","type":"CHECKLIST"}', '2026-11-15T00:00:00.000Z'],
+    );
+    await raw.driver.run(
+      'INSERT INTO sync_state (user_id, cursor, watermark, authorization_generation) VALUES (?, ?, ?, ?)',
+      ['01JUSER', 'cursor-7', 'watermark-7', 12],
+    );
+    await raw.driver.run(
+      'INSERT INTO yjs_snapshot (note_id, generation, state, applied_seq, etag, last_used_at) VALUES (?, ?, ?, ?, ?, ?)',
+      ['01JNOTE', 3, new Uint8Array([0x00, 0x01, 0x02]), 2, '"ncb1.v6"', 79],
+    );
+    await raw.driver.run(
+      'INSERT INTO yjs_updates (note_id, generation, seq, "update", acked, quarantined) VALUES (?, ?, ?, ?, ?, ?)',
+      ['01JNOTE', 3, 1, new Uint8Array([0x02]), 1, 0],
+    );
+    // DS-строка E5: `acked = 0`, живёт до смены generation (поправка AD-34/Q1).
+    await raw.driver.run(
+      'INSERT INTO yjs_updates (note_id, generation, seq, "update", acked, quarantined) VALUES (?, ?, ?, ?, ?, ?)',
+      ['01JNOTE', 3, 2, new Uint8Array([0x03]), 0, 0],
+    );
+    await raw.driver.run(
+      'INSERT INTO outbox (command_id, entity_id, type, payload_json, state, attempts) VALUES (?, ?, ?, ?, ?, ?)',
+      ['01JCMD', '01JNOTE', 'DELETE_NOTE', '{"commandId":"01JCMD","type":"DELETE_NOTE"}', 'PENDING', 2],
+    );
+    await raw.driver.run(
+      'INSERT INTO access_revocations (workspace_id, authorization_generation, purged_at) VALUES (?, ?, ?)',
+      ['01JWORKSPACE', 12, 1_760_000_000_000],
+    );
+
+    const before = await readE1E6Snapshot(raw.driver);
+    // Снимок действительно непустой: иначе сравнение «до/после» ничего не докажет.
+    for (const table of E1_E6_TABLES) {
+      expect(before[table]?.length, table).toBeGreaterThan(0);
+    }
+    await raw.close();
+
+    const db = await openTrackedDatabase(path);
+
+    expect(db.schemaVersion).toBe(7);
+    expect(await readUserVersion(db)).toBe(7);
+    expect(await readSchedulesColumns(db)).toEqual(SCHEDULES_COLUMNS);
+    expect(await readOccurrencesColumns(db)).toEqual(OCCURRENCES_COLUMNS);
+
+    // Ни одна строка E1–E6 не потеряна и не переписана: миграция добавляет
+    // таблицы, а не данные.
+    expect(await readE1E6Snapshot(db.driver)).toEqual(before);
+
+    // Новые таблицы пусты: схема создана, данных в ней ещё нет.
+    for (const table of ['schedules', 'occurrences'] as const) {
+      const rows = await db.driver.getAll<{ total: number }>(
+        `SELECT COUNT(*) AS total FROM ${table}`,
+      );
+      expect(rows[0]?.total, table).toBe(0);
+    }
+
+    // Повторный прогон — no-op: версия не растёт, данные не меняются.
+    await expect(applyMigrations(db.driver, db.schemaVersion)).resolves.toBe(7);
+    expect(await readUserVersion(db)).toBe(7);
+    expect(await readE1E6Snapshot(db.driver)).toEqual(before);
+  });
+
   it('upgrades a v3 database with E1–E5 data to the latest schema without losing a row (AC1)', async () => {
     const path = await createTemporaryDatabasePath();
     const raw = await openNodeDatabase(path);
@@ -517,8 +789,8 @@ describe('storage migrations', () => {
 
     const db = await openTrackedDatabase(path);
 
-    expect(db.schemaVersion).toBe(5);
-    expect(await readUserVersion(db)).toBe(5);
+    expect(db.schemaVersion).toBe(7);
+    expect(await readUserVersion(db)).toBe(7);
     expect(await readOutboxColumns(db)).toEqual(OUTBOX_COLUMNS);
     expect(await readAccessRevocationsColumns(db)).toEqual(ACCESS_REVOCATIONS_COLUMNS);
 
@@ -554,7 +826,7 @@ describe('storage migrations', () => {
     expect(outbox[0]?.total).toBe(0);
   });
 
-  it('upgrades a v4 database with E1–E5 data to v5 without losing a row (AC1, E6-S5)', async () => {
+  it('upgrades a v4 database with E1–E5 data to the latest schema without losing a row (AC1, E6-S5)', async () => {
     const path = await createTemporaryDatabasePath();
     const raw = await openNodeDatabase(path);
     openedHandles.push(raw);
@@ -584,8 +856,8 @@ describe('storage migrations', () => {
 
     const db = await openTrackedDatabase(path);
 
-    expect(db.schemaVersion).toBe(5);
-    expect(await readUserVersion(db)).toBe(5);
+    expect(db.schemaVersion).toBe(7);
+    expect(await readUserVersion(db)).toBe(7);
     expect(await readAccessRevocationsColumns(db)).toEqual(ACCESS_REVOCATIONS_COLUMNS);
 
     // Миграция добавляет таблицу, а не данные: строки E1–E5 на месте.
@@ -634,8 +906,8 @@ describe('storage migrations', () => {
 
     const db = await openTrackedDatabase(path);
 
-    expect(db.schemaVersion).toBe(5);
-    expect(await readUserVersion(db)).toBe(5);
+    expect(db.schemaVersion).toBe(7);
+    expect(await readUserVersion(db)).toBe(7);
     expect(await readYjsSnapshotColumns(db)).toEqual(YJS_SNAPSHOT_COLUMNS);
     expect(await readYjsUpdatesColumns(db)).toEqual(YJS_UPDATES_COLUMNS);
 
@@ -710,8 +982,8 @@ describe('storage migrations', () => {
 
     const db = await openTrackedDatabase(path);
 
-    expect(db.schemaVersion).toBe(5);
-    expect(await readUserVersion(db)).toBe(5);
+    expect(db.schemaVersion).toBe(7);
+    expect(await readUserVersion(db)).toBe(7);
     expect(await readYjsSnapshotColumns(db)).toEqual(YJS_SNAPSHOT_COLUMNS);
 
     const notes = await db.driver.getAll<{ id: string; title: string }>(
@@ -763,8 +1035,8 @@ describe('storage migrations', () => {
 
     const second = await openTrackedDatabase(path);
 
-    expect(second.schemaVersion).toBe(5);
-    expect(await readUserVersion(second)).toBe(5);
+    expect(second.schemaVersion).toBe(7);
+    expect(await readUserVersion(second)).toBe(7);
 
     const schemaAfter = await second.driver.getAll<{ schema_version: number }>(
       'PRAGMA schema_version',
@@ -795,7 +1067,7 @@ describe('storage migrations', () => {
 
     expect(thrown).toBeInstanceOf(SchemaNewerThanAppError);
     expect((thrown as SchemaNewerThanAppError).schemaVersion).toBe(99);
-    expect((thrown as SchemaNewerThanAppError).supportedVersion).toBe(5);
+    expect((thrown as SchemaNewerThanAppError).supportedVersion).toBe(7);
 
     // Неудачное открытие закрывает соединение, чтобы не держать файл.
     await expect(handle.driver.getAll('PRAGMA user_version')).rejects.toThrow();
@@ -886,12 +1158,14 @@ describe('storage migrations', () => {
     expect(tables.map(({ name }) => name)).toEqual(['first_table']);
   });
 
-  it('declares only forward migrations, numbered from 1 without gaps (AC6)', () => {
+  it('declares only forward migrations, numbered from 1 consecutively without gaps (AC1)', () => {
     const versions = MIGRATIONS.map(({ version }) => version);
 
     expect(versions[0]).toBe(1);
     expect(new Set(versions).size).toBe(versions.length);
     expect(versions).toEqual([...versions].sort((left, right) => left - right));
+    // Подряд без дырок: версия `i`-й миграции равна `i + 1`, а не «растёт».
+    expect(versions).toEqual(versions.map((_, index) => index + 1));
 
     for (const migration of MIGRATIONS) {
       expect(Object.keys(migration)).not.toContain('down');
@@ -899,14 +1173,16 @@ describe('storage migrations', () => {
     }
   });
 
-  it('reports the latest schema version as 5 (AC8)', () => {
-    expect(LATEST_SCHEMA_VERSION).toBe(5);
+  it('reports the latest schema version as 7 (AC1)', () => {
+    expect(LATEST_SCHEMA_VERSION).toBe(7);
     expect(MIGRATIONS.map(({ name }) => name)).toEqual([
       'init',
       'yjs_snapshot',
       'yjs_updates',
       'outbox',
       'access_revocations',
+      'schedules',
+      'occurrences',
     ]);
   });
 });
