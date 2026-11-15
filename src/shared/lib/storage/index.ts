@@ -2,9 +2,10 @@
  * Публичный API среза `shared/lib/storage` (AC1, AD-50).
  *
  * Наружу уходят только открытие базы, контракт драйвера, шесть функций
- * репозитория заметок и три функции чтения расписаний и occurrence — всё, что
- * нужно списку, сиду, выгрузке проекции с сервера (E2-S3), окну prefetch (E2-S5:
- * `listByIds`, `listAfter`) и экранам расписания (E7-S5/S6: `readScheduleByNote`,
+ * репозитория заметок, писатели подтверждённого расписания и occurrence и три
+ * функции чтения — всё, что нужно списку, сиду, выгрузке проекции с сервера
+ * (E2-S3), окну prefetch (E2-S5: `listByIds`, `listAfter`), странице pull и
+ * барьеру авторизации (E7-S2) и экранам расписания (E7-S5/S6: `readScheduleByNote`,
  * `listOccurrencesInRange`, `readOccurrence`). Ни `expo-sqlite`, ни конкретный
  * драйвер не протекают.
  * Драйвер для тестов (`db/nodeDriver`) здесь сознательно отсутствует — он
@@ -37,15 +38,27 @@ export {
   mergeTombstone,
   upsertMany,
   upsertProjectionNote,
+  writeNoteScheduleFieldInTransaction,
   type ProjectionWriteOutcome,
   type TombstoneInput,
 } from './repositories/notesRepository';
 export {
+  deleteOccurrence,
+  deleteOccurrencesBySchedule,
+  deleteOccurrencesByWorkspace,
   listOccurrencesInRange,
   readOccurrence,
+  upsertOccurrence,
   type OccurrenceRecord,
 } from './repositories/occurrencesRepository';
-export { readScheduleByNote } from './repositories/schedulesRepository';
+export {
+  deleteScheduleById,
+  deleteScheduleByNote,
+  deleteSchedulesByWorkspace,
+  readScheduleById,
+  readScheduleByNote,
+  upsertSchedule,
+} from './repositories/schedulesRepository';
 export {
   UNSUPPORTED,
   type CountNotesOptions,

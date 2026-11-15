@@ -16,11 +16,12 @@
  *   а сумма страниц обязана совпадать с `count`;
  * - публичная поверхность — чтение страницы, подсчёт, идемпотентная вставка сида
  *   (`insertMany`), сходящаяся к серверу запись проекции (`upsertMany`, E2-S3) и
- *   два писателя строки для change feed (`upsertProjectionNote`, `applyTombstone`,
- *   E6-S4). Ни поиска, ни `getById`, ни транзакционных обёрток «на будущее»: у них
- *   нет потребителя.
+ *   писатели строки для change feed (`upsertProjectionNote`, `applyTombstone`,
+ *   `writeNoteScheduleFieldInTransaction`, E6-S4/E7-S2). Ни поиска, ни `getById`,
+ *   ни транзакционных обёрток «на будущее»: у них нет потребителя.
  */
 
+import type { Schedule } from '../../../api';
 import type { SqlDriver, SqlValue } from '../db/driver';
 import { NOTE_COLUMNS, toNoteProjection, toNoteRow, type NoteRow } from './noteMapping';
 import {
@@ -679,4 +680,80 @@ export async function applyTombstone(
   ]);
 
   return { written: true, existed: true };
+}
+
+const SELECT_RAW_JSON_SQL = 'SELECT raw_json FROM notes WHERE id = ?';
+
+const WRITE_RAW_JSON_SQL = 'UPDATE notes SET raw_json = ? WHERE id = ?';
+
+/**
+ * Приводит поле `schedule` в `raw_json` к подтверждённому расписанию (E7-S2, AC4).
+ *
+ * Зачем это нужно. `Note` контракта несёт `schedule`, и у одного факта «какое
+ * расписание у заметки» два писателя: `NOTE_UPSERT` (поле внутри заметки) и
+ * `SCHEDULE_UPSERT` (отдельное изменение). Если они не сходятся, проекция даёт
+ * два разных ответа на один вопрос — ровно то, что AC4 запрещает. Поэтому оба
+ * пути приводят `raw_json.schedule` к тому значению, которое реально легло в
+ * таблицу `schedules`, — включая случай, когда входящее правило проиграло guard
+ * по `generation` и в проекции осталось более новое.
+ *
+ * Что НЕ меняется. `version`, `updated_at` и `title` не трогаются: меняется
+ * только поле, о котором пришло подтверждение, а не заметка целиком. Неизвестные
+ * поля сохраняются, потому что объект сливается, а не переписывается (AD-38).
+ * Нераспознанный `raw_json` не «чинится»: выдумывать JSON вместо испорченного
+ * значило бы потерять данные, которых клиент не понимает, — функция честно
+ * возвращает `false`, и инвариант для такой строки не проверяется.
+ *
+ * Идемпотентность — по содержимому: если каноническое значение уже совпадает,
+ * записи нет вовсе (повторная доставка страницы не меняет ни байта).
+ */
+export async function writeNoteScheduleFieldInTransaction(
+  tx: SqlDriver,
+  noteId: string,
+  schedule: Schedule | null,
+): Promise<boolean> {
+  const rows = await tx.getAll<{ raw_json: string }>(SELECT_RAW_JSON_SQL, [noteId]);
+  const row = rows[0];
+
+  if (row === undefined) {
+    return false;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(row.raw_json);
+  } catch {
+    return false;
+  }
+
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return false;
+  }
+
+  const record = parsed as Readonly<Record<string, unknown>>;
+  const current = record['schedule'];
+
+  // Обе стороны означают «расписания нет»: `null` и отсутствие ключа — одно и то
+  // же по контракту (`schedule?: Schedule | null`), и добавлять ключ `null` в
+  // `raw_json` заметки, у которой расписания не было, значило бы менять байты
+  // без подтверждения.
+  if (schedule === null) {
+    if (current === undefined || current === null) {
+      return false;
+    }
+
+    await tx.run(WRITE_RAW_JSON_SQL, [JSON.stringify({ ...record, schedule: null }), noteId]);
+
+    return true;
+  }
+
+  const serialized = JSON.stringify(schedule);
+
+  if (current !== undefined && current !== null && JSON.stringify(current) === serialized) {
+    return false;
+  }
+
+  await tx.run(WRITE_RAW_JSON_SQL, [JSON.stringify({ ...record, schedule }), noteId]);
+
+  return true;
 }

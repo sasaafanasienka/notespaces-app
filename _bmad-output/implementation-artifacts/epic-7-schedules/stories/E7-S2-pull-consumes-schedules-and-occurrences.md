@@ -2,8 +2,8 @@
 story: E7-S2
 epic: E7
 title: "Pull потребляет расписания и occurrence: одна транзакция, guard по версии"
-status: ready
-baseline_commit: 1b53b7824c724137cc35e771d8a0ec1c3ebc564b
+status: done
+baseline_commit: 4fc984a03049857ad1c32882f2d757416a59c1de
 depends_on: [E7-S1]
 ad: [AD-7, AD-25, AD-30, AD-32, AD-38, AD-40, AD-46]
 requirements: [FR1, FR2, FR9, FR10, NFR1, NFR2, NFR3, NFR4, NFR5, NFR6, NFR7, NFR8, NFR9, NFR10, AR1, AR3, AR6, AR9, AR10]
@@ -235,21 +235,181 @@ workspace и участники (R2–R4) — онлайн-мутации AD-48;
 
 ## Задачи (чеклист)
 
-- [ ] `classifyChange`: `SCHEDULE_UPSERT` → `schedule-upsert`; `OCCURRENCE_UPSERT` → `occurrence-upsert`;
+- [x] `classifyChange`: `SCHEDULE_UPSERT` → `schedule-upsert`; `OCCURRENCE_UPSERT` → `occurrence-upsert`;
       `TOMBSTONE` с `entityType` `SCHEDULE`/`OCCURRENCE` → соответствующий tombstone-класс.
-- [ ] Проверка формы изменения: `entityId` = `data.noteId`/`data.id`/`occurrence.id`; расхождение —
+- [x] Проверка формы изменения: `entityId` = `data.noteId`/`data.id`/`occurrence.id`; расхождение —
       `Unsupported`, страница не применяется.
-- [ ] `applyScheduleUpsert` с guard по `generation`; `recurrence` без нормализации; `startDate` дословно.
-- [ ] `applyOccurrenceUpsert` с guard по `version`; `localDate` дословно; `checklistState` только там, где
+- [x] `applyScheduleUpsert` с guard по `generation`; `recurrence` без нормализации; `startDate` дословно.
+- [x] `applyOccurrenceUpsert` с guard по `version`; `localDate` дословно; `checklistState` только там, где
       контракт требует; неизвестный enum — `Unsupported`.
-- [ ] `applyScheduleTombstone`: расписание + все его occurrence одной транзакцией; `OCCURRENCE` — только
+- [x] `applyScheduleTombstone`: расписание + все его occurrence одной транзакцией; `OCCURRENCE` — только
       одна строка; идемпотентность.
-- [ ] `applyNoteUpsert`: приведение `schedules` к `Note.schedule` в той же транзакции; инвариант
+- [x] `applyNoteUpsert`: приведение `schedules` к `Note.schedule` в той же транзакции; инвариант
       «`schedules` = `raw_json.schedule`» проверен тестом на серии страниц.
-- [ ] Тест с инъекцией ошибки: падение на втором изменении откатывает всё, включая курсор.
-- [ ] `purge.ts`: чистка `schedules`/`occurrences`, `PurgeCounts` +2 числа, комментарий о скоупах обновлён.
-- [ ] `PullPageEvent` +2 счётчика; порядок шагов и `nextCursor` не меняются.
-- [ ] Фикстуры `sync` и `noteLifecycle`; тест-страж отсутствия `default:`.
-- [ ] Гейты 0; границы без diff. Коммит `feat(E7-S2): …` делает разработчик стори.
+- [x] Тест с инъекцией ошибки: падение на втором изменении откатывает всё, включая курсор.
+- [x] `purge.ts`: чистка `schedules`/`occurrences`, `PurgeCounts` +2 числа, комментарий о скоупах обновлён.
+- [x] `PullPageEvent` +2 счётчика; порядок шагов и `nextCursor` не меняются.
+- [x] Фикстуры `sync` и `noteLifecycle`; тест-страж отсутствия `default:`.
+- [x] Гейты 0; границы без diff. Коммит `feat(E7-S2): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+**Итог.** Pull потребляет расписания и occurrence: `SCHEDULE_UPSERT`, `OCCURRENCE_UPSERT` и
+`TOMBSTONE` с `entityType` `SCHEDULE`/`OCCURRENCE` применяются той же страницей и той же
+эксклюзивной транзакцией, что `nextCursor`, `watermark` и `authorization_generation`, с guard по
+`generation`/`version`; `NOTE_UPSERT` приводит `schedules` к `Note.schedule` в той же транзакции,
+поэтому у вопроса «какое расписание у заметки» один ответ; `purge` чистит обе новые таблицы и
+больше не утверждает, что их нет. Спека:
+`_bmad-output/implementation-artifacts/spec-e7-s2-pull-consumes-schedules-and-occurrences.md`
+(создана и закоммичена); evidence —
+`_bmad-output/implementation-artifacts/evidence/E7-S2-consumption-gates.txt`. Baseline —
+`4fc984a03049857ad1c32882f2d757416a59c1de`; один коммит `feat(E7-S2): …` (его хеш в самом файле
+содержаться не может — он назван в `git log`). Поле `baseline_commit` во frontmatter — HEAD на
+входе стори; baseline нарезки (`1b53b782`) назван в `epics.md` и к диффу этой стори не относится.
+
+### Что изменено
+
+| Файл | Что появилось |
+| --- | --- |
+| `src/shared/lib/sync/changes.ts` | классы `schedule-upsert`, `occurrence-upsert`, `schedule-tombstone`, `occurrence-tombstone`; проверка формы (`entityId`, известные enum, `checklistState` по режиму) в `classifyChange` до транзакции; `applyScheduleUpsert`, `applyOccurrenceUpsert`, `applyScheduleTombstone`, `applyOccurrenceTombstone`; `synchronizeScheduleProjection` (guard + зеркало в `raw_json`); `applyNoteUpsert` синхронизирует `schedules`; workspace для fence выводится из `notes`, плюс набор заметок, вычищенных барьером этой страницы; `switch` без `default` |
+| `src/shared/lib/sync/purge.ts` | `resolveInvalidateVolume` (три объёма), `PurgeCounts.schedules`/`.occurrences`, чистка обеих таблиц в шаге `purge-projection`, переписанный комментарий о скоупах; порядок `PURGE_STEPS` не тронут |
+| `src/shared/lib/sync/pull.ts` | `purgedSchedules`/`purgedOccurrences` в `PullPageEvent`; порядок шагов и запись курсора не менялись |
+| `src/shared/lib/sync/index.ts` | публичный API новых функций, `resolveInvalidateVolume`, `PurgeVolume` |
+| `src/shared/lib/storage/repositories/schedulesRepository.ts` | `upsertSchedule` (guard по `generation`, снос строки с другим `id`), `deleteScheduleByNote`, `deleteScheduleById`, `deleteSchedulesByWorkspace`, `readScheduleById` |
+| `src/shared/lib/storage/repositories/occurrencesRepository.ts` | `upsertOccurrence` (guard по `version`), `deleteOccurrence`, `deleteOccurrencesBySchedule`, `deleteOccurrencesByWorkspace` |
+| `src/shared/lib/storage/repositories/notesRepository.ts` | `writeNoteScheduleFieldInTransaction` — слияние поля `schedule` в `raw_json` без смены `version`/`updated_at`/`title` |
+| `src/shared/lib/storage/index.ts` | экспорт новых функций и типов (список публичного API обновлён с причиной в тесте) |
+| `src/shared/api/client.ts` | только комментарий `isConsumedChangeData`: `SCHEDULE_UPSERT` больше не «непотребляемый вид» (названное отклонение) |
+| тесты | `sync/__tests__/changes.test.ts` (+29 тестов: guard, форма, tombstone'ы, инвариант, атомарность, fence), `pull.test.ts` (+2: счётчики видов и `purged*`), `purge.test.ts` (+3: объёмы и их комбинация), `accessBarrier.test.ts` (счётчики), `pullSupport.ts` (фикстуры под контракт), `repositories/__tests__/{schedules,occurrences}Repository.test.ts` (+8 и +7), `test/contract/pullFixtures.test.ts` (+1: delete→restore на расписании) |
+
+Одна транзакция на страницу подтверждена тестами порядка SQL (изменения → `sync_state`), одной
+`withExclusiveTransaction` и двумя инъекциями ошибки (на втором изменении и на записи курсора).
+Повторная доставка страницы с новыми видами даёт `ignored` и не меняет ни байта.
+
+### Переписанные старые ожидания (и почему)
+
+1. `sync/__tests__/changes.test.ts`, «classifies every contract kind…»: `SCHEDULE_UPSERT`,
+   `OCCURRENCE_UPSERT` и `TOMBSTONE` с `entityType` `SCHEDULE`/`OCCURRENCE` больше не
+   `classified` — AC1–AC3 этой стори. Ожидания заменены на собственные классы.
+2. `sync/__tests__/changes.test.ts`, «counts schedule/occurrence tombstones without creating
+   rows» → «applies … without creating rows for unknown entities»: прежнее ожидание
+   (`applied: 0, classified: 2`) описывало E6-S4, где видов не потребляли; теперь удаление
+   применяется (`ignored: 2`, строк не появляется) — AC3.
+3. `sync/__tests__/changes.test.ts`, «does not touch yjs tables…»: страница использует
+   фикстуру расписания с `entityId = data.noteId` (прежняя фикстура называла `entityId`
+   расписанием, что AC1 объявляет `Unsupported`). Проверяемое утверждение (yjs/outbox не
+   тронуты) сохранено.
+4. `sync/__tests__/pullSupport.ts`: `scheduleUpsertChange`/`occurrenceUpsertChange`
+   переписаны из заготовок «локальной таблицы нет» в контрактные формы (валидные
+   `data`, `entityId` по конвенции, подменяемые поля для негативных тестов) — иначе
+   потребление нечем проверить.
+5. `sync/__tests__/purge.test.ts`: `counts` в двух ожиданиях получили `schedules`/
+   `occurrences` (AC7 добавляет два числа), фикстура `seed()` — расписание и две даты
+   отозванного workspace плюс расписание и дата соседнего. `MEMBERSHIP`-тест дополнительно
+   утверждает, что обе новые таблицы не тронуты.
+6. `sync/__tests__/accessBarrier.test.ts`: `counts` в двух ожиданиях получили два новых
+   числа (AC7).
+7. `storage/repositories/__tests__/notesRepository.test.ts`, «storage public API»: список
+   ключей вырос на 11 функций — у каждой появился потребитель в `shared/lib/sync`
+   (страница pull или барьер), поэтому список изменился по существу, а не «на будущее».
+8. `storage/repositories/__tests__/{schedules,occurrences}Repository.test.ts`: шапки
+   «писателя в этой стори нет» переписаны (писатель появился) и добавлены блоки писателей;
+   читающие тесты не менялись.
+9. Комментарии-шапки `schedulesRepository.ts`/`occurrencesRepository.ts` («только чтение»)
+   и `purge.ts:36–40` («у `SCHEDULE`/`OCCURRENCE` нет локальных таблиц») переписаны: они
+   утверждали то, что после этой стори ложно (AC7).
+
+### Числа гейтов
+
+| Гейт | Результат |
+| --- | --- |
+| `npx tsc --noEmit` | код 0, вывод пуст |
+| `npx oxlint` | код 0, «Found 0 warnings and 0 errors» (419 файлов, 97 правил) |
+| `npx steiger ./src` | код 0, «No problems found!» |
+| `npx vitest run src/shared/lib/sync/__tests__/changes.test.ts` | 1 файл / 50 тестов |
+| `npx vitest run src/shared/lib/sync/__tests__/pull.test.ts` | 1 файл / 28 тестов |
+| `npx vitest run src/shared/lib/sync/__tests__/purge.test.ts` | 1 файл / 14 тестов |
+| `npx vitest run src/shared/lib/storage` | 8 файлов / 122 теста |
+| `npx vitest run src/test/contract` | 4 файла / 24 теста |
+| `npx vitest run` | **159 файлов / 1833 теста**, все зелёные (новых тестов 53, новых файлов нет) |
+| `npm run ci` | код 0 (typecheck + lint + steiger + test) |
+| `git status --porcelain`/`git diff --stat` по `contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json` | пусто; новых зависимостей нет |
+| `Select-String -Path src\shared\lib\sync\*.ts -Pattern 'default:'` | `NONE` |
+
+Стенд: Windows, PowerShell 5.1-совместимые команды, Node v22.23.4, настоящая SQLite
+(`node:sqlite`), npx vitest 5.1.0; сети нет (`globalThis.fetch`/`WebSocket` бросают), WebView не
+поднимается. Сырые выводы — в `evidence/E7-S2-consumption-gates.txt`.
+
+### Отклонения и принятые решения
+
+1. **`writeNoteScheduleFieldInTransaction` не назван в «Файлы/пути», но нужен AC4.** Без
+   обратной записи `SCHEDULE_UPSERT` оставлял бы `raw_json.schedule` устаревшим, и инвариант
+   «либо равен, либо оба отсутствуют» был бы невыполним. Функция живёт в
+   `shared/lib/storage` (разрешено AC8), `version`/`updated_at`/`title` не меняет.
+2. **`deleteScheduleById` и `readScheduleById` сверх списка.** `TOMBSTONE` с `entityType`
+   `SCHEDULE` называет только `scheduleId`; чтобы удалить строку и убрать её же из
+   `raw_json` заметки (AC4), нужен читатель по `id`.
+3. **`resolveInvalidateScope` заменён на `resolveInvalidateVolume`.** Старая функция не
+   входила в публичный API среза (`sync/index.ts`) и потребителей не имела; новая и
+   `PurgeVolume` экспортируются осознанно (нужны S6/S8 и тестам).
+4. **`scope` остался `'workspace' | 'none'`, но означает «чистились ли данные workspace»**
+   (а не «чистились ли заметки»): иначе `['SCHEDULE','OCCURRENCE']` отчитывался бы как
+   «ничего не вычищено». Что именно удалено, говорят `counts`.
+5. **`entityId` у `SCHEDULE_UPSERT` — заметка (`data.noteId`)**, как требует AC1 и как
+   устроены серверные команды расписания (`entity_id = noteId`, E7-S3); у
+   `OCCURRENCE_UPSERT` — `data.id` (AD-49). Расхождение — `Unsupported`.
+6. **Отсутствующее поле `schedule` в `NOTE_UPSERT` трактуется как `null`.** Контракт
+   объявляет поле необязательным, и только это прочтение делает инвариант AC4 выполнимым.
+   Удаляется расписание лишь при записи строки заметки (version вырос).
+7. **Неизвестный `entityType` в `TOMBSTONE` теперь `Unsupported`, а не `classified`.**
+   Все три значения контракта (`NOTE`/`SCHEDULE`/`OCCURRENCE`) потребляются, поэтому
+   четвёртое — значение вне контракта (AD-38); прежнее «просто счёт» было верно только пока
+   таблиц не было.
+8. **`checklistState` проверяется по значениям (`boolean`)** сверх буквы AC2: карта пишется
+   в колонку как есть, и `{"id":"true"}` читалась бы как `false`. Формы enum по-прежнему не
+   маппятся.
+9. **`src/shared/api/client.ts` затронут одной строкой комментария** (вне разрешённых AC8
+   каталогов): он называл `SCHEDULE_UPSERT` «непотребляемым видом», что стало ложью —
+   тот же дефект, что AC7 закрывает в `purge.ts`. Поведения не меняет.
+10. **`deferred-work.md`**: долг E7-S1 (purge не знает новых таблиц) закрыт — к записи
+    добавлено `resolution:`; новый долг (сироты, см. ниже) записан отдельной записью.
+11. **`measurements.md` не тронут:** замер § `[E7]` — AC E7-S8, в этой стори измерений нет.
+12. **Ревью проведено саморевью** (глубина делегирования исчерпана): 17 находок и вердикты —
+    в `## Review Triage Log` спеки; 7 `medium`/`low` исправлены патчами, 3 ограничения
+    названы и вынесены в открытые вопросы/`deferred-work.md`, 4 отклонены с доказательством;
+    loopback не потребовался.
+
+### Conformance
+
+`contracts/fixtures.yaml`: секции `sync` (2 трассы) и `noteLifecycle` (2 трассы)
+транскрибированы построчно и не переписаны. Исполнено: «expired cursor after missed revoke»
+(400 → сброс `cursor`/`watermark`, поколение сохранено) и «delete then restore» — **теперь и
+на расписании**: `TOMBSTONE` с `entityType: SCHEDULE` убирает строку, новый `SCHEDULE_UPSERT`
+с бо́льшим `generation` возвращает её, `id` сохраняется (AD-21). Не исполнено и названо:
+«authorization generation transition» (барьер — E6-S5) и «purge retry after actor erase»
+(`PURGING`/`PURGED` — E6-S5/E6-S8).
+
+### Открытые вопросы
+
+1. **`entityId` расписания.** Клиент требует `entityId = data.noteId` (AC1 и конвенция
+   команд E7-S3). Если сервер называет `entityId` идентификатором расписания, каждая
+   доставка станет `Unsupported`. Проверяется на первом живом `SCHEDULE_UPSERT`.
+2. **Отсутствующее поле `schedule`.** Решение «отсутствует = расписания нет» делает
+   инвариант AC4 выполнимым, но если сервер опускает поле у заметки, у которой расписание
+   есть, строка будет удалена и вернётся только следующим подтверждением. Нужно подтверждение
+   серверного сериализатора.
+3. **Fence нового вида через страницу.** Workspace для `SCHEDULE_UPSERT`/`OCCURRENCE_UPSERT`
+   выводится из `notes`; для заметки, вычищенной барьером **прошлой** страницы/прогона,
+   выводить нечего — изменение применится. Инвариант фикстуры `sync` («No revoked-workspace
+   event follows the barrier») делает случай недостижимым по контракту, но проверки этого на
+   клиенте нет.
+4. **Сироты после отзыва.** Строки с `note_id`, которого нет в `notes`, барьер не относит ни к
+   одному workspace (у таблиц нет `workspace_id`, а новые колонки запрещены). Долг записан в
+   `deferred-work.md`; закрывается контрактом 1.2.0 (`workspaceId` в изменении) или новой
+   миграцией.
+5. **`raw_json` меняется без роста `version`.** `writeNoteScheduleFieldInTransaction` меняет
+   только поле `schedule`; S6/S8 не должны трактовать `raw_json` как «побайтово последний
+   ответ сервера» — он остаётся проекцией подтверждённого состояния.
+6. **Неизвестный `entityType` останавливает страницу.** Если сервер добавит четвёртый вид
+   раньше обновления клиента, pull встанет с `Unsupported` до обновления — это AD-38, но
+   поведение стоит помнить при релизе контракта 1.2.0.

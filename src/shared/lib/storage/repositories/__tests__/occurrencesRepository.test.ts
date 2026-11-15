@@ -1,18 +1,20 @@
 /**
- * Тесты репозитория occurrence на настоящем SQLite (E7-S1, AC3, AC4, AC5).
+ * Тесты репозитория occurrence на настоящем SQLite (E7-S1, AC3, AC4, AC5; E7-S2).
  *
- * Здесь три независимых доказательства:
+ * Здесь четыре независимых доказательства:
  * 1. `localDate` — данные, а не вычисление: диапазон читается строковым
  *    сравнением, границы включительны, порядок `local_date, id`, а смена
  *    таймзоны устройства не двигает ни одной даты (AD-40);
  * 2. `id` occurrence — серверная строка: она хранится дословно, а `note_id`,
  *    `schedule_id` и `local_date` берутся из своих колонок, не из `id` (AD-14);
  * 3. неизвестное значение enum дочитывается как есть, а не подменяется
- *    известным (AD-38).
+ *    известным (AD-38);
+ * 4. писатели E7-S2 держат guard по `version`, пишут карту overlay целиком и
+ *    удаляют ровно названный объём.
  *
- * Строки пишутся SQL напрямую: писателя в этой стори нет — `occurrences`
- * наполняют `OCCURRENCE_UPSERT` (E7-S2) и окно GET (E7-S6) одной и той же
- * транзакционной функцией.
+ * Читающие тесты пишут строки SQL напрямую; тесты писателей зовут
+ * `upsertOccurrence`/удаления в эксклюзивной транзакции, как это делает
+ * страница pull.
  */
 
 import { readdirSync, readFileSync } from 'node:fs';
@@ -27,9 +29,13 @@ import type { Occurrence } from '@/shared/api';
 import { openTestDatabase } from '@/test/database';
 
 import {
+  deleteOccurrence,
+  deleteOccurrencesBySchedule,
+  deleteOccurrencesByWorkspace,
   listOccurrencesInRange,
   readOccurrence,
   toOccurrence,
+  upsertOccurrence,
   type OccurrenceRow,
 } from '../occurrencesRepository';
 
@@ -415,5 +421,165 @@ describe('страж: даты не разбираются и не формат�
     );
 
     expect(offenders).toEqual([]);
+  });
+});
+
+/** Occurrence контракта с разумными значениями по умолчанию (E7-S2, AC2). */
+function occurrenceFixture(overrides: Partial<Occurrence> = {}): Occurrence {
+  return {
+    id: OCCURRENCE_ID,
+    noteId: NOTE_ID,
+    scheduleId: SCHEDULE_ID,
+    noteType: 'TEXT',
+    scheduleKind: 'ONE_TIME',
+    localDate: LOCAL_DATE,
+    status: 'ACTIVE',
+    version: 1,
+    ...overrides,
+  };
+}
+
+/** Запускает писателя в эксклюзивной транзакции, как это делает страница pull. */
+async function writeOccurrence(
+  database: Db,
+  occurrence: Occurrence,
+): Promise<{ readonly written: boolean; readonly existed: boolean }> {
+  return database.driver.withExclusiveTransaction((tx) => upsertOccurrence(tx, occurrence));
+}
+
+describe('upsertOccurrence: guard по version (E7-S2, AC2; AD-49)', () => {
+  it('writes the whole row, including the overlay map, and reports creation', async () => {
+    const database = await openDatabase();
+    const overlay = { '01JITEM1': true, '01JITEM2': false };
+
+    const outcome = await writeOccurrence(
+      database,
+      occurrenceFixture({
+        noteType: 'CHECKLIST',
+        scheduleKind: 'RECURRING',
+        checklistState: overlay,
+      }),
+    );
+
+    expect(outcome).toEqual({ written: true, existed: false });
+    expect(await readOccurrence(database.driver, OCCURRENCE_ID)).toEqual(
+      occurrenceFixture({
+        noteType: 'CHECKLIST',
+        scheduleKind: 'RECURRING',
+        checklistState: overlay,
+      }),
+    );
+  });
+
+  it('ignores a delivery with the same or a lower version', async () => {
+    const database = await openDatabase();
+    await writeOccurrence(database, occurrenceFixture({ version: 5, status: 'SKIPPED' }));
+
+    const same = await writeOccurrence(database, occurrenceFixture({ version: 5 }));
+    const older = await writeOccurrence(database, occurrenceFixture({ version: 2 }));
+
+    expect(same).toEqual({ written: false, existed: true });
+    expect(older).toEqual({ written: false, existed: true });
+    expect((await readOccurrence(database.driver, OCCURRENCE_ID))?.status).toBe('SKIPPED');
+  });
+
+  it('updates the row when version grows and keeps local_date byte-for-byte', async () => {
+    const database = await openDatabase();
+    await writeOccurrence(database, occurrenceFixture({ version: 1 }));
+
+    const outcome = await writeOccurrence(
+      database,
+      occurrenceFixture({ version: 2, localDate: '2027-01-31', status: 'SKIPPED' }),
+    );
+
+    expect(outcome).toEqual({ written: true, existed: true });
+    expect((await readOccurrence(database.driver, OCCURRENCE_ID))?.localDate).toBe('2027-01-31');
+
+    const rows = await database.driver.getAll<{ local_date: string; status: string }>(
+      'SELECT local_date, status FROM occurrences',
+    );
+    expect(rows).toEqual([{ local_date: '2027-01-31', status: 'SKIPPED' }]);
+  });
+
+  it('stores an absent overlay as NULL instead of inventing "nothing checked"', async () => {
+    const database = await openDatabase();
+    await writeOccurrence(database, occurrenceFixture());
+
+    const rows = await database.driver.getAll<{ checklist_state: string | null }>(
+      'SELECT checklist_state FROM occurrences',
+    );
+    expect(rows).toEqual([{ checklist_state: null }]);
+    expect(await readOccurrence(database.driver, OCCURRENCE_ID)).not.toHaveProperty(
+      'checklistState',
+    );
+  });
+});
+
+describe('удаление occurrence (E7-S2, AC3, AC7)', () => {
+  it('deletes one row by id and is idempotent', async () => {
+    const database = await openDatabase();
+    await insertOccurrence(database, { id: OCCURRENCE_ID });
+
+    const first = await database.driver.withExclusiveTransaction((tx) =>
+      deleteOccurrence(tx, OCCURRENCE_ID),
+    );
+    const second = await database.driver.withExclusiveTransaction((tx) =>
+      deleteOccurrence(tx, OCCURRENCE_ID),
+    );
+
+    expect(first).toBe(1);
+    expect(second).toBe(0);
+  });
+
+  it('deletes every occurrence of a schedule and leaves the others', async () => {
+    const database = await openDatabase();
+    await insertOccurrence(database, { id: 'occ:a', localDate: '2026-10-19' });
+    await insertOccurrence(database, { id: 'occ:b', localDate: '2026-10-20' });
+    await insertOccurrence(database, {
+      id: 'occ:other',
+      scheduleId: '01K8E9J6DGNQ4X2ZH4T7W3C5Z2',
+    });
+
+    const removed = await database.driver.withExclusiveTransaction((tx) =>
+      deleteOccurrencesBySchedule(tx, SCHEDULE_ID),
+    );
+
+    expect(removed).toBe(2);
+    const rows = await database.driver.getAll<{ id: string }>('SELECT id FROM occurrences');
+    expect(rows).toEqual([{ id: 'occ:other' }]);
+  });
+
+  it('deletes the occurrences of a workspace by its note ids', async () => {
+    const database = await openDatabase();
+    await insertOccurrence(database, { id: 'occ:a' });
+    await insertOccurrence(database, { id: 'occ:other', noteId: OTHER_NOTE_ID });
+
+    const removed = await database.driver.withExclusiveTransaction((tx) =>
+      deleteOccurrencesByWorkspace(tx, [NOTE_ID]),
+    );
+
+    expect(removed).toBe(1);
+    expect(await readOccurrence(database.driver, 'occ:a')).toBeNull();
+    expect(await readOccurrence(database.driver, 'occ:other')).not.toBeNull();
+  });
+
+  it('deletes more note ids than one parameter chunk allows in a single call', async () => {
+    const database = await openDatabase();
+    // Пачка на устройстве легко больше лимита параметров SQLite (400 в
+    // `sync/purge.ts`), поэтому удаление делится на части, а счётчик — сумма.
+    const noteIds = Array.from({ length: 401 }, (_, index) => `01JNOTE-CHUNK-${index}`);
+
+    for (const [index, noteId] of noteIds.entries()) {
+      await insertOccurrence(database, { id: `occ:chunk-${index}`, noteId });
+    }
+
+    const removed = await database.driver.withExclusiveTransaction((tx) =>
+      deleteOccurrencesByWorkspace(tx, noteIds),
+    );
+
+    expect(removed).toBe(401);
+    expect(
+      await database.driver.getAll<{ total: number }>('SELECT COUNT(*) AS total FROM occurrences'),
+    ).toEqual([{ total: 0 }]);
   });
 });

@@ -38,12 +38,18 @@ import {
   resetBarrierStand,
   seedCommand,
   seedNoteRow,
+  seedOccurrenceRow,
+  seedScheduleRow,
   seedSnapshot,
   seedUpdate,
   tableCount,
 } from './barrierSupport';
 
 let db: Db | undefined;
+
+/** Идентификаторы расписаний фикстуры: отозванного workspace и соседнего. */
+const BARRIER_SCHEDULE_ID = '01JSCHEDULE-BARRIER-0000000A';
+const BARRIER_OTHER_SCHEDULE_ID = '01JSCHEDULE-BARRIER-0000000B';
 
 afterEach(async () => {
   resetBarrierStand();
@@ -52,8 +58,7 @@ afterEach(async () => {
 });
 
 /** Полная фикстура: два workspace, контент, очередь и два живых сокета. */
-async function seed(database: Db): Promise<void> {
-  await seedNoteRow(database, BARRIER_NOTE_A, BARRIER_WORKSPACE_ID);
+async function seed(database: Db): Promise<void> {  await seedNoteRow(database, BARRIER_NOTE_A, BARRIER_WORKSPACE_ID);
   await seedNoteRow(database, BARRIER_NOTE_B, BARRIER_WORKSPACE_ID);
   await seedNoteRow(database, BARRIER_NOTE_OTHER, BARRIER_OTHER_WORKSPACE_ID);
 
@@ -66,6 +71,32 @@ async function seed(database: Db): Promise<void> {
   await seedUpdate(database, BARRIER_NOTE_B, 1, 1, 0x05);
   // Контент другого workspace не должен быть тронут (AC4).
   await seedUpdate(database, BARRIER_NOTE_OTHER, 1, 1, 0x06);
+
+  // Расписание и его даты у отозванного workspace и у соседнего: с E7-S2 они
+  // входят в объём purge, и «чистить проекцию» больше не значит «только notes»
+  // (AC7).
+  await seedScheduleRow(database, { noteId: BARRIER_NOTE_A, scheduleId: BARRIER_SCHEDULE_ID });
+  await seedOccurrenceRow(database, {
+    id: `${BARRIER_SCHEDULE_ID}-d1`,
+    noteId: BARRIER_NOTE_A,
+    scheduleId: BARRIER_SCHEDULE_ID,
+    localDate: '2026-11-14',
+  });
+  await seedOccurrenceRow(database, {
+    id: `${BARRIER_SCHEDULE_ID}-d2`,
+    noteId: BARRIER_NOTE_A,
+    scheduleId: BARRIER_SCHEDULE_ID,
+    localDate: '2026-11-15',
+  });
+  await seedScheduleRow(database, {
+    noteId: BARRIER_NOTE_OTHER,
+    scheduleId: BARRIER_OTHER_SCHEDULE_ID,
+  });
+  await seedOccurrenceRow(database, {
+    id: `${BARRIER_OTHER_SCHEDULE_ID}-d1`,
+    noteId: BARRIER_NOTE_OTHER,
+    scheduleId: BARRIER_OTHER_SCHEDULE_ID,
+  });
 
   await seedCommand(database, {
     commandId: '01JCMD-DELETE-A',
@@ -202,12 +233,22 @@ describe('трасса шагов и объём вычищения (AC1, AC4)', 
 
     expect(outcome.trace).toEqual([...PURGE_STEPS]);
     expect(outcome.scope).toBe('workspace');
+    // Переписано в E7-S2: у `SCHEDULE`/`OCCURRENCE` появились локальные таблицы,
+    // поэтому счётчики несут два новых числа (AC7).
     expect(outcome.counts).toEqual({
       notes: 2,
       contentRows: 5,
+      schedules: 1,
+      occurrences: 2,
       commands: 4,
       socketsClosed: 1,
     });
+
+    // Расписание и даты отозванного workspace удалены, соседние — нет.
+    const schedules = await database.driver.getAll<{ id: string }>('SELECT id FROM schedules');
+    expect(schedules.map((row) => row.id)).toEqual([BARRIER_OTHER_SCHEDULE_ID]);
+    const occurrences = await database.driver.getAll<{ id: string }>('SELECT id FROM occurrences');
+    expect(occurrences.map((row) => row.id)).toEqual([`${BARRIER_OTHER_SCHEDULE_ID}-d1`]);
 
     // Проекция: остался только другой workspace.
     const survivors = await database.driver.getAll<{ id: string }>('SELECT id FROM notes');
@@ -309,11 +350,101 @@ describe('трасса шагов и объём вычищения (AC1, AC4)', 
       expect(outcome.scope).toBe('workspace');
       expect(outcome.counts.notes).toBe(2);
       expect(outcome.counts.contentRows).toBe(5);
+      expect(outcome.counts.schedules).toBe(1);
+      expect(outcome.counts.occurrences).toBe(2);
       expect(await tableCount(database, 'notes')).toBe(1);
 
       await database.close();
       db = undefined;
     }
+  });
+
+  it('purges only schedules and their occurrences for SCHEDULE', async () => {
+    const database = await openTestDatabase();
+    db = database;
+    await seed(database);
+
+    const outcome = await applyAccessRevoked(database.driver, {
+      userId: BARRIER_USER_ID,
+      workspaceId: BARRIER_WORKSPACE_ID,
+      authorizationGeneration: 8,
+      invalidates: ['SCHEDULE'],
+      now: () => BARRIER_PURGED_AT,
+    });
+
+    // Расписание без дат — половина состояния, поэтому SCHEDULE уносит и их.
+    expect(outcome.scope).toBe('workspace');
+    expect(outcome.counts).toMatchObject({
+      notes: 0,
+      contentRows: 0,
+      schedules: 1,
+      occurrences: 2,
+      commands: 4,
+    });
+    expect(outcome.trace).toEqual([
+      'fence',
+      'close-sockets',
+      'purge-projection',
+      'drop-commands',
+      'marker',
+    ]);
+
+    // Заметки и контент не тронуты — объём назван `invalidates`, а не «что есть».
+    expect(await tableCount(database, 'notes')).toBe(3);
+    expect(await tableCount(database, 'yjs_snapshot')).toBe(2);
+    expect(await tableCount(database, 'yjs_updates')).toBe(4);
+    expect(await tableCount(database, 'schedules')).toBe(1);
+    expect(await tableCount(database, 'occurrences')).toBe(1);
+  });
+
+  it('purges only occurrences for OCCURRENCE and leaves the schedule row', async () => {    const database = await openTestDatabase();
+    db = database;
+    await seed(database);
+
+    const outcome = await applyAccessRevoked(database.driver, {
+      userId: BARRIER_USER_ID,
+      workspaceId: BARRIER_WORKSPACE_ID,
+      authorizationGeneration: 8,
+      invalidates: ['OCCURRENCE'],
+      now: () => BARRIER_PURGED_AT,
+    });
+
+    expect(outcome.scope).toBe('workspace');
+    expect(outcome.counts).toMatchObject({
+      notes: 0,
+      contentRows: 0,
+      schedules: 0,
+      occurrences: 2,
+    });
+    expect(await tableCount(database, 'notes')).toBe(3);
+    expect(await tableCount(database, 'schedules')).toBe(2);
+    expect(await tableCount(database, 'occurrences')).toBe(1);
+  });
+
+  it('combines volumes instead of taking the last one named', async () => {
+    const database = await openTestDatabase();
+    db = database;
+    await seed(database);
+
+    // `MEMBERSHIP` сам по себе не чистит ничего, но рядом стоящий `SCHEDULE`
+    // обязан остаться в силе: объём — объединение, а не «последний вид».
+    const outcome = await applyAccessRevoked(database.driver, {
+      userId: BARRIER_USER_ID,
+      workspaceId: BARRIER_WORKSPACE_ID,
+      authorizationGeneration: 8,
+      invalidates: ['MEMBERSHIP', 'SCHEDULE'],
+      now: () => BARRIER_PURGED_AT,
+    });
+
+    expect(outcome.scope).toBe('workspace');
+    expect(outcome.counts).toMatchObject({
+      notes: 0,
+      contentRows: 0,
+      schedules: 1,
+      occurrences: 2,
+    });
+    expect(await tableCount(database, 'notes')).toBe(3);
+    expect(await tableCount(database, 'schedules')).toBe(1);
   });
 
   it('deletes nothing from projection and content for MEMBERSHIP but still drops commands and writes the marker', async () => {
@@ -330,10 +461,18 @@ describe('трасса шагов и объём вычищения (AC1, AC4)', 
     });
 
     expect(outcome.scope).toBe('none');
-    expect(outcome.counts).toMatchObject({ notes: 0, contentRows: 0, commands: 4 });
+    expect(outcome.counts).toMatchObject({
+      notes: 0,
+      contentRows: 0,
+      schedules: 0,
+      occurrences: 0,
+      commands: 4,
+    });
     expect(await tableCount(database, 'notes')).toBe(3);
     expect(await tableCount(database, 'yjs_snapshot')).toBe(2);
     expect(await tableCount(database, 'yjs_updates')).toBe(4);
+    expect(await tableCount(database, 'schedules')).toBe(2);
+    expect(await tableCount(database, 'occurrences')).toBe(3);
     expect(await readAccessRevocations(database.driver)).toHaveLength(1);
   });
 
@@ -354,7 +493,10 @@ describe('трасса шагов и объём вычищения (AC1, AC4)', 
 
     expect(outcome.scope).toBe('workspace');
     expect(outcome.counts.notes).toBe(2);
+    expect(outcome.counts.schedules).toBe(1);
+    expect(outcome.counts.occurrences).toBe(2);
     expect(await tableCount(database, 'notes')).toBe(1);
+    expect(await tableCount(database, 'schedules')).toBe(1);
   });
 });
 
@@ -406,7 +548,14 @@ describe('откат и идемпотентность (AC1, AC6)', () => {
     await applyAccessRevoked(database.driver, input);
     const second = await applyAccessRevoked(database.driver, input);
 
-    expect(second.counts).toEqual({ notes: 0, contentRows: 0, commands: 0, socketsClosed: 0 });
+    expect(second.counts).toEqual({
+      notes: 0,
+      contentRows: 0,
+      schedules: 0,
+      occurrences: 0,
+      commands: 0,
+      socketsClosed: 0,
+    });
     expect(second.trace[0]).toBe('fence');
     expect(await tableCount(database, 'access_revocations')).toBe(1);
   });

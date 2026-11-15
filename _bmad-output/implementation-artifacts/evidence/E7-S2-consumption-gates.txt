@@ -1,0 +1,125 @@
+E7-S2 — pull потребляет расписания и occurrence: evidence гейтов
+===============================================================
+
+Стенд: Windows, PowerShell 5.1-совместимые команды, Node v22.23.4, npx vitest 5.1.0,
+настоящая SQLite (`node:sqlite`) в тестах, сети нет (`globalThis.fetch`/`WebSocket` бросают
+в `src/test/setup.ts`), WebView не поднимается.
+Дата прогона: 2026-11-15 13:18 (Europe/Minsk).
+Baseline (HEAD на входе стори): 4fc984a03049857ad1c32882f2d757416a59c1de.
+
+1. Гейты
+--------
+npx tsc --noEmit
+  код 0, вывод пуст
+
+npx oxlint
+  код 0
+  Found 0 warnings and 0 errors.
+  Finished in 27ms on 419 files with 97 rules using 20 threads.
+
+npx steiger ./src
+  код 0
+  √ No problems found!
+  (stderr: предупреждение Node MODULE_TYPELESS_PACKAGE_JSON про steiger.config.ts —
+   существующее поведение, не ошибка гейта)
+
+2. Точечные прогоны
+-------------------
+npx vitest run src/shared/lib/sync/__tests__/changes.test.ts
+  код 0
+  Test Files  1 passed (1)
+  Tests  50 passed (50)
+
+npx vitest run src/shared/lib/sync/__tests__/pull.test.ts
+  код 0
+  Test Files  1 passed (1)
+  Tests  28 passed (28)
+
+npx vitest run src/shared/lib/sync/__tests__/purge.test.ts
+  код 0
+  Test Files  1 passed (1)
+  Tests  14 passed (14)
+
+npx vitest run src/shared/lib/storage
+  код 0
+  Test Files  8 passed (8)
+  Tests  122 passed (122)
+
+npx vitest run src/test/contract
+  код 0
+  Test Files  4 passed (4)
+  Tests  24 passed (24)
+
+npx vitest run
+  код 0
+  Test Files  159 passed (159)
+  Tests  1833 passed (1833)
+
+npm run ci
+  код 0 (typecheck + lint + steiger + test)
+  Found 0 warnings and 0 errors. / √ No problems found! / 159 files, 1833 tests
+
+Прирост против baseline (159 файлов / 1780 тестов): +53 теста, новых файлов тестов нет.
+
+3. Стражи из раздела «Проверка» стори
+-------------------------------------
+Select-String -Path src\shared\lib\sync\*.ts -Pattern 'default:'
+  NONE — ветки, молча пропускающей изменение, нет
+
+Select-String -Path src\shared\lib\sync\purge.ts -Pattern "schedules|occurrences|INVALIDATES_SCOPES|PurgeCounts"
+  строки 54, 55, 81, 90, 93, 98-101, 112, 119-122, 143, 279-280, 290, 294-295, 369,
+  383, 398-399, 433-440, 541-551, 569, 575-576 — скоуп, счётчики и чистка обеих таблиц
+  присутствуют; комментарий «у MEMBERSHIP/SCHEDULE/OCCURRENCE нет локальных таблиц» удалён
+
+Select-String -Path src\shared\lib\sync\changes.ts -Pattern "SCHEDULE_UPSERT|OCCURRENCE_UPSERT|classified|generation|schedule"
+  оба вида имеют собственные классы (`schedule-upsert`, `occurrence-upsert`) и применение;
+  `classified` осталось только у `WORKSPACE_*`/`MEMBERSHIP_UPSERT`
+
+Select-String -Path src\shared\lib\sync\changes.ts -Pattern "withExclusiveTransaction|nextCursor|watermark"
+  одна транзакция страницы; курсор, watermark и generation пишутся последней строкой
+  (`writeSyncStateInTransaction`), второго места записи курсора нет
+
+4. Границы (без diff)
+---------------------
+git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+  (пусто)
+
+git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+  (пусто)
+
+Новых зависимостей нет: package.json не менялся.
+
+5. Что доказано тестами (сводка)
+--------------------------------
+- AC1: `SCHEDULE_UPSERT` — создание/обновление по guard'у `generation`, `note_id` из
+  `data.noteId`, `start_date`/`recurrence` дословно, `Unsupported` при расхождении `entityId`
+  и при форме вне контракта, зеркало в `raw_json.schedule`.
+- AC2: `OCCURRENCE_UPSERT` — запись целиком при росте `version`, `localDate` байт-в-байт,
+  overlay-карта объектом только для `CHECKLIST`+`RECURRING`, `Unsupported` на неизвестный
+  enum и запрещённый overlay, идемпотентность по версии.
+- AC3: `TOMBSTONE` `SCHEDULE` (расписание + все его occurrence одной транзакцией) и
+  `OCCURRENCE` (одна строка); `NOTE` — прежнее поведение; идемпотентность; строка для
+  незнакомой сущности не создаётся; `entityType` вне контракта — `Unsupported`.
+- AC4: `NOTE_UPSERT` приводит `schedules` к `Note.schedule` (создание/обновление/удаление),
+  guard по `generation`, инвариант «`schedules` = `raw_json.schedule` либо оба отсутствуют»
+  проверяется после каждой страницы серии (5 страниц, оба писателя).
+- AC5: инъекция ошибки на втором изменении и на записи курсора откатывает строки и курсор;
+  порядок SQL — изменения, затем `sync_state`; повторная доставка страницы даёт `ignored`
+  без записи.
+- AC6: неизвестный `kind` — `Unsupported`, страница не применена, курсор не двинулся;
+  `default:` отсутствует; `WORKSPACE_*`/`MEMBERSHIP_UPSERT` остались `classified`.
+- AC7: `invalidates: ['SCHEDULE','OCCURRENCE']`, `['SCHEDULE']`, `['OCCURRENCE']`,
+  `['MEMBERSHIP','SCHEDULE']`, пустой/неизвестный `invalidates` — объёмы и счётчики
+  `PurgeCounts.schedules`/`.occurrences`; порядок трассы AD-32 не изменён; в событии
+  страницы — `purgedSchedules`/`purgedOccurrences`.
+- AC8: гейты 0 (см. § 1–2); фикстуры `sync` и `noteLifecycle` транскрибированы, трасса
+  «delete then restore» исполнена на расписании (TOMBSTONE → SCHEDULE_UPSERT с бо́льшим
+  `generation`); `contracts/`, спина, `transport.ts`, `src/protocol/`, `package.json` — без
+  diff; событие страницы не содержит `checklistState` и `occ:v1:`.
+
+6. Точечные стражи дат и ID (E7-S1, переиспользованы)
+-----------------------------------------------------
+- `src/shared/lib/storage/repositories/__tests__/occurrencesRepository.test.ts` —
+  «страж: `occ:v1:` не строится в src» и «страж: даты не разбираются в репозиториях»
+  (без `Date.parse`/`new Date(`/`toISOString`/`toLocaleDateString`) — зелёные после
+  добавления писателей.

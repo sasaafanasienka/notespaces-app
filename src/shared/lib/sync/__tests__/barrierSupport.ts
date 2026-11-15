@@ -147,6 +147,48 @@ export async function seedUpdate(
   );
 }
 
+/** Строка `schedules` подтверждённого расписания (E7-S2, AC7). */
+export async function seedScheduleRow(
+  db: Db,
+  input: {
+    readonly noteId: string;
+    readonly scheduleId: string;
+    readonly generation?: number;
+    readonly startDate?: string;
+  },
+): Promise<void> {
+  await db.driver.run(
+    `INSERT INTO schedules (id, note_id, generation, start_date, timezone, recurrence)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [
+      input.scheduleId,
+      input.noteId,
+      input.generation ?? 1,
+      input.startDate ?? '2026-11-14',
+      'Europe/Warsaw',
+      null,
+    ],
+  );
+}
+
+/** Строка `occurrences`, материализованная сервером (E7-S2, AC7). */
+export async function seedOccurrenceRow(
+  db: Db,
+  input: {
+    readonly id: string;
+    readonly noteId: string;
+    readonly scheduleId: string;
+    readonly localDate?: string;
+  },
+): Promise<void> {
+  await db.driver.run(
+    `INSERT INTO occurrences (
+       id, note_id, schedule_id, note_type, schedule_kind, local_date, status, checklist_state, version
+     ) VALUES (?, ?, ?, 'TEXT', 'RECURRING', ?, 'ACTIVE', NULL, 1)`,
+    [input.id, input.noteId, input.scheduleId, input.localDate ?? '2026-11-14'],
+  );
+}
+
 /** Команда очереди: payload — ровно `SyncCommand` контракта (AD-29). */
 export async function seedCommand(
   db: Db,

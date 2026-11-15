@@ -1,13 +1,17 @@
 /**
- * Репозиторий occurrence: чтение диапазона и одной строки (E7-S1, AC5; AD-14,
- * AD-38, AD-40, AD-49).
+ * Репозиторий occurrence: чтение диапазона и одной строки, запись подтверждения
+ * сервера (E7-S1, AC5; E7-S2; AD-14, AD-38, AD-40, AD-49).
  *
  * Что здесь есть и чего нет:
- * - только чтение. Строку `occurrences` пишут подтверждение сервера
- *   (`OCCURRENCE_UPSERT`, E7-S2) и окно `GET /notes/{noteId}/occurrences`
- *   (E7-S6), причём одной и той же транзакционной функцией. В S1 у записи нет
- *   потребителя, поэтому её здесь и нет: проекция — подтверждённое (AD-24);
- * - два горячих запроса — диапазон дат заметки и одна строка по идентификатору.
+ * - **два читателя и четыре писателя.** Строку `occurrences` пишут
+ *   `OCCURRENCE_UPSERT` (E7-S2) и окно `GET /notes/{noteId}/occurrences` (E7-S6)
+ *   одной и той же транзакционной функцией; удаляют её `TOMBSTONE` и барьер
+ *   авторизации (AD-32). Оптимистичной записи нет: проекция — подтверждённое
+ *   (AD-24), а команда `PATCH_OCCURRENCE` меняет строку только через следующий
+ *   `OCCURRENCE_UPSERT`;
+ * - **функции принимают `tx`, а не драйвер.** Страница pull и барьер применяются
+ *   одной эксклюзивной транзакцией (AD-25), поэтому репозиторий не открывает
+ *   свою: вложенных транзакций в очереди писателя нет.
  *
  * Границы, которые держит этот модуль:
  * - `local_date` не пересчитывается. Это `YYYY-MM-DD` в таймзоне серии, и
@@ -25,6 +29,7 @@
 
 import type { Occurrence } from '../../../api';
 import type { SqlDriver } from '../db/driver';
+import type { ProjectionWriteOutcome } from './notesRepository';
 
 /**
  * Occurrence в форме контракта с одним отличием: закрытые enum расширены до
@@ -189,4 +194,153 @@ export async function readOccurrence(
   const row = rows[0];
 
   return row === undefined ? null : toOccurrence(row);
+}
+
+/** Текущая версия строки: guard применения `OCCURRENCE_UPSERT` (E7-S2, AC2). */
+const SELECT_OCCURRENCE_VERSION_SQL = 'SELECT version FROM occurrences WHERE id = ?';
+
+/**
+ * Запись occurrence подтверждением сервера (E7-S2, AC2; AD-14, AD-20, AD-40).
+ *
+ * Guard по `version` — здесь, а не в SQL: `version` растёт на сервере при каждой
+ * мутации агрегата (AD-49), и доставка с прежним или меньшим значением не имеет
+ * права перетереть более новую. Идемпотентность повторной доставки страницы
+ * держится на монотонности версии, а не на таблице `change_id` (E6-S4, AC5).
+ *
+ * `local_date` пишется дословно и не разбирается: это календарный день в
+ * таймзоне серии (AD-40). `checklist_state` сериализуется как пришёл — карта
+ * `ULID → boolean` не нормализуется, а её отсутствие остаётся `NULL`
+ * (контракт разрешает поле только для `CHECKLIST` + `RECURRING`, AD-20).
+ * Известность значений enum проверяет вызывающий: здесь строка сохраняется
+ * дословно, потому что подменять неизвестное значение известным запрещено
+ * (AD-38).
+ */
+const UPSERT_OCCURRENCE_SQL = `
+INSERT INTO occurrences (
+  id, note_id, schedule_id, note_type, schedule_kind, local_date, status, checklist_state, version
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+  note_id = excluded.note_id,
+  schedule_id = excluded.schedule_id,
+  note_type = excluded.note_type,
+  schedule_kind = excluded.schedule_kind,
+  local_date = excluded.local_date,
+  status = excluded.status,
+  checklist_state = excluded.checklist_state,
+  version = excluded.version
+`;
+
+const DELETE_OCCURRENCE_BY_ID_SQL = 'DELETE FROM occurrences WHERE id = ?';
+
+/**
+ * Удаление строк расписания.
+ *
+ * `schedule_id` — серверный идентификатор расписания, к которому относятся даты;
+ * `note_id` у occurrence хранится отдельным полем ответа, но не участвует в
+ * условии: пара `(note_id, schedule_id)` определяется самим `schedule_id`, а
+ * второй критерий дал бы возможность оставить строку, если бы две колонки
+ * разошлись. Осиротевшая строка без расписания — состояние, которого не бывает
+ * (E7-S2, AC3), поэтому `TOMBSTONE` расписания чистит все его даты.
+ */
+const DELETE_OCCURRENCES_BY_SCHEDULE_SQL = 'DELETE FROM occurrences WHERE schedule_id = ?';
+
+export async function upsertOccurrence(
+  tx: SqlDriver,
+  occurrence: Occurrence,
+): Promise<ProjectionWriteOutcome> {
+  const existing = await tx.getAll<{ version: number }>(SELECT_OCCURRENCE_VERSION_SQL, [
+    occurrence.id,
+  ]);
+  const current = existing[0];
+
+  if (current !== undefined && occurrence.version <= current.version) {
+    return { written: false, existed: true };
+  }
+
+  await tx.run(UPSERT_OCCURRENCE_SQL, [
+    occurrence.id,
+    occurrence.noteId,
+    occurrence.scheduleId,
+    occurrence.noteType,
+    occurrence.scheduleKind,
+    occurrence.localDate,
+    occurrence.status,
+    occurrence.checklistState === undefined ? null : JSON.stringify(occurrence.checklistState),
+    occurrence.version,
+  ]);
+
+  return { written: true, existed: current !== undefined };
+}
+
+/**
+ * Удаляет одну occurrence по её серверному идентификатору (E7-S2, AC3).
+ *
+ * Возвращает число удалённых строк: `run` счётчика не отдаёт, а счётчики барьера
+ * и повторного применения должны быть числами. Строка для незнакомой локально
+ * occurrence не создаётся — удаление без upsert существование не подтверждает.
+ */
+export async function deleteOccurrence(
+  tx: SqlDriver,
+  occurrenceId: string,
+): Promise<number> {
+  const counted = await tx.getAll<{ total: number }>(
+    'SELECT COUNT(*) AS total FROM occurrences WHERE id = ?',
+    [occurrenceId],
+  );
+  await tx.run(DELETE_OCCURRENCE_BY_ID_SQL, [occurrenceId]);
+
+  return counted[0]?.total ?? 0;
+}
+
+/** Удаляет все occurrence расписания (`TOMBSTONE` расписания, E7-S2, AC3). */
+export async function deleteOccurrencesBySchedule(
+  tx: SqlDriver,
+  scheduleId: string,
+): Promise<number> {
+  const counted = await tx.getAll<{ total: number }>(
+    'SELECT COUNT(*) AS total FROM occurrences WHERE schedule_id = ?',
+    [scheduleId],
+  );
+  await tx.run(DELETE_OCCURRENCES_BY_SCHEDULE_SQL, [scheduleId]);
+
+  return counted[0]?.total ?? 0;
+}
+
+/**
+ * Предел числа параметров одного запроса.
+ *
+ * Тот же номинал, что у барьера (`sync/purge.ts`): пачка заметок на устройстве
+ * легко больше лимита SQLite. `storage` не импортирует `sync` (AD-50), поэтому
+ * константа повторена здесь, а не взята из чужого среза.
+ */
+const PARAM_CHUNK = 400;
+
+/**
+ * Удаляет occurrence набора заметок (E7-S2, AC7; AD-32).
+ *
+ * Объём workspace выражен его заметками: у `occurrences` нет `workspace_id`.
+ * Ids собраны барьером **до** удаления проекции, поэтому порядок шагов AD-32 не
+ * меняется.
+ */
+export async function deleteOccurrencesByWorkspace(
+  tx: SqlDriver,
+  noteIds: readonly string[],
+): Promise<number> {
+  let removed = 0;
+
+  for (let offset = 0; offset < noteIds.length; offset += PARAM_CHUNK) {
+    const part = noteIds.slice(offset, offset + PARAM_CHUNK);
+    const placeholders = part.map(() => '?').join(', ');
+
+    const counted = await tx.getAll<{ total: number }>(
+      `SELECT COUNT(*) AS total FROM occurrences WHERE note_id IN (${placeholders})`,
+      [...part],
+    );
+
+    await tx.run(`DELETE FROM occurrences WHERE note_id IN (${placeholders})`, [...part]);
+    removed += counted[0]?.total ?? 0;
+  }
+
+  return removed;
 }

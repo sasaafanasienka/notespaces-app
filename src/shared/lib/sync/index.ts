@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Публичный API движка синхронизации (E2-S3, E6-S3, E6-S4; AD-50).
  *
  * Наружу — только то, что нужно читающему и отправляющему слою: функции резолва
@@ -125,7 +125,11 @@ export {
 
 export {
   applyNoteUpsert,
+  applyOccurrenceTombstone,
+  applyOccurrenceUpsert,
   applyPageInTransaction,
+  applyScheduleTombstone,
+  applyScheduleUpsert,
   applyTombstoneChange,
   CHANGES_ERROR_CODES,
   ChangesError,
@@ -156,11 +160,13 @@ export {
   deleteAccessRevocationsInTransaction,
   PURGE_STEPS,
   readAccessRevocations,
+  resolveInvalidateVolume,
   type AccessRevocation,
   type AccessRevokedInput,
   type AccessRevokedOutcome,
   type PurgeCounts,
   type PurgeStep,
+  type PurgeVolume,
 } from './purge';
 
 export {

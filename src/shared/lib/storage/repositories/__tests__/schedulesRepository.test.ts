@@ -1,19 +1,30 @@
 /**
- * Тесты репозитория расписаний на настоящем SQLite (E7-S1, AC3, AC5).
+ * Тесты репозитория расписаний на настоящем SQLite (E7-S1, AC3, AC5; E7-S2, AC1).
  *
- * Строки пишутся SQL напрямую: писателя в этой стори нет — строку `schedules`
- * создаёт подтверждение сервера в pull (E7-S2), а команда — в E7-S3. Проверяется
- * ровно то, что принадлежит чтению: форма `Schedule` контракта, `recurrence`
- * (`Recurrence | null`) без нормализации и `startDate`, который не переезжает.
+ * Читающие тесты пишут строки SQL напрямую: проверяется ровно то, что принадлежит
+ * чтению — форма `Schedule` контракта, `recurrence` (`Recurrence | null`) без
+ * нормализации и `startDate`, который не переезжает. Тесты писателей (E7-S2)
+ * зовут `upsertSchedule`/удаления через `withExclusiveTransaction`: guard по
+ * `generation` и объём удаления — их обязанность, а не деталь SQL.
  */
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import type { Schedule } from '@/shared/api';
 import * as storageApi from '../../index';
 import type { Db } from '../../db/driver';
 import { openTestDatabase } from '@/test/database';
 
-import { readScheduleByNote, toSchedule, type ScheduleRow } from '../schedulesRepository';
+import {
+  deleteScheduleById,
+  deleteScheduleByNote,
+  deleteSchedulesByWorkspace,
+  readScheduleById,
+  readScheduleByNote,
+  toSchedule,
+  upsertSchedule,
+  type ScheduleRow,
+} from '../schedulesRepository';
 
 const NOTE_ID = '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
 const OTHER_NOTE_ID = '01K8E9J6DGNQ4X2ZH4T7W3C5YN';
@@ -224,5 +235,164 @@ describe('startDate не пересчитывается (AC3, AD-40)', () => {
 describe('публичный API среза (AC7, AD-50)', () => {
   it('exposes the schedule reader through the storage slice', () => {
     expect(typeof storageApi.readScheduleByNote).toBe('function');
+  });
+
+  it('exposes the schedule writers and deletions through the storage slice', () => {
+    expect(typeof storageApi.upsertSchedule).toBe('function');
+    expect(typeof storageApi.deleteScheduleByNote).toBe('function');
+    expect(typeof storageApi.deleteScheduleById).toBe('function');
+    expect(typeof storageApi.deleteSchedulesByWorkspace).toBe('function');
+    expect(typeof storageApi.readScheduleById).toBe('function');
+  });
+});
+
+/** Расписание контракта с разумными значениями по умолчанию (E7-S2, AC1). */
+function scheduleFixture(overrides: Partial<Schedule> = {}): Schedule {
+  return {
+    id: SCHEDULE_ID,
+    noteId: NOTE_ID,
+    generation: 1,
+    startDate: START_DATE,
+    timezone: TIMEZONE,
+    recurrence: null,
+    ...overrides,
+  };
+}
+
+/** Запускает писателя в эксклюзивной транзакции, как это делает страница pull. */
+async function writeSchedule(
+  database: Db,
+  schedule: Schedule,
+): Promise<{ readonly written: boolean; readonly existed: boolean }> {
+  return database.driver.withExclusiveTransaction((tx) => upsertSchedule(tx, schedule));
+}
+
+describe('upsertSchedule: guard по generation (E7-S2, AC1; AD-21)', () => {
+  it('creates the row and reports that it did not exist', async () => {
+    const database = await openDatabase();
+
+    const outcome = await writeSchedule(database, scheduleFixture());
+
+    expect(outcome).toEqual({ written: true, existed: false });
+    expect(await readScheduleByNote(database.driver, NOTE_ID)).toEqual(scheduleFixture());
+  });
+
+  it('ignores a delivery with the same or a lower generation', async () => {
+    const database = await openDatabase();
+
+    await writeSchedule(database, scheduleFixture({ generation: 4, startDate: '2026-12-01' }));
+    const before = await readScheduleByNote(database.driver, NOTE_ID);
+
+    const same = await writeSchedule(database, scheduleFixture({ generation: 4 }));
+    const older = await writeSchedule(database, scheduleFixture({ generation: 2 }));
+
+    expect(same).toEqual({ written: false, existed: true });
+    expect(older).toEqual({ written: false, existed: true });
+    expect(await readScheduleByNote(database.driver, NOTE_ID)).toEqual(before);
+  });
+
+  it('updates the row when generation grows and keeps start_date byte-for-byte', async () => {
+    const database = await openDatabase();
+
+    await writeSchedule(database, scheduleFixture({ generation: 1 }));
+    const outcome = await writeSchedule(
+      database,
+      scheduleFixture({
+        generation: 2,
+        startDate: '2027-01-31',
+        recurrence: { frequency: 'MONTHLY', interval: 1, end: null },
+      }),
+    );
+
+    expect(outcome).toEqual({ written: true, existed: true });
+
+    const schedule = await readScheduleByNote(database.driver, NOTE_ID);
+    expect(schedule?.generation).toBe(2);
+    expect(schedule?.startDate).toBe('2027-01-31');
+    expect(schedule?.recurrence).toEqual({ frequency: 'MONTHLY', interval: 1, end: null });
+
+    const rows = await database.driver.getAll<{ start_date: string }>(
+      'SELECT start_date FROM schedules',
+    );
+    expect(rows).toEqual([{ start_date: '2027-01-31' }]);
+
+    // Строка одна: повторная запись нового поколения не плодит дубль для заметки.
+    expect(await database.driver.getAll<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM schedules',
+    )).toEqual([{ total: 1 }]);
+  });
+
+  it('replaces a row whose id changed, so the note keeps exactly one schedule', async () => {
+    const database = await openDatabase();
+
+    await writeSchedule(database, scheduleFixture({ id: 'schedule-old', generation: 1 }));
+    await writeSchedule(database, scheduleFixture({ id: 'schedule-new', generation: 2 }));
+
+    const rows = await database.driver.getAll<{ id: string }>('SELECT id FROM schedules');
+    expect(rows).toEqual([{ id: 'schedule-new' }]);
+    expect(await readScheduleById(database.driver, 'schedule-old')).toBeNull();
+  });
+});
+
+describe('удаление расписаний (E7-S2, AC3, AC7)', () => {
+  it('deletes the schedule of a note and reports how many rows went away', async () => {
+    const database = await openDatabase();
+    await insertSchedule(database, { id: SCHEDULE_ID, noteId: NOTE_ID });
+    await insertSchedule(database, { id: 'schedule-other', noteId: OTHER_NOTE_ID });
+
+    const removed = await database.driver.withExclusiveTransaction((tx) =>
+      deleteScheduleByNote(tx, NOTE_ID),
+    );
+
+    expect(removed).toBe(1);
+    expect(await readScheduleByNote(database.driver, NOTE_ID)).toBeNull();
+    expect(await readScheduleByNote(database.driver, OTHER_NOTE_ID)).not.toBeNull();
+  });
+
+  it('deletes by schedule id and is idempotent', async () => {
+    const database = await openDatabase();
+    await insertSchedule(database, { id: SCHEDULE_ID, noteId: NOTE_ID });
+
+    const first = await database.driver.withExclusiveTransaction((tx) =>
+      deleteScheduleById(tx, SCHEDULE_ID),
+    );
+    const second = await database.driver.withExclusiveTransaction((tx) =>
+      deleteScheduleById(tx, SCHEDULE_ID),
+    );
+
+    expect(first).toBe(1);
+    expect(second).toBe(0);
+  });
+
+  it('deletes the schedules of a workspace by its note ids', async () => {
+    const database = await openDatabase();
+    await insertSchedule(database, { id: 'schedule-a', noteId: NOTE_ID });
+    await insertSchedule(database, { id: 'schedule-b', noteId: OTHER_NOTE_ID });
+
+    const removed = await database.driver.withExclusiveTransaction((tx) =>
+      deleteSchedulesByWorkspace(tx, [NOTE_ID]),
+    );
+
+    expect(removed).toBe(1);
+    expect(await readScheduleByNote(database.driver, NOTE_ID)).toBeNull();
+    expect(await readScheduleByNote(database.driver, OTHER_NOTE_ID)).not.toBeNull();
+  });
+
+  it('deletes more note ids than one parameter chunk allows in a single call', async () => {
+    const database = await openDatabase();
+    const noteIds = Array.from({ length: 401 }, (_, index) => `01JNOTE-CHUNK-${index}`);
+
+    for (const [index, noteId] of noteIds.entries()) {
+      await insertSchedule(database, { id: `schedule-chunk-${index}`, noteId });
+    }
+
+    const removed = await database.driver.withExclusiveTransaction((tx) =>
+      deleteSchedulesByWorkspace(tx, noteIds),
+    );
+
+    expect(removed).toBe(401);
+    expect(
+      await database.driver.getAll<{ total: number }>('SELECT COUNT(*) AS total FROM schedules'),
+    ).toEqual([{ total: 0 }]);
   });
 });

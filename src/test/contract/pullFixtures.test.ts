@@ -11,9 +11,12 @@ import {
   pullResponse,
   readNoteRow,
   readSyncStateRows,
+  SCHEDULE_ID,
+  scheduleUpsertChange,
   tombstoneChange,
   type PullFixture,
 } from '@/shared/lib/sync/__tests__/pullSupport';
+import { readScheduleByNote } from '@/shared/lib/storage';
 
 /**
  * Conformance: фикстуры контракта для pull исполняются, а не пересказываются
@@ -272,5 +275,68 @@ describe('noteLifecycle — исполнение (AC4, AC9)', () => {
     // исполнение принадлежит другим стори, и это записано данными.
     expect(purge?.executedInThisStory).toBe(false);
     expect(generation?.executedInThisStory).toBe(false);
+  });
+
+  it('delete then restore on a schedule: TOMBSTONE removes it and a newer SCHEDULE_UPSERT brings it back (E7-S2)', async () => {
+    // Та же трасса «delete then restore», но на расписании: удаление приходит
+    // `TOMBSTONE` с `entityType: SCHEDULE`, восстановление — новым
+    // `SCHEDULE_UPSERT` с бо́льшим `generation` (сервер сохраняет `id` и
+    // инкрементирует поколение, AD-21).
+    fixture = await openPullFixture({
+      steps: [
+        pullResponse(
+          pullPage({
+            changes: [
+              noteUpsertChange({ changeId: 'change-1', noteId: NOTE_ID, version: 1 }),
+              scheduleUpsertChange({ changeId: 'change-2', noteId: NOTE_ID, generation: 1 }),
+            ],
+            snapshot: true,
+            nextCursor: 'cursor-1',
+          }),
+        ),
+        pullResponse(
+          pullPage({
+            changes: [
+              tombstoneChange({
+                changeId: 'change-3',
+                noteId: SCHEDULE_ID,
+                entityType: 'SCHEDULE',
+              }),
+            ],
+            snapshot: false,
+            nextCursor: 'cursor-2',
+            watermark: 'watermark-1',
+          }),
+        ),
+        pullResponse(
+          pullPage({
+            changes: [
+              scheduleUpsertChange({
+                changeId: 'change-4',
+                noteId: NOTE_ID,
+                generation: 2,
+                startDate: '2026-12-01',
+              }),
+            ],
+            snapshot: false,
+            nextCursor: 'cursor-3',
+            watermark: 'watermark-1',
+          }),
+        ),
+      ],
+    });
+
+    await fixture.run();
+    expect(await readScheduleByNote(fixture.db.driver, NOTE_ID)).toMatchObject({ generation: 1 });
+
+    await fixture.run();
+    expect(await readScheduleByNote(fixture.db.driver, NOTE_ID)).toBeNull();
+
+    await fixture.run();
+    expect(await readScheduleByNote(fixture.db.driver, NOTE_ID)).toMatchObject({
+      id: SCHEDULE_ID,
+      generation: 2,
+      startDate: '2026-12-01',
+    });
   });
 });

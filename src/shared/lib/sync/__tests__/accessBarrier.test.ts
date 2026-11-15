@@ -137,7 +137,15 @@ describe('барьер исполняется страницей (AC1, AC8)', ()
       workspaceId: BARRIER_WORKSPACE_ID,
       authorizationGeneration: 2,
       invalidates: ['WORKSPACE'],
-      counts: { notes: 1, contentRows: 2, socketsClosed: 1 },
+      counts: {
+        notes: 1,
+        contentRows: 2,
+        // Переписано в E7-S2: у расписаний и occurrence есть локальные таблицы,
+        // и счётчики барьера называют их числа наравне с заметками.
+        schedules: 0,
+        occurrences: 0,
+        socketsClosed: 1,
+      },
       trace: [
         'fence',
         'close-sockets',
@@ -295,6 +303,8 @@ describe('барьер исполняется страницей (AC1, AC8)', ()
     expect(second.purges[0]?.counts).toEqual({
       notes: 0,
       contentRows: 0,
+      schedules: 0,
+      occurrences: 0,
       commands: 0,
       socketsClosed: 0,
     });

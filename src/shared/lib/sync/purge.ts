@@ -34,12 +34,14 @@
  * барьера обязан начать снова с fence.
  *
  * Объём вычищения задаётся `invalidates` (AC4). `WORKSPACE` и `NOTE` дают один и
- * тот же локальный объём: отдельной таблицы workspace нет, и это названо, а не
- * сымитировано пустой таблицей. `MEMBERSHIP`, `SCHEDULE`, `OCCURRENCE` локальных
- * таблиц не имеют, поэтому строк этих видов не удаляется. Пустой или
- * отсутствующий `invalidates` — весь workspace (fail-safe: лучше удалить, чем
- * оставить данные отозванного доступа). Команды отбрасываются всегда: после
- * отзыва они не нужны и не должны переживать purge (AC5).
+ * тот же локальный объём: отдельной таблицы workspace нет, а расписание и
+ * occurrence — дети заметки, поэтому чистятся вместе с ней. С E7-S2 у
+ * `SCHEDULE` и `OCCURRENCE` есть свои таблицы, и объём перестал быть булевым
+ * флагом: `SCHEDULE` чистит расписания и их даты, `OCCURRENCE` — только даты,
+ * `MEMBERSHIP` — ничего. Пустой или отсутствующий `invalidates` — весь workspace
+ * (fail-safe: лучше удалить, чем оставить данные отозванного доступа). Команды
+ * отбрасываются всегда: после отзыва они не нужны и не должны переживать purge
+ * (AC5).
  *
  * `sync_state` не удаляется (AC4): курсор принадлежит пользователю, а не
  * workspace, и двигается вместе со страницей.
@@ -48,7 +50,11 @@
  * `invalidates` и счётчики — ни текста заметки, ни payload, ни байтов.
  */
 
-import type { SqlDriver } from '../storage';
+import {
+  deleteOccurrencesByWorkspace,
+  deleteSchedulesByWorkspace,
+  type SqlDriver,
+} from '../storage';
 import { fenceWorkspaceNotes } from '../content';
 import { closeRealtime, realtimeSocketsCount } from '../realtime';
 
@@ -89,10 +95,31 @@ export interface PurgeCounts {
   readonly notes: number;
   /** Строк `yjs_snapshot` и `yjs_updates`, удалённых по этим заметкам. */
   readonly contentRows: number;
+  /** Строк `schedules`, удалённых у workspace (E7-S2). */
+  readonly schedules: number;
+  /** Строк `occurrences`, удалённых у workspace (E7-S2). */
+  readonly occurrences: number;
   /** Строк `outbox`, отброшенных у workspace. */
   readonly commands: number;
   /** Сокетов реально закрыто (разница `realtimeSocketsCount` до и после). */
   readonly socketsClosed: number;
+}
+
+/**
+ * Что именно чистится в локальной схеме (E7-S2, AC7).
+ *
+ * Три независимых объёма, а не строка `'workspace' | 'none'`: после появления
+ * таблиц `schedules`/`occurrences` `invalidates: ['SCHEDULE']` означает «есть
+ * что удалить», и булев флаг сделал бы этот случай неотличимым от «чистить
+ * нечего».
+ */
+export interface PurgeVolume {
+  /** `notes` и контент (`yjs_snapshot`/`yjs_updates`). */
+  readonly notes: boolean;
+  /** `schedules` и — как следствие — occurrence этих расписаний. */
+  readonly schedules: boolean;
+  /** `occurrences`. */
+  readonly occurrences: boolean;
 }
 
 /** Итог одного барьера: что вычищено и в каком порядке (AC1, AD-39). */
@@ -103,7 +130,14 @@ export interface AccessRevokedOutcome {
   readonly authorizationGeneration: number;
   /** Что сервер назвал в `invalidates`; пусто — весь workspace (AC4). */
   readonly invalidates: readonly string[];
-  /** Локальный объём: `workspace` — чистились заметки и контент, `none` — нет. */
+  /**
+   * Локальный объём: `workspace` — чистились данные workspace (заметки,
+   * контент, расписания, occurrence), `none` — только команды и маркер.
+   *
+   * Значение осталось двоичным намеренно: оно отвечает на вопрос «осталось ли
+   * на устройстве что-то из данных отозванного workspace», а не «какие именно
+   * таблицы тронуты» — последнее видно в `counts`.
+   */
   readonly scope: 'workspace' | 'none';
   /** Сколько удалено. */
   readonly counts: PurgeCounts;
@@ -222,25 +256,44 @@ function holes(count: number): string {
   return Array.from({ length: count }, () => '?').join(', ');
 }
 
-/** Разбирает `invalidates` в локальный объём; пусто/нет — весь workspace (AC4). */
-export function resolveInvalidateScope(invalidates: readonly string[] | undefined): 'workspace' | 'none' {
+/**
+ * Разбирает `invalidates` в локальный объём; пусто/нет — весь workspace (AC4).
+ *
+ * Правила названы данными, а не ветвлением по месту:
+ * - `WORKSPACE` и `NOTE` — всё: заметка и есть строка workspace в этой схеме, а
+ *   расписание с occurrence — её дети (ADR: ссылочной целостности в базе нет,
+ *   её держат репозитории, и оставить ребёнка после удаления родителя нельзя);
+ * - `SCHEDULE` — расписания и их occurrence: расписание без дат осталось бы
+ *   половиной состояния, а даты без расписания не бывают (E7-S2, AC3);
+ * - `OCCURRENCE` — только occurrence;
+ * - `MEMBERSHIP` — ничего: локальной таблицы участников нет и не появится;
+ * - неизвестный вид — та же неопределённость, что пустой `invalidates`:
+ *   fail-safe важнее «не удалить лишнего» (AC4).
+ *
+ * `WORKSPACE` сильнее остальных: он не сужается до перечисленного рядом.
+ */
+export function resolveInvalidateVolume(
+  invalidates: readonly string[] | undefined,
+): PurgeVolume {
   const named = (invalidates ?? []).filter((scope) => scope.length > 0);
-
-  if (named.length === 0) {
-    return 'workspace';
-  }
-
-  // Неизвестный вид — та же неопределённость, что пустой `invalidates`:
-  // fail-safe важнее «не удалить лишнего» (AC4). `NOTE` — тот же локальный объём,
-  // что `WORKSPACE`: заметка и есть строка workspace в этой схеме, а отдельной
-  // таблицы workspace нет.
   const known = new Set<string>(INVALIDATES_SCOPES);
+  const everything: PurgeVolume = { notes: true, schedules: true, occurrences: true };
 
-  if (named.some((scope) => !known.has(scope))) {
-    return 'workspace';
+  if (named.length === 0 || named.some((scope) => !known.has(scope))) {
+    return everything;
   }
 
-  return named.includes('WORKSPACE') || named.includes('NOTE') ? 'workspace' : 'none';
+  if (named.includes('WORKSPACE') || named.includes('NOTE')) {
+    return everything;
+  }
+
+  const schedules = named.includes('SCHEDULE');
+
+  return {
+    notes: false,
+    schedules,
+    occurrences: schedules || named.includes('OCCURRENCE'),
+  };
 }
 
 /** Читает durable-маркеры барьера (AC6). Отсутствие строк — пустой список. */
@@ -322,42 +375,69 @@ export interface PurgeInTransactionResult {
   readonly trace: readonly PurgeStep[];
 }
 
-/** Удаляет контент и проекцию названного объёма; возвращает счётчики (AC4). */
+/**
+ * Удаляет контент и проекцию названного объёма; возвращает счётчики (AC4).
+ *
+ * Порядок внутри шага — часть AD-32: контент **всех** заметок удаляется до
+ * проекции, потому что id контента берутся из неё. С E7-S2 в этом же шаге
+ * чистятся `schedules` и `occurrences`: они — часть проекции (подтверждённое
+ * состояние), а не отдельный шаг, и порядок `fence → сокеты → контент →
+ * проекция → команды → маркер` не переупорядочивается (E7-S2, AC7).
+ *
+ * Объём задаётся тремя флагами, а не «что у нас есть»: `SCHEDULE` без заметок —
+ * законный вызов, и он обязан удалить расписание и его даты, оставив `notes` и
+ * контент нетронутыми.
+ */
 async function purgeWorkspaceRows(
   tx: SqlDriver,
   noteIds: readonly string[],
-): Promise<{ readonly notes: number; readonly contentRows: number }> {
+  volume: PurgeVolume,
+): Promise<{
+  readonly notes: number;
+  readonly contentRows: number;
+  readonly schedules: number;
+  readonly occurrences: number;
+}> {
   let contentRows = 0;
   let notes = 0;
 
   // Два прохода, а не один: контент **всех** заметок удаляется до проекции,
   // иначе «сначала контент, затем проекция» выполнялось бы только внутри пачки.
-  for (const part of chunk(noteIds)) {
-    const placeholders = holes(part.length);
-    const snapshotRows = await tx.getAll<{ total: number }>(
-      COUNT_CONTENT_SQL('yjs_snapshot', placeholders),
-      [...part],
-    );
-    const updateRows = await tx.getAll<{ total: number }>(
-      COUNT_CONTENT_SQL('yjs_updates', placeholders),
-      [...part],
-    );
+  if (volume.notes) {
+    for (const part of chunk(noteIds)) {
+      const placeholders = holes(part.length);
+      const snapshotRows = await tx.getAll<{ total: number }>(
+        COUNT_CONTENT_SQL('yjs_snapshot', placeholders),
+        [...part],
+      );
+      const updateRows = await tx.getAll<{ total: number }>(
+        COUNT_CONTENT_SQL('yjs_updates', placeholders),
+        [...part],
+      );
 
-    await tx.run(DELETE_CONTENT_SQL('yjs_snapshot', placeholders), [...part]);
-    await tx.run(DELETE_CONTENT_SQL('yjs_updates', placeholders), [...part]);
+      await tx.run(DELETE_CONTENT_SQL('yjs_snapshot', placeholders), [...part]);
+      await tx.run(DELETE_CONTENT_SQL('yjs_updates', placeholders), [...part]);
 
-    contentRows += (snapshotRows[0]?.total ?? 0) + (updateRows[0]?.total ?? 0);
+      contentRows += (snapshotRows[0]?.total ?? 0) + (updateRows[0]?.total ?? 0);
+    }
+
+    for (const part of chunk(noteIds)) {
+      const placeholders = holes(part.length);
+      const noteRows = await tx.getAll<{ total: number }>(COUNT_NOTES_SQL(placeholders), [...part]);
+
+      await tx.run(DELETE_NOTES_SQL(placeholders), [...part]);
+      notes += noteRows[0]?.total ?? 0;
+    }
   }
 
-  for (const part of chunk(noteIds)) {
-    const placeholders = holes(part.length);
-    const noteRows = await tx.getAll<{ total: number }>(COUNT_NOTES_SQL(placeholders), [...part]);
+  // Дети заметки удаляются по её id: `workspace_id` у `schedules`/`occurrences`
+  // нет, а id собраны барьером до удаления проекции (E7-S2, AC7).
+  const schedules = volume.schedules ? await deleteSchedulesByWorkspace(tx, noteIds) : 0;
+  const occurrences = volume.occurrences
+    ? await deleteOccurrencesByWorkspace(tx, noteIds)
+    : 0;
 
-    await tx.run(DELETE_NOTES_SQL(placeholders), [...part]);
-    notes += noteRows[0]?.total ?? 0;
-  }
-
-  return { notes, contentRows };
+  return { notes, contentRows, schedules, occurrences };
 }
 
 /**
@@ -453,19 +533,22 @@ export async function applyAccessRevokedInTransaction(
   input: AccessRevokedInput,
   prepared: Pick<PreparedAccessRevoked, 'noteIds'>,
 ): Promise<PurgeInTransactionResult> {
-  const scope = resolveInvalidateScope(input.invalidates);
+  const volume = resolveInvalidateVolume(input.invalidates);
   const trace: PurgeStep[] = [];
-  let notes = 0;
-  let contentRows = 0;
 
-  // (3) контент и (4) проекция: id контента берутся из проекции, поэтому
-  // контент удаляется первым (AC4). Для `MEMBERSHIP`/`SCHEDULE`/`OCCURRENCE`
-  // локальных таблиц нет — удалять нечего, и это названо выше, а не сымитировано.
-  if (scope === 'workspace') {
-    const purged = await purgeWorkspaceRows(tx, prepared.noteIds);
-    notes = purged.notes;
-    contentRows = purged.contentRows;
+  // (3) контент и (4) проекция — один шаг AD-32: id контента берутся из
+  // проекции, поэтому контент удаляется первым (AC4). С E7-S2 в этот же шаг
+  // входят `schedules`/`occurrences`; шаг наблюдается в трассе ровно один раз.
+  const purged =
+    volume.notes || volume.schedules || volume.occurrences
+      ? await purgeWorkspaceRows(tx, prepared.noteIds, volume)
+      : { notes: 0, contentRows: 0, schedules: 0, occurrences: 0 };
+
+  if (volume.notes) {
     trace.push('purge-content');
+  }
+
+  if (volume.notes || volume.schedules || volume.occurrences) {
     trace.push('purge-projection');
   }
 
@@ -479,10 +562,23 @@ export async function applyAccessRevokedInTransaction(
   await tx.run(UPSERT_MARKER_SQL, [input.workspaceId, input.authorizationGeneration, purgedAt]);
   trace.push('marker');
 
+  // `scope` отвечает на вопрос «остались ли на устройстве данные отозванного
+  // workspace»: `MEMBERSHIP` не чистит ни одной строки данных, поэтому `none`,
+  // а `SCHEDULE`/`OCCURRENCE` — `workspace`, хотя `notes` не тронуты.
+  const scope =
+    volume.notes || volume.schedules || volume.occurrences ? 'workspace' : 'none';
+
   return {
-    counts: { notes, contentRows, commands, socketsClosed: 0 },
+    counts: {
+      notes: purged.notes,
+      contentRows: purged.contentRows,
+      schedules: purged.schedules,
+      occurrences: purged.occurrences,
+      commands,
+      socketsClosed: 0,
+    },
     scope,
-    removedNoteIds: scope === 'workspace' ? prepared.noteIds : [],
+    removedNoteIds: volume.notes ? prepared.noteIds : [],
     trace,
   };
 }

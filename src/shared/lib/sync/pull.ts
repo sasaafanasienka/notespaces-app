@@ -116,6 +116,10 @@ export interface PullPageEvent {
   readonly purgedWorkspaces: number;
   /** Сколько строк проекции вычищено барьерами. */
   readonly purgedNotes: number;
+  /** Сколько строк расписаний вычищено барьерами (E7-S2, AC7). */
+  readonly purgedSchedules: number;
+  /** Сколько строк occurrence вычищено барьерами (E7-S2, AC7). */
+  readonly purgedOccurrences: number;
   /** Сколько строк контента вычищено барьерами. */
   readonly purgedContentRows: number;
   /** Сколько команд отброшено барьерами. */
@@ -468,6 +472,14 @@ export async function pullPages(ports: PullPorts): Promise<PullRunResult> {
         duplicates: plan.duplicates,
         purgedWorkspaces: pagePurges.length,
         purgedNotes: pagePurges.reduce((total, purge) => total + purge.counts.notes, 0),
+        purgedSchedules: pagePurges.reduce(
+          (total, purge) => total + purge.counts.schedules,
+          0,
+        ),
+        purgedOccurrences: pagePurges.reduce(
+          (total, purge) => total + purge.counts.occurrences,
+          0,
+        ),
         purgedContentRows: pagePurges.reduce(
           (total, purge) => total + purge.counts.contentRows,
           0,

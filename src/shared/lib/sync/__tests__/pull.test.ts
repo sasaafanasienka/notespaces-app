@@ -6,12 +6,15 @@ import { resetRealtimeForTests } from '@/shared/lib/realtime';
 
 import { PullError, createPullRunner } from '../pull';
 import {
+  CHANGED_AT,
+  SCHEDULE_ID,
   TEST_OTHER_USER_ID,
   TEST_PULL_ORIGIN,
   TEST_USER_ID,
   TEST_WORKSPACE_ID,
   accessRevokedChange,
   noteUpsertChange,
+  occurrenceUpsertChange,
   openPullFixture,
   problemStep,
   pullPage,
@@ -20,6 +23,7 @@ import {
   readNoteRows,
   readSyncStateRows,
   recordingDriver,
+  scheduleUpsertChange,
   tableCount,
   tombstoneChange,
   workspaceLifecycleChange,
@@ -640,6 +644,100 @@ describe('наблюдаемость (E6-S4, AC9)', () => {
     expect(serialized).not.toContain('cursor-1');
     expect(serialized).not.toContain('watermark-1');
     expect(Object.keys(event ?? {})).not.toContain('raw');
+  });
+
+  it('counts consumed schedules and occurrences by kind (E7-S2)', async () => {
+    fixture = await openPullFixture({
+      steps: [
+        pullResponse(
+          pullPage({
+            changes: [
+              noteUpsertChange({ changeId: 'c1', noteId: NOTE_ID, version: 1 }),
+              scheduleUpsertChange({ changeId: 'c2', noteId: NOTE_ID }),
+              occurrenceUpsertChange({ changeId: 'c3', localDate: '2026-11-14' }),
+              occurrenceUpsertChange({ changeId: 'c4', localDate: '2026-11-15' }),
+            ],
+            snapshot: true,
+          }),
+        ),
+      ],
+    });
+
+    const result = await fixture.run();
+    expect(result.outcome).toBe('complete');
+    if (result.outcome !== 'complete') return;
+
+    expect(result).toMatchObject({ applied: 4, classified: 0, ignored: 0 });
+    expect(result.countsByKind).toEqual({
+      NOTE_UPSERT: 1,
+      SCHEDULE_UPSERT: 1,
+      OCCURRENCE_UPSERT: 2,
+    });
+
+    expect(fixture.events[0]).toMatchObject({
+      applied: 4,
+      countsByKind: {
+        NOTE_UPSERT: 1,
+        SCHEDULE_UPSERT: 1,
+        OCCURRENCE_UPSERT: 2,
+      },
+      purgedSchedules: 0,
+      purgedOccurrences: 0,
+    });
+
+    // AD-39: ни карты overlay, ни собранного серверного id, ни контента.
+    const serialized = JSON.stringify(fixture.events[0]);
+    expect(serialized).not.toContain('checklistState');
+    expect(serialized).not.toContain('occ:v1:');
+  });
+
+  it('reports how many schedule and occurrence rows a barrier purged (E7-S2, AC7)', async () => {
+    fixture = await openPullFixture({
+      steps: [
+        pullResponse(
+          pullPage({
+            changes: [
+              accessRevokedChange({
+                changeId: 'c1',
+                workspaceId: TEST_WORKSPACE_ID,
+                authorizationGeneration: 2,
+                invalidates: ['SCHEDULE'],
+              }),
+            ],
+            snapshot: true,
+            authorizationGeneration: 2,
+          }),
+        ),
+      ],
+    });
+
+    // Строки расписания и дат: барьер чистит их по id заметок workspace.
+    await fixture.db.driver.run(
+      `INSERT INTO notes (id, workspace_id, title, type, lifecycle, note_generation, version, raw_json, updated_at)
+       VALUES (?, ?, NULL, 'TEXT', 'READY', 1, 1, '{}', ?)`,
+      [NOTE_ID, TEST_WORKSPACE_ID, CHANGED_AT],
+    );
+    await fixture.db.driver.run(
+      `INSERT INTO schedules (id, note_id, generation, start_date, timezone, recurrence)
+       VALUES (?, ?, 1, '2026-11-14', 'Europe/Warsaw', NULL)`,
+      [SCHEDULE_ID, NOTE_ID],
+    );
+    await fixture.db.driver.run(
+      `INSERT INTO occurrences (id, note_id, schedule_id, note_type, schedule_kind, local_date, status, checklist_state, version)
+       VALUES (?, ?, ?, 'TEXT', 'RECURRING', '2026-11-14', 'ACTIVE', NULL, 1)`,
+      [`${SCHEDULE_ID}-d1`, NOTE_ID, SCHEDULE_ID],
+    );
+
+    const result = await fixture.run();
+    expect(result.outcome).toBe('complete');
+    if (result.outcome !== 'complete') return;
+
+    expect(result.purges[0]?.counts).toMatchObject({ schedules: 1, occurrences: 1 });
+    expect(fixture.events[0]).toMatchObject({
+      purgedSchedules: 1,
+      purgedOccurrences: 1,
+      purgedNotes: 0,
+    });
   });
 });
 

@@ -668,12 +668,26 @@ describe('storage public API', () => {
     // `listOccurrencesInRange`, `readOccurrence`. У каждого есть потребитель
     // (экраны E7-S5/S6) и тест; писателей в S1 нет намеренно: строки пишет
     // подтверждение сервера (E7-S2/S6), а не оптимистичная запись (AD-24).
+    // Переписано в E7-S2: у писателей появился потребитель — страница pull
+    // (`SCHEDULE_UPSERT`/`OCCURRENCE_UPSERT`/`TOMBSTONE`, E7-S2) и барьер
+    // авторизации (`ACCESS_REVOKED` с `invalidates: SCHEDULE|OCCURRENCE`, AD-32).
+    // Список вырос по существу: `upsertSchedule`/`upsertOccurrence` (guard по
+    // версии), четыре удаления (TOMBSTONE и purge), чтение по `id` (tombstone
+    // называет только `scheduleId`) и приведение `raw_json.schedule` к
+    // подтверждённому расписанию. Ни одной функции «на будущее» нет: каждая
+    // вызывается из `shared/lib/sync`.
     expect(Object.keys(storageApi).sort()).toEqual([
       'SchemaNewerThanAppError',
       'UNSUPPORTED',
       'applyPurgeInTransaction',
       'applyTombstone',
       'count',
+      'deleteOccurrence',
+      'deleteOccurrencesBySchedule',
+      'deleteOccurrencesByWorkspace',
+      'deleteScheduleById',
+      'deleteScheduleByNote',
+      'deleteSchedulesByWorkspace',
       'forgetRejectedAppDatabase',
       'insertMany',
       'isSchemaNewerThanAppError',
@@ -685,9 +699,13 @@ describe('storage public API', () => {
       'mergeTombstone',
       'openAppDatabase',
       'readOccurrence',
+      'readScheduleById',
       'readScheduleByNote',
       'upsertMany',
+      'upsertOccurrence',
       'upsertProjectionNote',
+      'upsertSchedule',
+      'writeNoteScheduleFieldInTransaction',
     ]);
   });
 });

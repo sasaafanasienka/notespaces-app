@@ -40,6 +40,18 @@ export const TEST_OTHER_USER_ID = '01JUSER000000000000000000B';
 /** Workspace теста: ULID-подобная строка, чтобы фикстура была похожа на контракт. */
 export const TEST_WORKSPACE_ID = '01JWORKSPACE0000000000000A';
 
+/** Заметка теста, которой адресуются расписание и occurrence в фикстурах. */
+export const NOTE_ID_FOR_CHANGES = '01JNOTE00000000000000000001';
+
+/**
+ * Серверный id расписания.
+ *
+ * Собирается только здесь, в тестовой фикстуре: продуктовый код его формулу не
+ * знает и не строит (AD-14), а `occ:v1:` в тестах — единственное разрешённое
+ * место, где видны обе половины серверного идентификатора.
+ */
+export const SCHEDULE_ID = '01JSCHEDULE00000000000000A';
+
 /** Метка времени изменений: фиксированная, чтобы ожидания были побайтовыми. */
 export const CHANGED_AT = '2026-11-14T10:00:00.000Z';
 
@@ -148,7 +160,7 @@ export function noteUpsertChange(input: {
   } as SyncChange;
 }
 
-/** `TOMBSTONE` контракта: `entityId` — заметка, `data` — четыре поля. */
+/** `TOMBSTONE` контракта: `entityId` — id удаляемой сущности, `data` — четыре поля. */
 export function tombstoneChange(input: {
   readonly changeId: string;
   readonly noteId: string;
@@ -223,45 +235,92 @@ export function membershipUpsertChange(input: { readonly changeId: string }): Sy
   } as SyncChange;
 }
 
-/** `SCHEDULE_UPSERT` контракта: локальной таблицы нет, вид только считается (AC6). */
+/**
+ * `SCHEDULE_UPSERT` контракта (E7-S2, AC1).
+ *
+ * `entityId` по умолчанию равен `data.noteId`: расписание адресуется заметкой
+ * (AD-21), и та же конвенция у серверных команд расписания (`entity_id = noteId`,
+ * E7-S3). `entityId` можно подменить, чтобы проверить расхождение — оно обязано
+ * быть `Unsupported`.
+ */
 export function scheduleUpsertChange(input: {
   readonly changeId: string;
+  readonly noteId?: string;
   readonly scheduleId?: string;
+  readonly generation?: number;
+  readonly startDate?: string;
+  readonly timezone?: string;
+  readonly recurrence?: {
+    readonly frequency: 'DAILY' | 'WEEKLY' | 'MONTHLY';
+    readonly interval: number;
+    readonly weekdays?: readonly string[];
+    readonly end?: { readonly untilDate: string } | { readonly count: number } | null;
+  } | null;
+  readonly entityId?: string;
+  readonly extra?: Readonly<Record<string, unknown>>;
 }): SyncChange {
+  const noteId = input.noteId ?? NOTE_ID_FOR_CHANGES;
+
   return {
     changeId: input.changeId,
     kind: 'SCHEDULE_UPSERT',
-    entityId: input.scheduleId ?? '01JSCHEDULE00000000000000A',
+    entityId: input.entityId ?? noteId,
     version: 1,
     changedAt: CHANGED_AT,
     data: {
-      id: input.scheduleId ?? '01JSCHEDULE00000000000000A',
-      noteId: '01JNOTE00000000000000000001',
-      generation: 1,
-      startDate: '2026-11-14',
-      timezone: 'Europe/Warsaw',
-      recurrence: null,
+      id: input.scheduleId ?? SCHEDULE_ID,
+      noteId,
+      generation: input.generation ?? 1,
+      startDate: input.startDate ?? '2026-11-14',
+      timezone: input.timezone ?? 'Europe/Warsaw',
+      recurrence: input.recurrence === undefined ? null : input.recurrence,
+      ...input.extra,
     },
   } as SyncChange;
 }
 
-/** `OCCURRENCE_UPSERT` контракта: локальной таблицы нет, вид только считается (AC6). */
-export function occurrenceUpsertChange(input: { readonly changeId: string }): SyncChange {
+/**
+ * `OCCURRENCE_UPSERT` контракта (E7-S2, AC2).
+ *
+ * `entityId` — серверный `id` строки: occurrence — отдельный агрегат (AD-49).
+ * `id` собирается из частей только здесь, в тестовой фикстуре: продуктовый код
+ * серверную формулу не знает (AD-14).
+ */
+export function occurrenceUpsertChange(input: {
+  readonly changeId: string;
+  readonly occurrenceId?: string;
+  readonly noteId?: string;
+  readonly scheduleId?: string;
+  readonly localDate?: string;
+  readonly noteType?: 'TEXT' | 'CHECKLIST';
+  readonly scheduleKind?: 'ONE_TIME' | 'RECURRING';
+  readonly status?: 'ACTIVE' | 'SKIPPED';
+  readonly version?: number;
+  readonly checklistState?: Readonly<Record<string, boolean>>;
+  readonly entityId?: string;
+  readonly extra?: Readonly<Record<string, unknown>>;
+}): SyncChange {
+  const scheduleId = input.scheduleId ?? SCHEDULE_ID;
+  const localDate = input.localDate ?? '2026-11-14';
+  const occurrenceId = input.occurrenceId ?? `occ:v1:${scheduleId}:1:${localDate}`;
+
   return {
     changeId: input.changeId,
     kind: 'OCCURRENCE_UPSERT',
-    entityId: 'occ:v1:01JSCHEDULE00000000000000A:1:2026-11-14',
+    entityId: input.entityId ?? occurrenceId,
     version: 1,
     changedAt: CHANGED_AT,
     data: {
-      id: 'occ:v1:01JSCHEDULE00000000000000A:1:2026-11-14',
-      noteId: '01JNOTE00000000000000000001',
-      scheduleId: '01JSCHEDULE00000000000000A',
-      noteType: 'TEXT',
-      scheduleKind: 'RECURRING',
-      localDate: '2026-11-14',
-      status: 'ACTIVE',
-      version: 1,
+      id: occurrenceId,
+      noteId: input.noteId ?? NOTE_ID_FOR_CHANGES,
+      scheduleId,
+      noteType: input.noteType ?? 'TEXT',
+      scheduleKind: input.scheduleKind ?? 'RECURRING',
+      localDate,
+      status: input.status ?? 'ACTIVE',
+      version: input.version ?? 1,
+      ...(input.checklistState === undefined ? {} : { checklistState: input.checklistState }),
+      ...input.extra,
     },
   } as SyncChange;
 }
@@ -418,7 +477,15 @@ export async function readNoteRow(db: Db, noteId: string): Promise<RawNoteRow | 
 /** Число строк таблицы — доказательство, что pull не трогает чужие таблицы. */
 export async function tableCount(
   db: Db,
-  table: 'notes' | 'yjs_snapshot' | 'yjs_updates' | 'outbox' | 'sync_state' | 'access_revocations',
+  table:
+    | 'notes'
+    | 'yjs_snapshot'
+    | 'yjs_updates'
+    | 'outbox'
+    | 'sync_state'
+    | 'access_revocations'
+    | 'schedules'
+    | 'occurrences',
 ): Promise<number> {
   const rows = await db.driver.getAll<{ total: number }>(
     `SELECT COUNT(*) AS total FROM ${table}`,
