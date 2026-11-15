@@ -29,17 +29,21 @@
 
 import type { SqlDriver } from '../../storage';
 import {
+  commandBranchOfType,
+  commandTypesInBranch,
   deriveEntityId,
   OUTBOX_ERROR_CODES,
   OUTBOX_STATE,
   OutboxError,
   SUPPORTED_OUTBOX_TYPES,
   TERMINAL_OUTBOX_STATES,
+  type CommandBranch,
   type OutboxCommand,
   type OutboxState,
   type OutboxSyncCommand,
   type SupportedOutboxType,
 } from './types';
+import { placeholders } from './sql';
 
 /** Колонки очереди в порядке миграции v4. */
 export const OUTBOX_COLUMNS =
@@ -68,21 +72,25 @@ SELECT ${OUTBOX_COLUMNS} FROM outbox WHERE entity_id = ? ORDER BY rowid ASC
  * (NFR5), а какие из них нужны, решает вызывающий.
  */
 function selectByStatesSql(count: number): string {
-  const placeholders = Array.from({ length: count }, () => '?').join(', ');
+  const values = Array.from({ length: count }, () => '?').join(', ');
 
-  return `SELECT ${OUTBOX_COLUMNS} FROM outbox WHERE state IN (${placeholders}) ORDER BY rowid ASC`;
+  return `SELECT ${OUTBOX_COLUMNS} FROM outbox WHERE state IN (${values}) ORDER BY rowid ASC`;
 }
 
-/** Незавершённые строки сущности: то, что заменит резолюция (S6, AC4). */
-const SELECT_UNSENT_FOR_ENTITY_SQL = `
-SELECT command_id FROM outbox WHERE entity_id = ? AND state = ? AND attempts = ?
+/**
+ * Незавершённые строки **ветки** сущности: то, что заменит резолюция (S6, AC4).
+ *
+ * Список типов приходит из `commandTypesInBranch` (AD-49): резолюция не имеет
+ * права удалить неотправленную команду другой ветки с тем же `entity_id` — это
+ * было бы «заменить чужое намерение по совпадению строк».
+ */
+function selectUnsentForEntitySql(typeCount: number): string {
+  return `
+SELECT command_id FROM outbox
+WHERE entity_id = ? AND type IN (${placeholders(typeCount)}) AND state = ? AND attempts = ?
 ORDER BY rowid ASC
 `;
-
-/** Удаление заменяемых строк: они удаляются целиком, а не правятся (AD-29). */
-const DELETE_UNSENT_FOR_ENTITY_SQL = `
-DELETE FROM outbox WHERE entity_id = ? AND state = ? AND attempts = ?
-`;
+}
 
 /**
  * Незавершённые строки — всё, что не терминально.
@@ -136,28 +144,39 @@ const BUMP_ATTEMPTS_SQL = `
 UPDATE outbox SET attempts = attempts + 1 WHERE command_id = ? AND state = ?
 `;
 
-/** Сущность и позиция строки: по ним выбираются зависимые команды (E6-S3, AC6). */
+/**
+ * Сущность, тип и позиция строки: по ним выбираются зависимые команды (E6-S3,
+ * AC6; E7-S3 — уже по ветке, а не по всей сущности).
+ */
 const SELECT_STATE_AND_ENTITY_SQL = `
-SELECT entity_id, state, rowid FROM outbox WHERE command_id = ?
+SELECT entity_id, type, state, rowid FROM outbox WHERE command_id = ?
 `;
 
 /**
- * Зависимые команды сущности — незавершённые и позже по `rowid` (E6-S3, AC6).
+ * Зависимые команды ветки — незавершённые и позже по `rowid` (E6-S3, AC6;
+ * E7-S3, AC5).
  *
- * Терминальные состояния приходят параметрами из `TERMINAL_OUTBOX_STATES`, а не
- * литералами: список состояний объявлен один раз (`types.ts`).
+ * Ветка — это набор типов из `commandTypesInBranch`, а не `entity_id`: каскад
+ * `REJECTED` не имеет права забрать команду другой ветки, даже если строки
+ * называют один и тот же идентификатор. Терминальные состояния приходят
+ * параметрами из `TERMINAL_OUTBOX_STATES`, а не литералами: список состояний
+ * объявлен один раз (`types.ts`).
  */
-const SELECT_DEPENDENTS_SQL = `
+function selectDependentsSql(typeCount: number): string {
+  return `
 SELECT command_id FROM outbox
-WHERE entity_id = ? AND state NOT IN (?, ?, ?) AND rowid > ?
+WHERE entity_id = ? AND type IN (${placeholders(typeCount)}) AND state NOT IN (?, ?, ?) AND rowid > ?
 ORDER BY rowid ASC
 `;
+}
 
 /** Тот же отбор — для записи: одна причина отказа на всю цепочку (AD-31). */
-const REJECT_DEPENDENTS_SQL = `
+function rejectDependentsSql(typeCount: number): string {
+  return `
 UPDATE outbox SET state = ?
-WHERE entity_id = ? AND state NOT IN (?, ?, ?) AND rowid > ?
+WHERE entity_id = ? AND type IN (${placeholders(typeCount)}) AND state NOT IN (?, ?, ?) AND rowid > ?
 `;
+}
 
 /** Строка очереди как она лежит в базе. */
 export interface OutboxRow {
@@ -629,7 +648,7 @@ export async function rejectWithDependents(
   commandId: string,
 ): Promise<RejectCascadeResult> {
   return driver.withExclusiveTransaction(async (tx) => {
-    const rows = await tx.getAll<{ entity_id: string; state: string; rowid: number }>(
+    const rows = await tx.getAll<{ entity_id: string; type: string; state: string; rowid: number }>(
       SELECT_STATE_AND_ENTITY_SQL,
       [commandId],
     );
@@ -645,18 +664,22 @@ export async function rejectWithDependents(
       OUTBOX_STATE.inFlight,
     ]);
 
+    // Каскад — по ветке отвергнутой команды (E7-S3, AC5): команды другой ветки
+    // той же заметки и команды других заметок остаются нетронутыми.
+    const types = commandTypesInBranch(commandBranchOfType(target.type));
+
     // Список читается до UPDATE: у `SqlDriver.run` нет счётчика изменённых строк,
     // а `SELECT changes()` привязал бы правило к реализации драйвера (S2, AC7).
-    const dependents = await tx.getAll<{ command_id: string }>(SELECT_DEPENDENTS_SQL, [
-      target.entity_id,
-      ...TERMINAL_OUTBOX_STATES,
-      target.rowid,
-    ]);
+    const dependents = await tx.getAll<{ command_id: string }>(
+      selectDependentsSql(types.length),
+      [target.entity_id, ...types, ...TERMINAL_OUTBOX_STATES, target.rowid],
+    );
 
     if (dependents.length > 0) {
-      await tx.run(REJECT_DEPENDENTS_SQL, [
+      await tx.run(rejectDependentsSql(types.length), [
         OUTBOX_STATE.rejected,
         target.entity_id,
+        ...types,
         ...TERMINAL_OUTBOX_STATES,
         target.rowid,
       ]);
@@ -701,12 +724,17 @@ export async function markResolved(driver: SqlDriver, commandId: string): Promis
 }
 
 /**
- * Удаляет неотправленные строки сущности внутри транзакции вызывающего (S6, AC4).
+ * Удаляет неотправленные строки **ветки** внутри транзакции вызывающего (S6, AC4).
  *
  * «Неотправленная» — ровно то же условие, что у коалесценции (AD-29): `PENDING` и
  * `attempts = 0`. Строки с историей (`IN_FLIGHT`, `PARKED`, терминальные) не
  * удаляются: у них есть ответ сервера или незавершённая попытка, и решение о них
  * принимает не резолюция.
+ *
+ * `branch` сужает отбор типами ветки (AD-49), а не только `entity_id`:
+ * резолюция одной ветки не стирает намерение другой, даже если строки назвали
+ * один идентификатор. Для команд заметки это прежнее поведение: все они — одна
+ * ветка.
  *
  * Возвращает число удалённых строк: вызывающему нужен факт замены, чтобы не
  * выдавать «повторить поверх» за «в очереди ничего не было».
@@ -714,19 +742,45 @@ export async function markResolved(driver: SqlDriver, commandId: string): Promis
 export async function replaceUnsentForEntityInTransaction(
   tx: SqlDriver,
   entityId: string,
+  branch: CommandBranch,
 ): Promise<number> {
-  const rows = await tx.getAll<{ command_id: string }>(SELECT_UNSENT_FOR_ENTITY_SQL, [
-    entityId,
-    OUTBOX_STATE.pending,
-    0,
-  ]);
+  const types = commandTypesInBranch(branch);
+  const rows = await tx.getAll<{ command_id: string }>(
+    selectUnsentForEntitySql(types.length),
+    [entityId, ...types, OUTBOX_STATE.pending, 0],
+  );
 
   if (rows.length === 0) {
     return 0;
   }
 
-  await tx.run(DELETE_UNSENT_FOR_ENTITY_SQL, [entityId, OUTBOX_STATE.pending, 0]);
+  await tx.run(
+    `DELETE FROM outbox WHERE entity_id = ? AND type IN (${placeholders(types.length)}) AND state = ? AND attempts = ?`,
+    [entityId, ...types, OUTBOX_STATE.pending, 0],
+  );
 
   return rows.length;
+}
+
+/**
+ * Удаляет строки очереди по `commandId` внутри транзакции вызывающего (E7-S3,
+ * AC4).
+ *
+ * Единственный потребитель — снятие неотправленного намерения расписания:
+ * заменить `PUT_SCHEDULE` «на ничего» значит удалить ровно эту строку, а не
+ * переписать payload. Коалесценция уже удаляет прежнюю строку так же — целиком.
+ */
+export async function deleteCommandsInTransaction(
+  tx: SqlDriver,
+  commandIds: readonly string[],
+): Promise<void> {
+  if (commandIds.length === 0) {
+    return;
+  }
+
+  await tx.run(
+    `DELETE FROM outbox WHERE command_id IN (${placeholders(commandIds.length)})`,
+    [...commandIds],
+  );
 }
 

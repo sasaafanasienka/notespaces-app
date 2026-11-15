@@ -20,13 +20,15 @@
  *   на `200`), а выдумать результат команды значило бы приписать ей исход,
  *   которого сервер не объявлял (AD-38).
  *
- * Почему в батч идёт одна команда на сущность. AD-31 требует, чтобы при
- * `CONFLICT` последующие команды той же сущности не отправлялись, «ни в этом
+ * Почему в батч идёт одна команда на ветку. AD-31 требует, чтобы при
+ * `CONFLICT` последующие команды той же ветки не отправлялись, «ни в этом
  * батче, ни в следующих». Конфликт выясняется только из ответа, поэтому вторая
- * команда сущности в том же запросе уже нарушила бы это требование. `nextBatch`
- * (S2) отдаёт до 50 `PENDING` в порядке `rowid`; движок берёт первую команду
- * каждой сущности, порядок сохраняется, а следующая команда уходит следующим
- * проходом — если сущность не стала `PARKED`, иначе `nextBatch` её не отдаст.
+ * команда ветки в том же запросе уже нарушила бы это требование. `nextBatch`
+ * (S2, E7-S3) отдаёт не более одной `PENDING`-команды каждой ветки в порядке
+ * `rowid`; движок дополнительно оставляет первую команду каждой ветки (E7-S3,
+ * AC5) — порядок сохраняется, а следующая команда уходит следующим проходом:
+ * если ветка стала `PARKED`, `nextBatch` её не отдаст. Ветка — объявленная пара
+ * «вид ветки + `entity_id`» (AD-49), а не совпадение сырых идентификаторов.
  */
 
 import {
@@ -43,6 +45,7 @@ import { HTTP_BASE_DELAY_MS, HTTP_MAX_ATTEMPTS } from '../../config';
 import type { SqlDriver } from '../storage';
 import {
   bumpAttempts,
+  commandBranchOfType,
   markApplied,
   markInFlight,
   markParked,
@@ -168,24 +171,29 @@ export interface PushPorts {
 }
 
 /**
- * Первая команда каждой сущности в порядке `rowid` (AD-31).
+ * Первая команда каждой ветки в порядке `rowid` (AD-31; E7-S3, AC5).
  *
- * `nextBatch` уже отдал строки в порядке вставки, поэтому «первая» здесь — самая
- * ранняя команда сущности. Остальные ждут следующего прохода: отправлять их в
- * том же батче значило бы решить за сервер, каким будет исход конфликта.
+ * Ветка — `commandBranch(command)` плюс `entity_id`, а не `entity_id` сам по
+ * себе: у заметки и у occurrence разные ветки, и склеивать их по совпадению
+ * строк нельзя (AD-49). `nextBatch` уже отдал не более одной команды ветки,
+ * поэтому фильтр здесь — второй, независимый предохранитель: «первая» — самая
+ * ранняя команда ветки, остальные ждут следующего прохода, иначе мы решили бы за
+ * сервер, каким будет исход конфликта.
  */
-function firstCommandPerEntity(
+function firstCommandPerBranch(
   commands: readonly OutboxCommand[],
 ): readonly OutboxCommand[] {
   const seen = new Set<string>();
   const selected: OutboxCommand[] = [];
 
   for (const command of commands) {
-    if (seen.has(command.entityId)) {
+    const key = `${commandBranchOfType(command.type)}:${command.entityId}`;
+
+    if (seen.has(key)) {
       continue;
     }
 
-    seen.add(command.entityId);
+    seen.add(key);
     selected.push(command);
   }
 
@@ -300,7 +308,7 @@ export async function runPush(ports: PushPorts): Promise<PushRunResult> {
   const baseDelayMs = ports.baseDelayMs ?? HTTP_BASE_DELAY_MS;
 
   const batch = await nextBatch(driver);
-  const selected = firstCommandPerEntity(batch.commands);
+  const selected = firstCommandPerBranch(batch.commands);
 
   if (selected.length === 0) {
     return { outcome: 'empty' };

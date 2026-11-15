@@ -9,11 +9,16 @@
  * каждой записи и при каждом чтении (`repository.assertDerivedColumns`).
  *
  * Почему тип команды — узкое объединение, а не весь `SyncCommand` контракта.
- * В эпике E6 ставятся в очередь три команды: `CREATE_NOTE`, `DELETE_NOTE`,
- * `RESTORE_NOTE`. Расписания и occurrence в контракте 1.1.0 есть, но локальных
- * таблиц и потребителя у них нет, поэтому `enqueue` отвергает их типизированно
- * как `Unsupported` (AD-38), а не «принимает на будущее»: принять и не отправить
- * — это потерянное намерение, которое выглядит сохранённым.
+ * С E7-S3 сборка ставит пять команд: три команды жизненного цикла заметки и две
+ * команды расписания. `PATCH_OCCURRENCE` появится в E7-S4, а до тех пор
+ * отвергается типизированно как `Unsupported` (AD-38), а не «принимается на
+ * будущее»: принять и не отправить — это потерянное намерение, которое выглядит
+ * сохранённым.
+ *
+ * Ветка блокировки объявлена здесь же (AD-21, AD-49): `COMMAND_BRANCHES` — одна
+ * таблица «тип → ветка», по которой считаются коалесценция, «одна команда на
+ * ветку за батч», каскад `REJECTED` и парковка `CONFLICT`. Отдельной колонки под
+ * ветку нет: она выводится из типа, а не из совпадения `entity_id`.
  *
  * Пространства идентификаторов не смешиваются (AD-29, Conventions):
  * `commandId` — ULID команды, `entityId` — идентификатор сущности (заметки),
@@ -34,6 +39,27 @@ export type DeleteNoteCommand = components['schemas']['DeleteNoteCommand'];
 
 /** `RESTORE_NOTE` из контракта: `noteId` и `baseVersion`. */
 export type RestoreNoteCommand = components['schemas']['RestoreNoteCommand'];
+
+/**
+ * `PUT_SCHEDULE` из контракта (E7-S3): заметка, `noteBaseVersion`, подтверждённое
+ * `baseSchedule` и новое `schedule`.
+ *
+ * Отдельной версии расписания нет (AD-21): базовая версия — это `Note.version`,
+ * поэтому команда адресуется заметкой и блокируется её веткой.
+ */
+export type PutScheduleCommand = components['schemas']['PutScheduleCommand'];
+
+/** `DELETE_SCHEDULE` из контракта (E7-S3): `noteId` и `noteBaseVersion`. */
+export type DeleteScheduleCommand = components['schemas']['DeleteScheduleCommand'];
+
+/**
+ * Значение расписания в командах (`PutScheduleValue`): `id`, `startDate`,
+ * `timezone`, `recurrence`.
+ *
+ * Ровно схема контракта: второй формы расписания в клиенте не появляется, а
+ * `startDate` остаётся строкой `YYYY-MM-DD` (AD-14, AD-40).
+ */
+export type PutScheduleValue = components['schemas']['PutScheduleValue'];
 
 /**
  * Состояния команды в очереди (AC7, AD-31).
@@ -83,11 +109,19 @@ export const TERMINAL_OUTBOX_STATES: readonly OutboxState[] = [
   OUTBOX_STATE.rejected,
 ];
 
-/** Типы команд, которые эта сборка умеет ставить в очередь (AD-29). */
+/**
+ * Типы команд, которые эта сборка умеет ставить в очередь (AD-29).
+ *
+ * E6 ставил три команды заметки; E7-S3 добавляет две команды расписания:
+ * потребитель появился (экран E7-S5), а принять команду без потребителя — это
+ * потерянное намерение, которое выглядит сохранённым.
+ */
 export const SUPPORTED_OUTBOX_TYPES = [
   'CREATE_NOTE',
   'DELETE_NOTE',
   'RESTORE_NOTE',
+  'PUT_SCHEDULE',
+  'DELETE_SCHEDULE',
 ] as const;
 
 /** Тип сохранённой команды. */
@@ -96,14 +130,101 @@ export type SupportedOutboxType = (typeof SUPPORTED_OUTBOX_TYPES)[number];
 /**
  * Команда, которую эта сборка умеет ставить в очередь.
  *
- * Подмножество `OutboxSyncCommand`: контракт 1.1.0 знает ещё три команды
- * расписаний и occurrence, но у них нет ни локальных таблиц, ни потребителя —
- * они отвергаются как `Unsupported`, а не принимаются «на будущее».
+ * Подмножество `OutboxSyncCommand`: `PATCH_OCCURRENCE` появится в E7-S4, и до тех
+ * пор её тип отвергается как `Unsupported` (AD-38), а не принимается «на будущее».
  */
 export type SupportedOutboxCommand =
   | CreateNoteCommand
   | DeleteNoteCommand
-  | RestoreNoteCommand;
+  | RestoreNoteCommand
+  | PutScheduleCommand
+  | DeleteScheduleCommand;
+
+/**
+ * Вид ветки блокировки (AD-21, AD-31, AD-49).
+ *
+ * Ветка — не «сущность» и не совпадение `entity_id`: у заметки одна ветка
+ * (`note`), у occurrence — другая (`occurrence`). Команды расписания несут
+ * `noteBaseVersion` и потому принадлежат ветке заметки, а не отдельной ветке
+ * расписания: отдельной версии расписания не существует.
+ */
+export type CommandBranch = 'note' | 'occurrence';
+
+/**
+ * Единственная таблица «тип команды → ветка» (AC4, AD-49).
+ *
+ * Здесь объявлена ветка — и только здесь. Коалесценция, «одна команда на ветку за
+ * батч», каскад `REJECTED` и парковка `CONFLICT` берут ветку отсюда (в том числе
+ * для SQL-списков типов), поэтому «ветка по совпадению id» невозможна по
+ * построению. `PATCH_OCCURRENCE` уже назван, хотя ставится только с E7-S4: иначе
+ * появление типа в очереди молча попало бы в ветку заметки.
+ */
+export const COMMAND_BRANCHES = {
+  CREATE_NOTE: 'note',
+  DELETE_NOTE: 'note',
+  RESTORE_NOTE: 'note',
+  PUT_SCHEDULE: 'note',
+  DELETE_SCHEDULE: 'note',
+  PATCH_OCCURRENCE: 'occurrence',
+} as const satisfies Record<OutboxSyncCommand['type'], CommandBranch>;
+
+/** Все виды веток в порядке первого объявления: `note`, `occurrence`. */
+export const COMMAND_BRANCH_VALUES: readonly CommandBranch[] = [
+  ...new Set<CommandBranch>(Object.values(COMMAND_BRANCHES)),
+];
+
+/**
+ * Типы команд расписания: одно намерение «что делать с расписанием заметки».
+ *
+ * Слот намерения нужен коалесценции: `PUT_SCHEDULE` и `DELETE_SCHEDULE` заменяют
+ * друг друга (четыре перехода AC4), но не заменяют команды жизненного цикла
+ * заметки и не заменяются ими.
+ */
+export const SCHEDULE_COMMAND_TYPES = ['PUT_SCHEDULE', 'DELETE_SCHEDULE'] as const;
+
+/** Тип команды расписания. */
+export type ScheduleCommandType = (typeof SCHEDULE_COMMAND_TYPES)[number];
+
+/** Является ли тип командой расписания (слот намерения, не ветка). */
+export function isScheduleCommandType(type: string): type is ScheduleCommandType {
+  return (SCHEDULE_COMMAND_TYPES as readonly string[]).includes(type);
+}
+
+/**
+ * Ветка команды по её типу (AC4, AD-49).
+ *
+ * Неизвестный тип — типизированный `Unsupported`, а не «наверное, заметка»:
+ * угадав ветку, клиент отправил бы команду, которую не умеет разбирать.
+ */
+export function commandBranchOfType(type: string): CommandBranch {
+  const branch = (COMMAND_BRANCHES as Record<string, CommandBranch | undefined>)[type];
+
+  if (branch === undefined) {
+    throw new OutboxError(
+      OUTBOX_ERROR_CODES.unsupportedCommand,
+      `Unsupported sync command type: ${type}`,
+    );
+  }
+
+  return branch;
+}
+
+/** Ветка готовой команды контракта. */
+export function commandBranch(command: OutboxSyncCommand): CommandBranch {
+  return commandBranchOfType(command.type);
+}
+
+/**
+ * Типы команд ветки — набор для SQL и проверок.
+ *
+ * Список строится из `COMMAND_BRANCHES`, поэтому второго объявления «что входит в
+ * ветку» нет: добавленный тип попадает в свой набор сам.
+ */
+export function commandTypesInBranch(branch: CommandBranch): readonly string[] {
+  return Object.entries(COMMAND_BRANCHES)
+    .filter(([, candidate]) => candidate === branch)
+    .map(([type]) => type);
+}
 
 /** Коды типизированных ошибок очереди (AD-38). */
 export const OUTBOX_ERROR_CODES = {
@@ -194,11 +315,41 @@ export interface RestoreNoteEnqueueInput {
   readonly baseVersion: number;
 }
 
-/** Что вообще можно поставить в очередь (AD-29; расписания — вне объёма E6-S2). */
+/**
+ * Постановка `PUT_SCHEDULE` (E7-S3, AC1).
+ *
+ * `noteBaseVersion` — `Note.version` из проекции на момент постановки: отдельной
+ * версии расписания нет (AD-21). `baseSchedule` — `null` при создании и
+ * `PutScheduleValue` того расписания, которое клиент видел, при замене; без него
+ * сервер не отличит «заменить то, что я видел» от «перезаписать чужое».
+ */
+export interface PutScheduleEnqueueInput {
+  readonly type: 'PUT_SCHEDULE';
+  readonly noteId: string;
+  readonly noteBaseVersion: number;
+  readonly baseSchedule: PutScheduleValue | null;
+  readonly schedule: PutScheduleValue;
+}
+
+/**
+ * Постановка `DELETE_SCHEDULE` (E7-S3, AC2).
+ *
+ * Поля «id расписания» нет: контракт его не объявляет — на сервер уходят заметка и
+ * базовая версия.
+ */
+export interface DeleteScheduleEnqueueInput {
+  readonly type: 'DELETE_SCHEDULE';
+  readonly noteId: string;
+  readonly noteBaseVersion: number;
+}
+
+/** Что вообще можно поставить в очередь (AD-29; occurrence — E7-S4). */
 export type EnqueueCommandInput =
   | CreateNoteEnqueueInput
   | DeleteNoteEnqueueInput
-  | RestoreNoteEnqueueInput;
+  | RestoreNoteEnqueueInput
+  | PutScheduleEnqueueInput
+  | DeleteScheduleEnqueueInput;
 
 /** Источник `commandId`: по умолчанию общий монотонный генератор процесса. */
 export interface OutboxCommandIdSource {
@@ -210,12 +361,11 @@ export interface OutboxCommandIdSource {
  * Выводит `entity_id` из готовой команды (AC2, AD-29).
  *
  * `CREATE_NOTE` — `note.id` (заметки ещё нет в проекции, её идентификатор
- * приходит в самой команде), `DELETE_NOTE`/`RESTORE_NOTE` — `noteId`.
- * Для `PUT_SCHEDULE`/`DELETE_SCHEDULE` спина называет `noteId`, для
- * `PATCH_OCCURRENCE` — `occurrenceId`: это те же три разных пространства
- * (заметка, расписание как часть агрегата заметки, occurrence), и они не
- * смешиваются. Здесь этих веток нет, потому что команд расписаний эта сборка не
- * ставит: неизвестный тип — типизированный `Unsupported` (AD-38), а не догадка.
+ * приходит в самой команде), `DELETE_NOTE`/`RESTORE_NOTE` — `noteId`,
+ * `PUT_SCHEDULE`/`DELETE_SCHEDULE` — тоже `noteId` (AD-21: расписание адресуется
+ * заметкой). `PATCH_OCCURRENCE` (E7-S4) назовёт `occurrenceId` — это отдельное
+ * пространство, и здесь его пока нет: неизвестный тип — типизированный
+ * `Unsupported` (AD-38), а не догадка.
  */
 export function deriveEntityId(command: OutboxSyncCommand): string {
   switch (command.type) {
@@ -223,6 +373,8 @@ export function deriveEntityId(command: OutboxSyncCommand): string {
       return command.note.id;
     case 'DELETE_NOTE':
     case 'RESTORE_NOTE':
+    case 'PUT_SCHEDULE':
+    case 'DELETE_SCHEDULE':
       return command.noteId;
     default:
       throw new OutboxError(

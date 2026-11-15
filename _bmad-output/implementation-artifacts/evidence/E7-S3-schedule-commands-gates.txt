@@ -1,0 +1,44 @@
+E7-S3 — evidence: гейты и стражи (2026-11-15, Windows PowerShell 5.1, Node v22.23.4, настоящая SQLite, без сети)
+
+== npx tsc --noEmit ==
+exit 0, без вывода
+
+== npx oxlint ==
+exit 0, Found 0 warnings and 0 errors (423 файла, 97 правил)
+
+== npx steiger ./src ==
+exit 0, «No problems found!»
+
+== npx vitest run ==
+exit 0, Test Files 160 passed (160), Tests 1893 passed (1893)
+
+== npm run ci ==
+exit 0: typecheck + lint + steiger + test, 160 файлов / 1893 теста
+Примечание: первый прогон npm run ci сразу после отдельного npx vitest run дал два таймаута по 5 с в тестах E7-S2 (occurrencesRepository/schedulesRepository, «deletes more note ids than one parameter chunk allows») — это уже существовавшие тяжёлые тесты на 401 id; на изолированном повторном прогоне зелено (exit 0), к правкам E7-S3 не относятся.
+
+== точечные прогоны ==
+npx vitest run src/shared/lib/sync/outbox — 5 файлов / 77 тестов, exit 0
+npx vitest run src/shared/lib/sync/__tests__/scheduleCommands.test.ts — 1 файл / 42 теста, exit 0
+npx vitest run src/shared/lib/sync/__tests__/push.test.ts — 1 файл / 33 теста, exit 0
+npx vitest run src/shared/lib/sync/__tests__/conflicts.test.ts — 1 файл / 21 тест, exit 0
+npx vitest run src/test/contract — 4 файла / 24 теста, exit 0
+
+== Select-String 'UPDATE outbox' (src\shared\lib\sync\outbox\*.ts) ==
+только state / attempts / conflict_json:
+  repository.ts:8: * идентификатором. Единственные `UPDATE outbox` в этом срезе задают `state`,
+  repository.ts:116: UPDATE outbox SET state = ?, attempts = attempts + 1 WHERE command_id = ? AND state = ?
+  repository.ts:121: UPDATE outbox SET state = ? WHERE state = ?
+  repository.ts:126: UPDATE outbox SET state = ? WHERE command_id = ? AND state = ?
+  repository.ts:134: UPDATE outbox SET state = ?, conflict_json = ? WHERE command_id = ? AND state = ?
+  repository.ts:144: UPDATE outbox SET attempts = attempts + 1 WHERE command_id = ? AND state = ?
+  repository.ts:176: UPDATE outbox SET state = ?
+
+== Select-String 'SET (payload_json|command_id|entity_id|type)' ==
+пусто
+
+== границы: git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json steiger.config.ts ==
+пусто
+git diff --stat по тем же путям — пусто
+
+== occ:v1: в production-источниках (страж E7-S1) ==
+пусто

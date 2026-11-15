@@ -13,10 +13,12 @@
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { fenceNotes, resetFenceForTests } from '@/shared/lib/content';
 import type { Db } from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
 
 import {
+  cancelUnsentScheduleIntent,
   coalesceCommand,
   enqueueCommand,
   markApplied,
@@ -30,13 +32,25 @@ import {
   type EnqueueCommandInput,
   type OutboxState,
 } from '..';
-import { commandIds, countRows, createNoteInput, deleteNoteInput, readRows } from './support';
+import {
+  commandIds,
+  countRows,
+  createNoteInput,
+  deleteNoteInput,
+  deleteScheduleInput,
+  putScheduleInput,
+  readRows,
+  scheduleValue,
+  TEST_SCHEDULE_ID_2,
+} from './support';
 
 let db: Db | undefined;
 
 afterEach(async () => {
   await db?.close();
   db = undefined;
+  // Fence — модульный набор: без сброса следующий тест увидел бы отозванную заметку.
+  resetFenceForTests();
 });
 
 async function openDatabase(): Promise<Db> {
@@ -178,9 +192,10 @@ describe('коалесценция заменяет неотправленную
     expect(result.replaced).toBe(0);
     expect(await countRows(database)).toBe(2);
     expect(await readCommand(database.driver, created.commandId)).not.toBeNull();
+    // Ожидание переписано в E7-S3 (AC5): батч отдаёт не более одной команды на
+    // ветку, поэтому `DELETE_NOTE` той же заметки уходит следующим проходом.
     expect((await nextBatch(database.driver)).commands.map((command) => command.type)).toEqual([
       'CREATE_NOTE',
-      'DELETE_NOTE',
     ]);
   });
 
@@ -280,5 +295,189 @@ describe('коалесценция атомарна (AC4, AD-25)', () => {
     expect((await readCommand(database.driver, previous.commandId))?.payloadJson).toBe(
       previous.payloadJson,
     );
+  });
+});
+
+describe('коалесценция расписания: четыре перехода (E7-S3, AC4)', () => {
+  /** Строки намерения расписания: в очереди их должно остаться не больше одной. */
+  async function scheduleRows(database: Db): Promise<readonly string[]> {
+    return (await readRows(database))
+      .filter((row) => row.type === 'PUT_SCHEDULE' || row.type === 'DELETE_SCHEDULE')
+      .map((row) => row.command_id);
+  }
+
+  it('replaces an unsent PUT with a new PUT and leaves one schedule command', async () => {
+    const database = await openDatabase();
+    const previous = await enqueueCommand(
+      database.driver,
+      putScheduleInput('01JNOTE', { schedule: scheduleValue() }),
+      { createCommandId: commandIds() },
+    );
+
+    const result = await coalesceCommand(
+      database.driver,
+      putScheduleInput('01JNOTE', {
+        noteBaseVersion: 2,
+        schedule: scheduleValue({ startDate: '2026-12-01', timezone: 'UTC' }),
+      }),
+      { createCommandId: commandIds() },
+    );
+
+    expect(result.replaced).toBe(1);
+    expect(result.command.type).toBe('PUT_SCHEDULE');
+    expect(result.command.commandId).not.toBe(previous.commandId);
+    expect(await readCommand(database.driver, previous.commandId)).toBeNull();
+    expect(await scheduleRows(database)).toEqual([result.command.commandId]);
+    // Старые байты не «дополнены»: в очереди только новое намерение.
+    const rows = await readRows(database);
+    expect(rows[0]?.payload_json).toBe(result.command.payloadJson);
+    expect(rows[0]?.payload_json).toContain('"startDate":"2026-12-01"');
+    expect(rows[0]?.payload_json).not.toContain('"startDate":"2026-11-14"');
+  });
+
+  it('replaces an unsent DELETE with a new DELETE', async () => {
+    const database = await openDatabase();
+    const previous = await enqueueCommand(
+      database.driver,
+      deleteScheduleInput('01JNOTE', 3),
+      { createCommandId: commandIds() },
+    );
+
+    const result = await coalesceCommand(
+      database.driver,
+      deleteScheduleInput('01JNOTE', 9),
+      { createCommandId: commandIds() },
+    );
+
+    expect(result.replaced).toBe(1);
+    expect(result.command.type).toBe('DELETE_SCHEDULE');
+    expect(await readCommand(database.driver, previous.commandId)).toBeNull();
+    expect(await scheduleRows(database)).toEqual([result.command.commandId]);
+    expect(result.command.payloadJson).toContain('"noteBaseVersion":9');
+  });
+
+  it('replaces an unsent DELETE with a PUT and back (DELETE→PUT, PUT→DELETE)', async () => {
+    const database = await openDatabase();
+    await enqueueCommand(database.driver, deleteScheduleInput('01JNOTE', 1), {
+      createCommandId: commandIds(),
+    });
+
+    const put = await coalesceCommand(
+      database.driver,
+      putScheduleInput('01JNOTE', { noteBaseVersion: 2 }),
+      { createCommandId: commandIds() },
+    );
+    expect(put.replaced).toBe(1);
+    expect(put.command.type).toBe('PUT_SCHEDULE');
+    expect(await scheduleRows(database)).toEqual([put.command.commandId]);
+
+    const remove = await coalesceCommand(database.driver, deleteScheduleInput('01JNOTE', 2), {
+      createCommandId: commandIds(),
+    });
+    expect(remove.replaced).toBe(1);
+    expect(remove.command.type).toBe('DELETE_SCHEDULE');
+    expect(await scheduleRows(database)).toEqual([remove.command.commandId]);
+  });
+
+  it('blocks replacement when the schedule intent already has history', async () => {
+    const database = await openDatabase();
+    const sent = await enqueueCommand(
+      database.driver,
+      putScheduleInput('01JNOTE', { noteBaseVersion: 1 }),
+      { createCommandId: commandIds() },
+    );
+
+    await markInFlight(database.driver, [sent.commandId]);
+    await markApplied(database.driver, sent.commandId);
+
+    const result = await coalesceCommand(
+      database.driver,
+      putScheduleInput('01JNOTE', { noteBaseVersion: 2 }),
+      { createCommandId: commandIds() },
+    );
+
+    // Отправленное намерение — история: новая команда встаёт отдельной строкой.
+    expect(result.replaced).toBe(0);
+    expect(await readCommand(database.driver, sent.commandId)).toMatchObject({
+      state: 'APPLIED',
+      payloadJson: sent.payloadJson,
+    });
+    expect([...(await scheduleRows(database))].sort()).toEqual(
+      [sent.commandId, result.command.commandId].sort(),
+    );
+  });
+
+  it('does not touch a DELETE_NOTE of the same note (different intent)', async () => {
+    const database = await openDatabase();
+    const remove = await enqueueCommand(database.driver, deleteNoteInput('01JNOTE', 4), {
+      createCommandId: commandIds(),
+    });
+    const put = await enqueueCommand(database.driver, putScheduleInput('01JNOTE'), {
+      createCommandId: commandIds(),
+    });
+
+    const result = await coalesceCommand(
+      database.driver,
+      putScheduleInput('01JNOTE', {
+        noteBaseVersion: 5,
+        schedule: scheduleValue({ id: TEST_SCHEDULE_ID_2 }),
+      }),
+      { createCommandId: commandIds() },
+    );
+
+    // Заменено только намерение расписания: заметка и её удаление не тронуты.
+    expect(result.replaced).toBe(1);
+    expect(await readCommand(database.driver, remove.commandId)).toMatchObject({
+      type: 'DELETE_NOTE',
+      state: 'PENDING',
+    });
+    expect(await readCommand(database.driver, put.commandId)).toBeNull();
+    expect((await readRows(database)).map((row) => row.type).sort()).toEqual([
+      'DELETE_NOTE',
+      'PUT_SCHEDULE',
+    ]);
+  });
+});
+
+describe('снятие неотправленного расписания (E7-S3, AC4)', () => {
+  it('deletes an unsent PUT so no phantom DELETE is sent', async () => {
+    const database = await openDatabase();
+    const put = await enqueueCommand(database.driver, putScheduleInput('01JNOTE'), {
+      createCommandId: commandIds(),
+    });
+
+    expect(await cancelUnsentScheduleIntent(database.driver, '01JNOTE')).toBe(true);
+    expect(await readCommand(database.driver, put.commandId)).toBeNull();
+    expect(await countRows(database)).toBe(0);
+  });
+
+  it('is guarded by history and is a no-op on an empty queue', async () => {
+    const database = await openDatabase();
+    const sent = await enqueueCommand(database.driver, putScheduleInput('01JNOTE'), {
+      createCommandId: commandIds(),
+    });
+
+    await markInFlight(database.driver, [sent.commandId]);
+    await markApplied(database.driver, sent.commandId);
+
+    // У намерения есть история: тихо выбросить строку нельзя.
+    expect(await cancelUnsentScheduleIntent(database.driver, '01JNOTE')).toBe(false);
+    expect(await readCommand(database.driver, sent.commandId)).not.toBeNull();
+
+    expect(await cancelUnsentScheduleIntent(database.driver, '01JNOTE-EMPTY')).toBe(false);
+  });
+
+  it('refuses to cancel on a fenced note (AD-32)', async () => {
+    const database = await openDatabase();
+    await enqueueCommand(database.driver, putScheduleInput('01JNOTE'), {
+      createCommandId: commandIds(),
+    });
+
+    fenceNotes(['01JNOTE'], '01JWORKSPACE0000000000000A');
+
+    await expect(cancelUnsentScheduleIntent(database.driver, '01JNOTE')).rejects.toMatchObject({
+      code: 'ACCESS_REVOKED',
+    });
+    expect(await countRows(database)).toBe(1);
   });
 });

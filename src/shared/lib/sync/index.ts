@@ -49,6 +49,25 @@ export {
   type RestoreNoteInput,
 } from './notes';
 
+/*
+ * Команды расписания (E7-S3; AD-21, AD-29, AD-49). Наружу — постановка,
+ * удаление и чтение намерения для экрана; ни SQL, ни `payload_json`, ни проекции
+ * здесь нет: `schedules` по-прежнему пишет только подтверждение сервера.
+ */
+export {
+  assertScheduleValue,
+  deleteSchedule,
+  putSchedule,
+  readScheduleIntent,
+  SCHEDULE_ERROR_CODES,
+  ScheduleError,
+  type DeleteScheduleInput,
+  type PutScheduleInput,
+  type ScheduleCommandOptions,
+  type ScheduleErrorCode,
+  type ScheduleIntent,
+} from './schedules';
+
 export {
   createSyncSession,
   failureCodeOf,

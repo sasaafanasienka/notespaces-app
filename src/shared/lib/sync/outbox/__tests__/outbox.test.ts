@@ -31,6 +31,9 @@ import * as outbox from '..';
 import {
   assertDerivedColumns,
   canonicalJson,
+  commandBranch,
+  commandBranchOfType,
+  commandTypesInBranch,
   deriveEntityId,
   enqueueCommand,
   listByEntity,
@@ -46,6 +49,7 @@ import {
   readCommand,
   recoverInFlight,
   type OutboxSyncCommand,
+  type PutScheduleValue,
 } from '..';
 import {
   commandIds,
@@ -259,18 +263,20 @@ describe('колонки-индексы сверены с payload (AC2)', () => 
 
   it('refuses a command type that this build does not send (AD-38)', async () => {
     const database = await openDatabase();
-    const schedule = canonicalJson({
+    // E7-S3: `PUT_SCHEDULE` теперь поддерживается, поэтому «неотправляемый» тип
+    // проверяется на `PATCH_OCCURRENCE` — он появится только в E7-S4.
+    const occurrence = canonicalJson({
       commandId: '01JCMD',
-      type: 'PUT_SCHEDULE',
-      noteId: '01JNOTE',
-      noteBaseVersion: 1,
-      baseSchedule: null,
-      schedule: { id: '01JSCHEDULE', startDate: '2026-11-14', timezone: 'UTC' },
+      type: 'PATCH_OCCURRENCE',
+      occurrenceId: 'occ:v1:01K8E9J6DGNQ4X2ZH4T7W3C5YM:1:2026-11-14',
+      baseVersion: 1,
+      base: { status: 'ACTIVE' },
+      changes: { status: 'SKIPPED' },
     });
 
     await database.driver.run(
       'INSERT INTO outbox (command_id, entity_id, type, payload_json, state, attempts) VALUES (?, ?, ?, ?, ?, ?)',
-      ['01JCMD', '01JNOTE', 'PUT_SCHEDULE', schedule, 'PENDING', 0],
+      ['01JCMD', '01JNOTE', 'PATCH_OCCURRENCE', occurrence, 'PENDING', 0],
     );
 
     const failure = await rejectionOf(() => readCommand(database.driver, '01JCMD'));
@@ -278,7 +284,7 @@ describe('колонки-индексы сверены с payload (AC2)', () => 
     expect(failure.code).toBe(OUTBOX_ERROR_CODES.unsupportedCommand);
   });
 
-  it('derives entityId only for the three supported commands', () => {
+  it('derives entityId for the five supported commands and refuses the rest', () => {
     const supported = {
       commandId: '01JCMD',
       type: 'CREATE_NOTE',
@@ -287,9 +293,119 @@ describe('колонки-индексы сверены с payload (AC2)', () => 
     } as const;
 
     expect(deriveEntityId(supported)).toBe('01JNOTE');
+
+    // E7-S3: обе команды расписания адресуются заметкой (AD-21), поэтому
+    // `entity_id` у них — `noteId`, а не идентификатор расписания.
+    expect(
+      deriveEntityId({
+        commandId: '01JCMD',
+        type: 'PUT_SCHEDULE',
+        noteId: '01JNOTE',
+        noteBaseVersion: 3,
+        baseSchedule: null,
+        schedule: { id: '01JSCHEDULE000000000000000', startDate: '2026-11-14', timezone: 'UTC' },
+      }),
+    ).toBe('01JNOTE');
+    expect(
+      deriveEntityId({
+        commandId: '01JCMD',
+        type: 'DELETE_SCHEDULE',
+        noteId: '01JNOTE',
+        noteBaseVersion: 3,
+      }),
+    ).toBe('01JNOTE');
+
     expect(() =>
       deriveEntityId({ commandId: '01JCMD', type: 'PATCH_OCCURRENCE' } as unknown as OutboxSyncCommand),
     ).toThrow(OutboxError);
+  });
+
+  it('declares the branch for every contract type in one place (AD-49)', () => {
+    // Ветка — явная функция типа, а не «наверное, заметка»: `PATCH_OCCURRENCE`
+    // объявлен в ветке occurrence ещё до E7-S4, чтобы не уехать в чужую ветку.
+    for (const type of [
+      'CREATE_NOTE',
+      'DELETE_NOTE',
+      'RESTORE_NOTE',
+      'PUT_SCHEDULE',
+      'DELETE_SCHEDULE',
+    ] as const) {
+      expect(commandBranchOfType(type)).toBe('note');
+    }
+
+    expect(commandBranchOfType('PATCH_OCCURRENCE')).toBe('occurrence');
+
+    // Та же функция для готовой команды контракта: единственный вход — `type`,
+    // поэтому объект и строка типа не могут разойтись.
+    expect(
+      commandBranch({
+        commandId: '01JCMD',
+        type: 'PUT_SCHEDULE',
+        noteId: '01JNOTE',
+        noteBaseVersion: 1,
+        baseSchedule: null,
+        schedule: { id: '01K8E9J6DGNQ4X2ZH4T7W3C5YM', startDate: '2026-11-14', timezone: 'UTC' },
+      }),
+    ).toBe('note');
+
+    expect(commandTypesInBranch('occurrence')).toEqual(['PATCH_OCCURRENCE']);
+    expect(commandTypesInBranch('note')).toEqual([
+      'CREATE_NOTE',
+      'DELETE_NOTE',
+      'RESTORE_NOTE',
+      'PUT_SCHEDULE',
+      'DELETE_SCHEDULE',
+    ]);
+    expect(() => commandBranchOfType('FUTURE_COMMAND')).toThrow(OutboxError);
+  });
+
+  it('stores PUT_SCHEDULE and DELETE_SCHEDULE with noteId as the entity (AC1, AC2)', async () => {
+    const database = await openDatabase();
+    const nextCommandId = commandIds();
+    const schedule: PutScheduleValue = {
+      id: '01JSCHEDULE0000000000000',
+      startDate: '2026-11-14',
+      timezone: 'Europe/Warsaw',
+      recurrence: { frequency: 'WEEKLY', interval: 2, weekdays: ['MO'], end: null },
+    };
+
+    const put = await enqueueCommand(
+      database.driver,
+      {
+        type: 'PUT_SCHEDULE',
+        noteId: '01JNOTE',
+        noteBaseVersion: 7,
+        baseSchedule: null,
+        schedule,
+      },
+      { createCommandId: nextCommandId },
+    );
+    const remove = await enqueueCommand(
+      database.driver,
+      { type: 'DELETE_SCHEDULE', noteId: '01JNOTE', noteBaseVersion: 8 },
+      { createCommandId: nextCommandId },
+    );
+
+    expect(put.entityId).toBe('01JNOTE');
+    expect(remove.entityId).toBe('01JNOTE');
+    expect(JSON.parse(put.payloadJson)).toEqual({
+      commandId: put.commandId,
+      type: 'PUT_SCHEDULE',
+      noteId: '01JNOTE',
+      noteBaseVersion: 7,
+      baseSchedule: null,
+      schedule,
+    });
+    // Поля «id расписания» в удалении нет: контракт его не объявляет.
+    expect(JSON.parse(remove.payloadJson)).toEqual({
+      commandId: remove.commandId,
+      type: 'DELETE_SCHEDULE',
+      noteId: '01JNOTE',
+      noteBaseVersion: 8,
+    });
+
+    // Один и тот же вход дважды даёт те же байты: payload сериализуется один раз.
+    expect(canonicalJson(JSON.parse(put.payloadJson) as OutboxSyncCommand)).toBe(put.payloadJson);
   });
 });
 

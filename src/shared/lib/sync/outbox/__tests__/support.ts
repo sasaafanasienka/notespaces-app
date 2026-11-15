@@ -15,6 +15,9 @@ import { createUlidGenerator } from '../../../core/ulid';
 import type {
   CreateNoteEnqueueInput,
   DeleteNoteEnqueueInput,
+  DeleteScheduleEnqueueInput,
+  PutScheduleEnqueueInput,
+  PutScheduleValue,
   RestoreNoteEnqueueInput,
 } from '../types';
 
@@ -66,6 +69,45 @@ export function deleteNoteInput(noteId: string, baseVersion = 1): DeleteNoteEnqu
 /** Вход `RESTORE_NOTE` с версией по умолчанию. */
 export function restoreNoteInput(noteId: string, baseVersion = 1): RestoreNoteEnqueueInput {
   return { type: 'RESTORE_NOTE', noteId, baseVersion };
+}
+
+/** ULID расписания из примера контракта: форма проверяется движком E7-S3. */
+export const TEST_SCHEDULE_ID = '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
+
+/** Второй ULID расписания: замена и совпадение id проверяются отдельно. */
+export const TEST_SCHEDULE_ID_2 = '01K8E9J6DGNQ4X2ZH4T7W3C5YN';
+
+/** `PutScheduleValue` теста: форма контракта, без вычислений дат (AD-14). */
+export function scheduleValue(overrides: Partial<PutScheduleValue> = {}): PutScheduleValue {
+  return {
+    id: TEST_SCHEDULE_ID,
+    startDate: '2026-11-14',
+    timezone: 'Europe/Warsaw',
+    ...overrides,
+  };
+}
+
+/** Вход `PUT_SCHEDULE`: создание (`baseSchedule: null`) или замена. */
+export function putScheduleInput(
+  noteId: string,
+  overrides: Partial<Omit<PutScheduleEnqueueInput, 'type' | 'noteId'>> = {},
+): PutScheduleEnqueueInput {
+  return {
+    type: 'PUT_SCHEDULE',
+    noteId,
+    noteBaseVersion: 1,
+    baseSchedule: null,
+    schedule: scheduleValue(),
+    ...overrides,
+  };
+}
+
+/** Вход `DELETE_SCHEDULE` с версией по умолчанию. */
+export function deleteScheduleInput(
+  noteId: string,
+  noteBaseVersion = 1,
+): DeleteScheduleEnqueueInput {
+  return { type: 'DELETE_SCHEDULE', noteId, noteBaseVersion };
 }
 
 /** Сырая строка очереди: ровно колонки миграции v4. */

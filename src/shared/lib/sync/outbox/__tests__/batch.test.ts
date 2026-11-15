@@ -27,7 +27,7 @@ import {
   SYNC_PUSH_BATCH_LIMIT,
   type OutboxBatch,
 } from '..';
-import { commandIds, countRows, createNoteInput, deleteNoteInput, readRows } from './support';
+import { commandIds, countRows, createNoteInput, deleteNoteInput, putScheduleInput, readRows } from './support';
 
 let db: Db | undefined;
 
@@ -70,7 +70,7 @@ describe('nextBatch: не более 50 и порядок вставки (AC6)',
     expect(await countRows(database)).toBe(120);
   });
 
-  it('keeps insertion order per entity and across entities', async () => {
+  it('keeps insertion order and gives one command per branch (E7-S3 AC5)', async () => {
     const database = await openDatabase();
     const nextCommandId = commandIds();
     const order: string[] = [];
@@ -87,7 +87,24 @@ describe('nextBatch: не более 50 и порядок вставки (AC6)',
       order.push(stored.commandId);
     }
 
-    expect(commandIdsOf(await nextBatch(database.driver))).toEqual(order);
+    // Ожидание переписано в E7-S3 (AC5): «одна команда на ветку за батч».
+    // Раньше выборка отдавала обе команды заметки, теперь вторая команда той же
+    // ветки ждёт следующего прохода — отправлять две команды одной ветки в одном
+    // батче значило бы решить за сервер, каким будет исход первой.
+    expect(commandIdsOf(await nextBatch(database.driver))).toEqual([
+      order[0],
+      order[1],
+    ]);
+
+    // Следующий проход отдаёт вторые команды тех же заметок в порядке вставки.
+    await markInFlight(database.driver, [order[0] as string, order[1] as string]);
+    await markApplied(database.driver, order[0] as string);
+    await markApplied(database.driver, order[1] as string);
+
+    expect(commandIdsOf(await nextBatch(database.driver))).toEqual([
+      order[2],
+      order[3],
+    ]);
   });
 
   it('does not reorder the queue when a middle row is deleted', async () => {
@@ -234,5 +251,55 @@ describe('nextBatch: кого не выбирают (AC6, AC7)', () => {
     expect(commandIdsOf(await nextBatch(database.driver))).toEqual([]);
     expect(await countRows(database)).toBe(2);
     expect((await readRows(database)).find((row) => row.command_id === tail.commandId)).toBeDefined();
+  });
+});
+
+describe('nextBatch: одна команда на ветку (E7-S3, AC5)', () => {
+  it('sends the first command of the note branch and waits with the schedule one', async () => {
+    const database = await openDatabase();
+    const nextCommandId = commandIds();
+
+    // Обе команды адресованы одной заметке (`entity_id = noteId`), но это две
+    // команды одной ветки: в один батч уходит только первая по `rowid`.
+    const remove = await enqueueCommand(database.driver, deleteNoteInput('01JNOTE-BRANCH', 1), {
+      createCommandId: nextCommandId,
+    });
+    const put = await enqueueCommand(database.driver, putScheduleInput('01JNOTE-BRANCH', {
+      noteBaseVersion: 2,
+    }), { createCommandId: nextCommandId });
+
+    expect(commandIdsOf(await nextBatch(database.driver))).toEqual([remove.commandId]);
+
+    await markInFlight(database.driver, [remove.commandId]);
+    await markApplied(database.driver, remove.commandId);
+
+    // Следующий проход отдаёт расписание — ветка та же, но первая уже терминальна.
+    expect(commandIdsOf(await nextBatch(database.driver))).toEqual([put.commandId]);
+  });
+
+  it('does not give any command of a note whose schedule branch is PARKED', async () => {
+    const database = await openDatabase();
+    const nextCommandId = commandIds();
+
+    const parked = await enqueueCommand(database.driver, putScheduleInput('01JNOTE-PARK-BRANCH', {
+      noteBaseVersion: 1,
+    }), { createCommandId: nextCommandId });
+    const waiting = await enqueueCommand(
+      database.driver,
+      deleteNoteInput('01JNOTE-PARK-BRANCH', 2),
+      { createCommandId: nextCommandId },
+    );
+    const independent = await enqueueCommand(database.driver, deleteNoteInput('01JNOTE-ELSEWHERE', 1), {
+      createCommandId: nextCommandId,
+    });
+
+    await markInFlight(database.driver, [parked.commandId]);
+    await markParked(database.driver, parked.commandId, '{"currentVersion":4}');
+
+    // Ветка заметки паркована: ни расписание, ни жизненный цикл не уходят.
+    expect(commandIdsOf(await nextBatch(database.driver))).toEqual([independent.commandId]);
+    expect((await readRows(database)).find((row) => row.command_id === waiting.commandId)?.state).toBe(
+      'PENDING',
+    );
   });
 });

@@ -8,6 +8,8 @@ import { coalesceCommand, nextBatch } from '../outbox';
 import {
   createNoteInput,
   deleteNoteInput,
+  deleteScheduleInput,
+  putScheduleInput,
   readRows,
   restoreNoteInput,
   TEST_WORKSPACE_ID,
@@ -786,5 +788,82 @@ describe('AC2 — отменённое намерение не отправля�
     expect(rows).toHaveLength(1);
     expect(rows[0]?.state).toBe('PENDING');
     expect(rows[0]?.command_id).not.toBe(replaced.commandId);
+  });
+});
+
+describe('расписание в push: ветка и каскад (E7-S3, AC5)', () => {
+  it('sends one command per note branch and cascades REJECTED only within it', async () => {
+    fixture = await openPushFixture();
+
+    const noteId = '01JNOTE-BRANCH-PUSH';
+    const otherId = '01JNOTE-BRANCH-OTHER';
+
+    // Обе команды адресованы одной заметке, значит это одна ветка: в батч идёт
+    // первая по `rowid`, вторая ждёт следующего прохода.
+    const schedule = await fixture.enqueue(
+      putScheduleInput(noteId, { noteBaseVersion: 2 }),
+    );
+    const remove = await fixture.enqueue(deleteNoteInput(noteId, 3));
+    const independent = await fixture.enqueue(deleteNoteInput(otherId, 1));
+
+    fixture.transport.push(
+      pushResponse([
+        rejectedResult(schedule.commandId, 'VALIDATION_FAILED'),
+        appliedResult(independent.commandId, otherId, 2),
+      ]),
+    );
+
+    const result = await fixture.run();
+    expect(result.outcome).toBe('sent');
+    if (result.outcome !== 'sent') return;
+
+    expect(commandsInBody(fixture.transport.requests[0]?.body)).toBe(2);
+    expect(result.results[0]).toMatchObject({ status: 'REJECTED', cascaded: 1 });
+
+    const rows = await readRows(fixture.db);
+    // Отказ команды расписания забрал незавершённую команду **той же** ветки.
+    expect(rowOf(rows, schedule.commandId).state).toBe('REJECTED');
+    expect(rowOf(rows, remove.commandId).state).toBe('REJECTED');
+    // Команда другой заметки применена как обычно.
+    expect(rowOf(rows, independent.commandId).state).toBe('APPLIED');
+    expect(rowOf(rows, remove.commandId).attempts).toBe(0);
+  });
+
+  it('parks the note branch on CONFLICT and keeps the bytes of both rows', async () => {
+    fixture = await openPushFixture();
+
+    const noteId = '01JNOTE-BRANCH-CONFLICT';
+    const schedule = await fixture.enqueue(putScheduleInput(noteId, { noteBaseVersion: 5 }));
+    const later = await fixture.enqueue(deleteNoteInput(noteId, 6));
+    const conflict = metadataConflict(noteId, 9);
+
+    fixture.transport.push(pushResponse([conflictResult(schedule.commandId, conflict)]));
+    await fixture.run();
+
+    const rows = await readRows(fixture.db);
+    expect(rowOf(rows, schedule.commandId).state).toBe('PARKED');
+    expect(JSON.parse(rowOf(rows, schedule.commandId).conflict_json ?? 'null')).toEqual(conflict);
+    // Вторая команда ветки не ушла и не изменилась.
+    expect(rowOf(rows, later.commandId).state).toBe('PENDING');
+    expect(rowOf(rows, later.commandId).attempts).toBe(0);
+
+    // Ветка не отдаёт команд: следующий проход пуст.
+    expect(await nextBatch(fixture.db.driver)).toEqual({ commands: [] });
+    expect(await fixture.run()).toEqual({ outcome: 'empty' });
+  });
+
+  it('keeps deleteSchedule payload without a schedule id in the batch body', async () => {
+    fixture = await openPushFixture();
+
+    const command = await fixture.enqueue(deleteScheduleInput('01JNOTE-DELETE-SCHEDULE', 4));
+
+    fixture.transport.push(
+      pushResponse([appliedResult(command.commandId, '01JNOTE-DELETE-SCHEDULE', 5)]),
+    );
+
+    const result = await fixture.run();
+    expect(result.outcome).toBe('sent');
+    expect(fixture.transport.requests[0]?.body).toBe(`{"commands":[${command.payloadJson}]}`);
+    expect(rowOf(await readRows(fixture.db), command.commandId).state).toBe('APPLIED');
   });
 });

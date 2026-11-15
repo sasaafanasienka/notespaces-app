@@ -15,11 +15,11 @@
  * его для изменившегося намерения, и сервер ответил бы `COMMAND_ID_REUSED`.
  * Генератор инъектируется только тестам — чтобы ожидания были побайтовыми.
  *
- * Почему вход — три отдельные структуры, а не `SyncCommand`. Принять на входе
- * весь `SyncCommand` значило бы пообещать поддержку `PUT_SCHEDULE`,
- * `DELETE_SCHEDULE` и `PATCH_OCCURRENCE`, которых в этой сборке нет: у них нет ни
- * локальных таблиц, ни потребителя. Такие команды отвергаются типизированно как
- * `Unsupported` (AD-38), а не «принимаются на будущее».
+ * Почему вход — пять отдельных структур, а не `SyncCommand`. Принять на входе
+ * весь `SyncCommand` значило бы пообещать поддержку `PATCH_OCCURRENCE`, которой в
+ * этой сборке нет: у неё нет ни локального потребителя, ни ветки occurrence до
+ * E7-S4. Такие команды отвергаются типизированно как `Unsupported` (AD-38), а не
+ * «принимаются на будущее».
  */
 
 import { createUlid } from '../../core/ulid';
@@ -48,8 +48,11 @@ import {
  *
  * Все поля берутся ровно теми, что объявлены контрактом: `CREATE_NOTE` —
  * `workspaceId` и полный `CreateNoteRequest`, `DELETE_NOTE`/`RESTORE_NOTE` —
- * `noteId` и `baseVersion`. Ничего не добавляется и не нормализуется: payload
- * существует в одном виде — том, что записан.
+ * `noteId` и `baseVersion`, `PUT_SCHEDULE` — `noteId`, `noteBaseVersion`,
+ * `baseSchedule` и `schedule`, `DELETE_SCHEDULE` — `noteId` и `noteBaseVersion`.
+ * Ничего не добавляется и не нормализуется: payload существует в одном виде — том,
+ * что записан. `baseSchedule` не подменяется текущим состоянием сервера и не
+ * «улучшается» позже (AD-29): правки payload не существует.
  */
 export function toSyncCommand(
   input: EnqueueCommandInput,
@@ -76,6 +79,22 @@ export function toSyncCommand(
         type: 'RESTORE_NOTE',
         noteId: input.noteId,
         baseVersion: input.baseVersion,
+      };
+    case 'PUT_SCHEDULE':
+      return {
+        commandId,
+        type: 'PUT_SCHEDULE',
+        noteId: input.noteId,
+        noteBaseVersion: input.noteBaseVersion,
+        baseSchedule: input.baseSchedule,
+        schedule: input.schedule,
+      };
+    case 'DELETE_SCHEDULE':
+      return {
+        commandId,
+        type: 'DELETE_SCHEDULE',
+        noteId: input.noteId,
+        noteBaseVersion: input.noteBaseVersion,
       };
     default:
       // Исчерпывающая проверка: новый вид команды обязан появиться здесь, а не
@@ -128,17 +147,18 @@ export function buildOutboxCommand(
 }
 
 /**
- * Проверяет fence до постановки команды (E6-S5, AC2).
+ * Проверяет fence до постановки команды (E6-S5, AC2; E7-S3, AC7).
  *
  * `CREATE_NOTE` — по workspace из payload: черновик ещё не имеет строки
  * проекции, поэтому «заметка отозвана» для него не проверяется, а workspace —
- * проверяется. `DELETE_NOTE`/`RESTORE_NOTE` — по `noteId`: команда адресована
- * существующей заметке, и её принадлежность отозванному workspace уже
- * зафиксирована набором fence'а.
+ * проверяется. Остальные команды — по `noteId`: и `DELETE_NOTE`/`RESTORE_NOTE`, и
+ * `PUT_SCHEDULE`/`DELETE_SCHEDULE` адресованы заметке (AD-21), и её
+ * принадлежность отозванному workspace уже зафиксирована набором fence'а.
  *
- * Экспортируется, потому что коалесценция — тоже вставка команды в очередь: без
- * этой проверки замена неотправленной команды на отозванной сущности обошла бы
- * запрет, который держит обычная постановка.
+ * Экспортируется, потому что коалесценция — тоже вставка команды в очередь, а
+ * снятие неотправленного намерения — тоже запись в неё: без этой проверки замена и
+ * отмена на отозванной сущности обошли бы запрет, который держит обычная
+ * постановка.
  */
 export function assertCommandAllowed(input: EnqueueCommandInput): void {
   const revoked =
@@ -155,6 +175,24 @@ export function assertCommandAllowed(input: EnqueueCommandInput): void {
     input.type === 'CREATE_NOTE'
       ? 'workspace of the command has revoked access'
       : 'entity of the command has revoked access',
+  );
+}
+
+/**
+ * Проверяет fence заметки без сборки команды (E7-S3, AC4).
+ *
+ * Отмена неотправленного расписания не строит новую команду, но пишет в очередь
+ * (удаляет строку), поэтому тот же запрет обязан действовать и здесь: на
+ * отозванной заметке не появляется и не исчезает намерение.
+ */
+export function assertNoteFence(noteId: string): void {
+  if (!isNoteFenced(noteId)) {
+    return;
+  }
+
+  throw new OutboxError(
+    OUTBOX_ERROR_CODES.accessRevoked,
+    'entity of the command has revoked access',
   );
 }
 

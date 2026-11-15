@@ -2,7 +2,7 @@
 story: E7-S3
 epic: E7
 title: "Команды расписания байтами: PUT_SCHEDULE и DELETE_SCHEDULE в ветке заметки"
-status: ready
+status: done
 baseline_commit: 1b53b7824c724137cc35e771d8a0ec1c3ebc564b
 depends_on: [E7-S1, E7-S2]
 ad: [AD-21, AD-29, AD-31, AD-38, AD-49]
@@ -250,20 +250,87 @@ metadata-команды; durable delete set (вариант B) — про уда
 
 ## Задачи (чеклист)
 
-- [ ] `SUPPORTED_OUTBOX_TYPES` += `PUT_SCHEDULE`, `DELETE_SCHEDULE`; `deriveEntityId` → `noteId`.
-- [ ] `commandBranch(command)`: `note` для `CREATE_NOTE`/`DELETE_NOTE`/`RESTORE_NOTE`/`PUT_SCHEDULE`/
+- [x] `SUPPORTED_OUTBOX_TYPES` += `PUT_SCHEDULE`, `DELETE_SCHEDULE`; `deriveEntityId` → `noteId`.
+- [x] `commandBranch(command)`: `note` для `CREATE_NOTE`/`DELETE_NOTE`/`RESTORE_NOTE`/`PUT_SCHEDULE`/
       `DELETE_SCHEDULE`, `occurrence` для `PATCH_OCCURRENCE`; единственное место объявления ветки.
-- [ ] `toSyncCommand` собирает `PutScheduleCommand` (`noteBaseVersion`, `baseSchedule`, `schedule`) и
+- [x] `toSyncCommand` собирает `PutScheduleCommand` (`noteBaseVersion`, `baseSchedule`, `schedule`) и
       `DeleteScheduleCommand` (`noteBaseVersion`).
-- [ ] `schedules.ts`: `putSchedule` (снимает `noteBaseVersion` с проекции, `baseSchedule` из `schedules`),
+- [x] `schedules.ts`: `putSchedule` (снимает `noteBaseVersion` с проекции, `baseSchedule` из `schedules`),
       `deleteSchedule`, `readScheduleIntent`, коды `SCHEDULE_*`.
-- [ ] Отказ `SCHEDULE_NOTE_NOT_READY` для черновика/`TOMBSTONED`/`PURGING`; fence по заметке/workspace.
-- [ ] Коалесценция: четыре перехода, «не более одной команды расписания на заметку», запрет при истории.
-- [ ] `batch.ts`/`push.ts`: одна команда на ветку за батч; каскад `REJECTED` и парковка — по ветке.
-- [ ] `conflicts.ts`: `commandFor` для `PUT_SCHEDULE`/`DELETE_SCHEDULE` с `currentVersion`.
-- [ ] Тест «payload не редактируется»: `Select-String 'UPDATE outbox'` — только три колонки.
-- [ ] Тест рестарта: `IN_FLIGHT` → `PENDING`, байты те же, `attempts` сохранён.
-- [ ] Фикстуры `sync`/`deduplication`; тесты `duplicate` и `COMMAND_ID_REUSED`.
-- [ ] Гейты 0; границы без diff. Коммит `feat(E7-S3): …` делает разработчик стори.
+- [x] Отказ `SCHEDULE_NOTE_NOT_READY` для черновика/`TOMBSTONED`/`PURGING`; fence по заметке/workspace.
+- [x] Коалесценция: четыре перехода, «не более одной команды расписания на заметку», запрет при истории.
+- [x] `batch.ts`/`push.ts`: одна команда на ветку за батч; каскад `REJECTED` и парковка — по ветке.
+- [x] `conflicts.ts`: `commandFor` для `PUT_SCHEDULE`/`DELETE_SCHEDULE` с `currentVersion`.
+- [x] Тест «payload не редактируется»: `Select-String 'UPDATE outbox'` — только три колонки.
+- [x] Тест рестарта: `IN_FLIGHT` → `PENDING`, байты те же, `attempts` сохранён.
+- [x] Фикстуры `sync`/`deduplication`; тесты `duplicate` и `COMMAND_ID_REUSED`.
+- [x] Гейты 0; границы без diff. Коммит `feat(E7-S3): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+**Итог.** Стори реализована одним срезом `shared/lib/sync`: `PUT_SCHEDULE` и `DELETE_SCHEDULE`
+ставятся байтами, `noteBaseVersion` и `baseSchedule` снимаются с проекции, замена и отмена считаются
+по намерению расписания, батч, каскад и парковка — по объявленной ветке. Один коммит `feat(E7-S3)`.
+Спека: `spec-e7-s3-schedule-commands-bytes-and-note-branch.md`.
+
+**Что изменено.**
+- `src/shared/lib/sync/outbox/types.ts` — `SUPPORTED_OUTBOX_TYPES` += `PUT_SCHEDULE`/`DELETE_SCHEDULE`;
+  `SupportedOutboxCommand` и `deriveEntityId` (+`noteId`); `COMMAND_BRANCHES` — единственная таблица
+  «тип → ветка», плюс `commandBranch`/`commandBranchOfType`/`commandTypesInBranch`,
+  `SCHEDULE_COMMAND_TYPES`, две формы входа.
+- `outbox/enqueue.ts` — `toSyncCommand` собирает обе команды контракта; `assertNoteFence` для отмены.
+- `outbox/coalesce.ts` — замена внутри намерения расписания (четыре перехода), запрет замены при
+  истории намерения, `cancelUnsentScheduleIntent` (снятие неотправленного `PUT` без «фантомного»
+  `DELETE`).
+- `outbox/repository.ts` — каскад `REJECTED` и `replaceUnsent…` по типам ветки; удаление строк по
+  `command_id` в транзакции (снятие намерения).
+- `outbox/batch.ts` — две выборки по веткам: одна команда ветки по `rowid`, ветка с `PARKED` не
+  отдаёт команд, ≤ 50.
+- `outbox/schedulePayload.ts` (новый) — один разбор сохранённой команды для резолюции и экрана.
+- `outbox/sql.ts` (новый) — один помощник `?`-списков вместо трёх копий.
+- `push.ts` — `firstCommandPerBranch` (ключ «вид ветки + `entity_id`»).
+- `conflicts.ts` — `commandFor` для `PUT_SCHEDULE` (прежнее намерение из байтов) и `DELETE_SCHEDULE`.
+- `sync/schedules.ts` (новый) — `putSchedule`, `deleteSchedule`, `readScheduleIntent`,
+  `SCHEDULE_ERROR_CODES` (`SCHEDULE_NOTE_NOT_READY`, `SCHEDULE_INVALID_VALUE`), `ScheduleError`;
+  форма `Recurrence` только проверяется (ни одной даты, ни одного `occ:v1:`).
+- `sync/index.ts`, `outbox/index.ts` — публичный API (потребитель — E7-S5).
+
+**Переписанные старые ожидания (с причиной).**
+- `outbox.test.ts`: «refuses a command type that this build does not send» — `PUT_SCHEDULE` стал
+  поддержан, поэтому «неотправляемый» тип — `PATCH_OCCURRENCE` (E7-S4).
+- `outbox.test.ts`: «derives entityId only for the three supported commands» → «five»: у команд
+  расписания `entity_id` = `noteId` (AD-21).
+- `batch.test.ts`: «keeps insertion order per entity and across entities» — раньше ожидались все
+  четыре команды; теперь AC5 требует одну на ветку, вторые проверяются следующим проходом.
+- `coalesce.test.ts`: «does not replace a command of another kind» — `nextBatch` отдаёт только
+  `CREATE_NOTE`, `DELETE_NOTE` той же ветки ждёт следующего прохода (AC5).
+
+**Числа гейтов (2026-11-15).** `npx tsc --noEmit` 0; `npx oxlint` 0 (423 файла, 97 правил);
+`npx steiger ./src` 0 («No problems found!»); `npx vitest run` 0 — **160 файлов / 1893 теста**
+(было 159 / 1833); `npm run ci` 0. Точечно: `sync/outbox` 77, `scheduleCommands` 42, `push` 33,
+`conflicts` 21, `src/test/contract` 24. Границы (`contracts/`, спина, `transport.ts`,
+`src/protocol/`, `package.json`) — без diff; `Select-String 'UPDATE outbox'` — только
+`state`/`attempts`/`conflict_json`; `SET payload_json|command_id|entity_id|type` — пусто; `occ:v1:`
+в production — пусто. Evidence: `evidence/E7-S3-schedule-commands-gates.txt`.
+
+**Отклонения и решения.**
+- Новые файлы `outbox/schedulePayload.ts` и `outbox/sql.ts` сверх списка «Файлов/путей»: один разбор
+  payload на очередь/резолюцию/экран и один способ строить `?`-списки; второго объявления ветки нет.
+- `SCHEDULE_ACCESS_REVOKED` не введён: AC7 требует существующий `OUTBOX_ERROR_CODES.accessRevoked`.
+- Блокировка замены скоупится **намерением** расписания, а не всей веткой: буквальное «любая строка
+  ветки» сделало бы четыре перехода AC4 недостижимыми после подтверждённого `CREATE_NOTE` (он
+  остаётся `APPLIED` навсегда) и вернуло бы `CONFLICT` на собственное действие. Для жизненного цикла
+  заметки правило ветки сохранено — поведение E6-S2 не менялось. Разбор — Design Notes спеки и
+  Review Triage Log (находка 9).
+- `baseSchedule` при резолюции не подменяется ответом сервера: резолюция — то же намерение против
+  `currentVersion` (AD-8/AD-31), а не «принять remote».
+- Первый `npm run ci` сразу после отдельного `npx vitest run` дал два таймаута по 5 с в уже
+  существовавших тестах E7-S2 на 401 id; изолированный повторный прогон — 0. К правкам стори не
+  относятся, названо в evidence.
+
+**Отложено.** Одно ограничение — `deleteSchedule` после `APPLIED`-`PUT` без подтверждённого
+расписания не ставит команду (буква AC2), поэтому жест «убрать» теряется до следующего pull;
+записано в `deferred-work.md`, закрывается жестом E7-S5/E7-S7.
+
+**Открытых вопросов нет.** Все решения названы выше и в Design Notes спеки; спина и контракт не
+противоречат реализации (границы без diff).

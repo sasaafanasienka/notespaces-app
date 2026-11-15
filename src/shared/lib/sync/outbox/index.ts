@@ -52,6 +52,7 @@ export {
 
 export {
   coalesceCommand,
+  cancelUnsentScheduleIntent,
   type CoalesceResult,
 } from './coalesce';
 
@@ -61,17 +62,27 @@ export {
 } from './batch';
 
 export {
+  commandBranch,
+  commandBranchOfType,
+  commandTypesInBranch,
+  COMMAND_BRANCHES,
+  COMMAND_BRANCH_VALUES,
   deriveEntityId,
+  isScheduleCommandType,
   OUTBOX_ERROR_CODES,
   OUTBOX_STATE,
   OUTBOX_STATES,
   OutboxError,
+  SCHEDULE_COMMAND_TYPES,
   SUPPORTED_OUTBOX_TYPES,
   TERMINAL_OUTBOX_STATES,
+  type CommandBranch,
   type CreateNoteCommand,
   type CreateNoteEnqueueInput,
   type DeleteNoteCommand,
   type DeleteNoteEnqueueInput,
+  type DeleteScheduleCommand,
+  type DeleteScheduleEnqueueInput,
   type EnqueueCommandInput,
   type OutboxBatch,
   type OutboxCommand,
@@ -79,7 +90,11 @@ export {
   type OutboxErrorCode,
   type OutboxState,
   type OutboxSyncCommand,
+  type PutScheduleCommand,
+  type PutScheduleEnqueueInput,
+  type PutScheduleValue,
   type RestoreNoteCommand,
   type RestoreNoteEnqueueInput,
+  type ScheduleCommandType,
   type SupportedOutboxType,
 } from './types';

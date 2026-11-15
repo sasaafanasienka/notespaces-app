@@ -35,10 +35,13 @@ import { notifyLocalCommit } from './localCommits';
 import {
   assertCommandAllowed,
   buildOutboxCommand,
+  commandBranchOfType,
   insertCommandInTransaction,
   listByStates,
   markResolvedInTransaction,
+  OUTBOX_ERROR_CODES,
   OUTBOX_STATE,
+  OutboxError,
   readCommandInTransaction,
   replaceUnsentForEntityInTransaction,
   type EnqueueCommandInput,
@@ -46,6 +49,7 @@ import {
   type OutboxState,
   type SupportedOutboxType,
 } from './outbox';
+import { parseScheduleCommand } from './outbox/schedulePayload';
 
 /** Коды типизированных отказов конфликтного среза (AD-38). */
 export const SYNC_CONFLICT_ERROR_CODES = {
@@ -240,7 +244,16 @@ export function canResolveConflict(
   return { resolvable: true };
 }
 
-/** Намерение резолюции: та же команда и та же сущность, но против `currentVersion`. */
+/**
+ * Намерение резолюции: та же команда и та же сущность, но против `currentVersion`.
+ *
+ * Для расписания «прежнее намерение» — это сохранённое значение `schedule`
+ * (`PUT_SCHEDULE`) либо сам факт удаления (`DELETE_SCHEDULE`): байты берутся из
+ * сохранённой строки, а не собираются заново из состояния экрана. `baseSchedule`
+ * не подменяется ответом сервера: резолюция выражает то же намерение против
+ * версии, а не «принять remote» (AD-8, AD-31). Испорченный payload — типизированный
+ * отказ: резолюция без намерения создала бы команду, которой пользователь не делал.
+ */
 function toResolutionInput(
   command: OutboxCommand,
   baseVersion: number,
@@ -253,12 +266,64 @@ function toResolutionInput(
       return { type: 'DELETE_NOTE', noteId: command.entityId, baseVersion };
     case 'RESTORE_NOTE':
       return { type: 'RESTORE_NOTE', noteId: command.entityId, baseVersion };
+    case 'PUT_SCHEDULE': {
+      const intent = readScheduleIntentPayload(command);
+
+      return {
+        type: 'PUT_SCHEDULE',
+        noteId: command.entityId,
+        noteBaseVersion: baseVersion,
+        baseSchedule: intent.baseSchedule,
+        schedule: intent.schedule,
+      };
+    }
+    case 'DELETE_SCHEDULE':
+      return {
+        type: 'DELETE_SCHEDULE',
+        noteId: command.entityId,
+        noteBaseVersion: baseVersion,
+      };
     case 'CREATE_NOTE':
       throw new SyncConflictError(
         SYNC_CONFLICT_ERROR_CODES.resolutionBlocked,
         'CREATE_NOTE cannot be resolved against a version',
       );
   }
+}
+
+/**
+ * Прежнее намерение расписания из сохранённой строки (E7-S3, AC5).
+ *
+ * Разбор — тот же, что у очереди (`parseScheduleCommand`): второго чтения
+ * `payload_json` нет. Строка не `PUT_SCHEDULE` или испорчена — `CONFLICT_INVALID`:
+ * строить резолюцию из догадки запрещено (AD-38).
+ */
+function readScheduleIntentPayload(
+  command: OutboxCommand,
+): Extract<ReturnType<typeof parseScheduleCommand>, { readonly kind: 'put' }> {
+  let parsed: ReturnType<typeof parseScheduleCommand>;
+
+  try {
+    parsed = parseScheduleCommand(command.payloadJson);
+  } catch (error) {
+    if (error instanceof OutboxError && error.code === OUTBOX_ERROR_CODES.invalidCommand) {
+      throw new SyncConflictError(
+        SYNC_CONFLICT_ERROR_CODES.invalidConflict,
+        'stored schedule command is not readable',
+      );
+    }
+
+    throw error;
+  }
+
+  if (parsed === null || parsed.kind !== 'put') {
+    throw new SyncConflictError(
+      SYNC_CONFLICT_ERROR_CODES.invalidConflict,
+      'stored command is not a PUT_SCHEDULE intent',
+    );
+  }
+
+  return parsed;
 }
 
 /** Наблюдаемость резолюции: идентификатор, версия, число полей, тип (AD-39). */
@@ -353,7 +418,11 @@ export async function resolveWithCurrentVersion(
       );
     }
 
-    const replaced = await replaceUnsentForEntityInTransaction(tx, command.entityId);
+    const replaced = await replaceUnsentForEntityInTransaction(
+      tx,
+      command.entityId,
+      commandBranchOfType(command.type),
+    );
 
     await insertCommandInTransaction(tx, row);
 

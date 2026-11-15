@@ -36,6 +36,7 @@ import {
   SyncConflictError,
 } from '../conflicts';
 import {
+  canonicalJson,
   enqueueCommand,
   listByStates,
   markInFlight,
@@ -43,9 +44,18 @@ import {
   nextBatch,
   readCommand,
   rejectWithDependents,
+  type EnqueueCommandInput,
   type OutboxCommand,
 } from '../outbox';
-import { commandIds, deleteNoteInput, readRows, restoreNoteInput } from '../outbox/__tests__/support';
+import {
+  commandIds,
+  deleteNoteInput,
+  deleteScheduleInput,
+  putScheduleInput,
+  readRows,
+  restoreNoteInput,
+  TEST_SCHEDULE_ID,
+} from '../outbox/__tests__/support';
 import { openPullFixture, noteUpsertChange, pullPage, pullResponse } from './pullSupport';
 import { metadataConflict, openPersistentDatabase } from './pushSupport';
 
@@ -67,7 +77,7 @@ async function openDatabase(): Promise<Db> {
 /** Паркует команду так, как это делает push: `PENDING → IN_FLIGHT → PARKED`. */
 async function parkCommand(
   database: Db,
-  input = deleteNoteInput('01JNOTE-CONFLICT', 4),
+  input: EnqueueCommandInput = deleteNoteInput('01JNOTE-CONFLICT', 4),
   conflict: MetadataConflict = metadataConflict('01JNOTE-CONFLICT', 6),
 ): Promise<{ command: OutboxCommand; conflict: MetadataConflict }> {
   const command = await enqueueCommand(database.driver, input, { createCommandId: commandIds() });
@@ -589,5 +599,119 @@ describe('REJECTED: «не сохранено» без откатa контен�
     expect(formatProblemCode('SOMETHING_NEW')).toBe('UNSUPPORTED');
     expect(formatProblemCode(undefined)).toBe('UNSUPPORTED');
     expect(formatProblemCode(42)).toBe('UNSUPPORTED');
+  });
+});
+
+describe('резолюция конфликта расписания (E7-S3, AC5; AD-31)', () => {
+  const NOTE_ID = '01JNOTE-SCHEDULE-CONFLICT';
+
+  it('creates a new PUT_SCHEDULE against currentVersion with the same intent', async () => {
+    const database = await openDatabase();
+    const { command, conflict } = await parkCommand(
+      database,
+      putScheduleInput(NOTE_ID, { noteBaseVersion: 2 }),
+      metadataConflict(NOTE_ID, 11),
+    );
+    // Неотправленное намерение той же ветки: после конфликта его версия устарела.
+    const stale = await enqueueCommand(database.driver, deleteNoteInput(NOTE_ID, 3), {
+      createCommandId: commandIds(),
+    });
+
+    const stored = await readCommand(database.driver, command.commandId);
+    expect(stored === null ? null : canResolveConflict(stored, conflict)).toEqual({
+      resolvable: true,
+    });
+
+    const newId = commandIds()();
+    const resolution = await resolveWithCurrentVersion(database.driver, command.commandId, {
+      createCommandId: () => newId,
+    });
+
+    expect(resolution.command.type).toBe('PUT_SCHEDULE');
+    expect(resolution.command.commandId).toBe(newId);
+    expect(resolution.command.state).toBe('PENDING');
+    expect(resolution.replaced).toBe(1);
+
+    const payload = JSON.parse(resolution.command.payloadJson) as {
+      readonly commandId: string;
+      readonly noteBaseVersion: number;
+      readonly baseSchedule: unknown;
+      readonly schedule: { readonly id: string };
+    };
+
+    expect(payload.commandId).toBe(newId);
+    // Резолюция — против текущей версии, а намерение (расписание) прежнее.
+    expect(payload.noteBaseVersion).toBe(11);
+    expect(payload.schedule.id).toBe(TEST_SCHEDULE_ID);
+    expect(resolution.command.payloadJson).toContain('"baseSchedule":null');
+
+    // Старая парковка закрыта, её байты не переписаны.
+    expect(await readCommand(database.driver, command.commandId)).toMatchObject({
+      state: 'RESOLVED',
+      payloadJson: command.payloadJson,
+    });
+    expect(await readCommand(database.driver, stale.commandId)).toBeNull();
+
+    // Ветка снова отправляема.
+    const batch = await nextBatch(database.driver);
+    expect(batch.commands.map((item) => item.commandId)).toEqual([newId]);
+  });
+
+  it('resolves a DELETE_SCHEDULE conflict with the same intent', async () => {
+    const database = await openDatabase();
+    const { command } = await parkCommand(
+      database,
+      deleteScheduleInput(NOTE_ID, 4),
+      metadataConflict(NOTE_ID, 12),
+    );
+
+    const resolution = await resolveWithCurrentVersion(database.driver, command.commandId, {
+      createCommandId: commandIds(),
+    });
+
+    expect(resolution.command.type).toBe('DELETE_SCHEDULE');
+    expect(JSON.parse(resolution.command.payloadJson)).toEqual({
+      commandId: resolution.command.commandId,
+      type: 'DELETE_SCHEDULE',
+      noteId: NOTE_ID,
+      noteBaseVersion: 12,
+    });
+  });
+
+  it('refuses to resolve a schedule conflict whose payload is unreadable', async () => {
+    const database = await openDatabase();
+    const conflict = metadataConflict(NOTE_ID, 13);
+    const payloadJson = canonicalJson({
+      commandId: '01JCOMMAND0000000000000000',
+      type: 'PUT_SCHEDULE',
+      noteId: NOTE_ID,
+      noteBaseVersion: 1,
+    });
+
+    await database.driver.run(
+      'INSERT INTO outbox (command_id, entity_id, type, payload_json, state, attempts) VALUES (?, ?, ?, ?, ?, ?)',
+      [
+        '01JCOMMAND0000000000000000',
+        NOTE_ID,
+        'PUT_SCHEDULE',
+        payloadJson,
+        'PENDING',
+        0,
+      ],
+    );
+    await markInFlight(database.driver, ['01JCOMMAND0000000000000000']);
+    await markParked(
+      database.driver,
+      '01JCOMMAND0000000000000000',
+      JSON.stringify(conflict),
+    );
+
+    const before = await readRows(database);
+    const failure = await rejectionOf(() =>
+      resolveWithCurrentVersion(database.driver, '01JCOMMAND0000000000000000'),
+    );
+
+    expect(failure.code).toBe(SYNC_CONFLICT_ERROR_CODES.invalidConflict);
+    expect(await readRows(database)).toEqual(before);
   });
 });
