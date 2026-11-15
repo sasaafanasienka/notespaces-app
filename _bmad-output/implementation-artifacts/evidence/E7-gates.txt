@@ -1,0 +1,123 @@
+E7-S8 — вывод гейтов и доказательств (2026-11-15)
+Хост: Windows, PowerShell 5.1.26100.9444, Node v22.23.4, npx vitest 5.1.0.
+Сеть не используется: транспорт в тестах — FakeTransport; база — настоящая SQLite
+(openTestDatabase, временный файл). Ни текста заметок, ни checklistState, ни payload,
+ни base64, ни тикетов, ни токенов в этом файле нет (AD-39).
+
+## 1. tsc --noEmit
+
+    npx tsc --noEmit
+    exit=0, вывод пуст (0 строк)
+
+## 2. oxlint
+
+    npx oxlint
+    Found 0 warnings and 0 errors.
+    Finished in 29ms on 486 files with 97 rules using 20 threads.
+
+## 3. steiger ./src
+
+    npx steiger ./src
+    √ No problems found!
+
+(единственный вывод в stderr — предупреждение node о `type: module` в package.json,
+он существует до этой стори и `package.json` не менялся)
+
+## 4. Сквозной сценарий и числа [E7]
+
+    npx vitest run src/test/epic7/endToEnd.test.ts --reporter=verbose
+
+    [E7] {"sessions":8,"snapshotPages":1,"pushBatches":6,"pushedCommands":7,
+    "pullPages":9,"tickets":16,"compactions":8,"compacted":1,"duplicateResults":1,
+    "conflictResults":0,"rejectedResults":1,"commands":{"PUT_SCHEDULE":2,
+    "PATCH_OCCURRENCE":4,"DELETE_SCHEDULE":1},"occurrences":3,"windowItems":2,
+    "overlayKeys":3,"tailRows":1,"medianRunMs":76.86}
+
+    ✓ src/test/epic7/endToEnd.test.ts > E7-S8 — расписание и occurrence одним прогоном
+      (AD-14, AD-24, AD-30, AD-34) > проводит команды, pull, окно и overlay, и
+      печатает числа [E7] 550ms
+    Test Files  1 passed (1)
+         Tests  1 passed (1)
+      Duration  977ms
+
+(строка выше перенесена для читаемости; в stdout она одна, без переносов. Повторные
+изолированные запуски того же кода дали medianRunMs 75.81, 76.22 и 76.53, запуск того же
+теста параллельно с другими файлами — 303.11: время здесь хостовое и зависит от загрузки
+машины, поэтому порогом не становится. См. § [E7] в measurements.md)
+
+## 5. Страж границ эпика
+
+    npx vitest run src/test/__tests__/epic7Boundaries.test.ts
+
+    ✓ src/test/__tests__/epic7Boundaries.test.ts (9 tests) 97ms
+    Test Files  1 passed (1)
+         Tests  9 passed (9)
+
+## 6. Conformance (фикстуры контракта)
+
+    npx vitest run src/test/contract
+
+    ✓ src/test/contract/fixtures.test.ts (8 tests)
+    ✓ src/test/contract/yjsSchemaFixtures.test.ts (4 tests)
+    ✓ src/test/contract/recurrenceFixtures.test.ts (9 tests)
+    ✓ src/test/contract/syncFixtures.test.ts (6 tests)
+    ✓ src/test/contract/pullFixtures.test.ts (6 tests)
+    ✓ src/test/contract/workspaceLifecycleFixtures.test.ts (4 tests)
+    Test Files  6 passed (6)
+         Tests  37 passed (37)
+
+recurrence — форма валидатора (не вычисление дат); sync — страница и push, включая
+duplicate; noteLifecycle (tombstone/restore) — в fixtures.test.ts; yjsSchema — items и
+дубликат id. Неисполнимых фикстур нет.
+
+## 7. Полный прогон
+
+    npx vitest run
+    Test Files  186 passed (186)
+         Tests  2275 passed (2275)
+
+## 8. npm run ci
+
+    npm run ci
+    exit=0
+    Found 0 warnings and 0 errors.
+    Test Files  186 passed (186)
+         Tests  2275 passed (2275)
+
+## 9. Границы и старые разделы
+
+    git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+    (пусто)
+
+    git diff --numstat -- _bmad-output/implementation-artifacts/measurements.md
+    97	0	_bmad-output/implementation-artifacts/measurements.md
+
+Второе число — 0 удалений: § [E7] добавлен перед § E4, старые разделы (§ S1–S3.4, § G.1,
+§ E3H.*, § E4-S1…S5, § [Q1], § [E6], § E4) не переписаны. Структурно это же проверяет
+epic7Boundaries.test.ts («ставит § E7 перед § E4 и сохраняет прежние разделы»).
+
+## 10. Команды «Проверки» стори, которые в PowerShell 5.1 пусты по построению
+
+Стори E7-S8 повторяет форму команд с каталогом в `-Path`:
+
+    Select-String -Path src -Pattern "occ:v1:" -Include *.ts,*.tsx
+    Select-String -Path src -Pattern "rrule|date-fns|..." -Include *.ts,*.tsx
+    Select-String -Path src\pages,src\widgets -Pattern "shared/lib" -Include *.ts,*.tsx
+
+В PowerShell 5.1 каталог в `-Path` не сканируется, поэтому все три дают 0 совпадений
+независимо от кода (тот же факт записан в отчётах E7-S6 и E7-S7). Эквивалентные
+рекурсивные проверки по продуктовым файлам (`Get-ChildItem -Recurse` + `Select-String`):
+
+    occ:v1: в продуктовых файлах .................. 0
+    календарные библиотеки в импортах ............. 0
+    package.json (rrule|date-fns|calendar|datetimepicker) . 0
+    упоминания "shared/lib" в src\pages,src\widgets ... 11 — все в комментариях
+        и в существующем статическом страже widgets/editor-host/model/__tests__/
+        webviewBoundary.test.ts; ни одного импорта (это и проверяет
+        epic7Boundaries: импорты `pages`/`widgets` без `shared/lib` — пусто)
+
+## 11. Что эти гейты не доказывают
+
+- Время на устройстве и на сети: числа хостовые, FakeTransport отвечает из памяти.
+- Что сервер материализует даты: даты и occ:v1: в фикстуре — данные, не вычисление.
+- Приёмку UI на устройстве/эмуляторе: в объём эпика не входит (см. финальный отчёт).
