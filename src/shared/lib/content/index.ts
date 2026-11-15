@@ -154,19 +154,23 @@ export type { NoteSnapshotMeta } from './snapshot/types';
  */
 export { CHECKLIST_ROOT, TEXT_ROOT, TITLE_ROOT } from './document/schema';
 /*
- * Чтение пунктов чек-листа (E7-S4, AC5; AD-20, AD-43).
+ * Чтение пунктов чек-листа (E7-S4, E7-S7; AD-20, AD-43, AD-49).
  *
- * Наружу — один read-only ридер `{ id, text }` в порядке документа: `checked` он
- * не возвращает вовсе (для recurring-расписания авторитетен overlay occurrence) и
- * в документ не пишет. Полная схема элемента — R6, поэтому нераспознанный элемент
- * и дубликат ULID отвергаются типизированно, а не «пропускаются».
+ * Наружу — два read-only ридера. `readChecklistItems` отдаёт `{ id, text }` в
+ * порядке документа и `checked` не возвращает вовсе (для recurring-расписания
+ * авторитетен overlay occurrence). `readChecklistItemsWithChecked` добавляет
+ * `checked` — только для `ONE_TIME` и заметки без расписания, где авторитетен
+ * документ (AD-49): путь overlay его не зовёт. Оба обходят `items` одним кодом и
+ * в документ не пишут. Полная схема элемента — R6.
  */
 export {
   CHECKLIST_ERROR_CODES,
   ChecklistReadError,
   readChecklistItems,
+  readChecklistItemsWithChecked,
   type ChecklistErrorCode,
   type ChecklistItem,
+  type ChecklistItemWithChecked,
 } from './checklist/read';
 /*
  * Версия схемы и её чтение из документа (E4-S2, AD-43).

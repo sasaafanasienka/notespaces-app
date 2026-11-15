@@ -42,6 +42,14 @@ function calendarState(
         noteType: 'CHECKLIST',
         scheduleKind: 'RECURRING',
         isToday: false,
+        // Поля состояния строки появились в E7-S7: у строки без команд и
+        // конфликтов они пустые, и ожидания календаря E7-S6 не меняются.
+        skipped: false,
+        intentStatus: null,
+        syncKind: 'idle',
+        syncCode: null,
+        conflictResolvable: false,
+        conflictCurrentVersion: null,
       },
     ],
     today: null,

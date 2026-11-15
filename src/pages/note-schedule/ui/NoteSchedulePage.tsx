@@ -1,29 +1,38 @@
 /**
- * Экран расписания заметки (E7-S5, AC3–AC6; AD-14, AD-24, AD-40, AD-49, AD-50).
+ * Экран расписания заметки (E7-S5, AC3–AC6; E7-S7, AC1–AC5; AD-14, AD-20, AD-24,
+ * AD-40, AD-49, AD-50).
  *
- * Композиция четырёх срезов живёт здесь, потому что только странице разрешено
+ * Композиция срезов живёт здесь, потому что только странице разрешено
  * импортировать несколько срезов (AD-50):
  * - `entities/schedule` — снимок «подтверждённое + намерение», форма и её
  *   проверка, описание серии;
- * - `features/edit-schedule` — жест сохранения/удаления и поля повторения;
- * - `entities/note` — коды отказов последнего прогона (для `problem.code`);
+ * - `entities/occurrence` — календарь дат, состояние строки и пункты чек-листа;
+ * - `entities/note` — состояние синхронизации и коды отказов прогона;
+ * - `features/edit-schedule`, `features/skip-occurrence`,
+ *   `features/toggle-checklist-item` — жесты пользователя;
  * - `shared/ui` — единственная дверь к разметке (AD-52).
  *
  * Что решает страница, а что — модель: «что показать, что доступно, какая строка
- * объясняет состояние» решает `scheduleScreenState` (чистая функция), «что уйдёт
- * в команду» — `entities/schedule`, саму команду ставит `features/edit-schedule`.
- * В JSX не остаётся ни одного решения о состоянии, поэтому проверять экран можно
- * тестом без рендера.
+ * объясняет состояние» решают `scheduleScreenState`, `occurrenceScreenState`,
+ * `skipOccurrenceState` и `toggleChecklistItemState` (чистые функции), «что уйдёт
+ * в команду» — срезы действий и сущности. В JSX не остаётся ни одного решения о
+ * состоянии, поэтому проверять экран можно тестом без рендера.
  *
- * Чего здесь нет: сети (экран рисуется из SQLite и открывается офлайн), записи в
- * `schedules`, расчёта дат повторения и «сегодня» (AD-14, AD-40; E7-S6).
+ * Чего здесь нет: сети при открытии (экран рисуется из SQLite и открывается
+ * офлайн), записи в `occurrences`/`schedules`, записи в Yjs, расчёта дат
+ * повторения и «сегодня» (AD-14, AD-27, AD-40).
  */
 
 import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ScrollView } from 'react-native';
 
-import { OccurrenceList, useNoteOccurrences } from '@/entities/occurrence';
+import {
+  OccurrenceChecklist,
+  OccurrenceList,
+  useNoteOccurrences,
+  useOccurrenceChecklist,
+} from '@/entities/occurrence';
 import { sessionAuth } from '@/entities/session';
 import {
   buildScheduleValue,
@@ -34,7 +43,7 @@ import {
   validateScheduleForm,
   type ScheduleForm,
 } from '@/entities/schedule';
-import { useNoteSyncStatus } from '@/entities/note';
+import { useNoteSyncStates, useNoteSyncStatus } from '@/entities/note';
 import {
   describeScheduleFormIssues,
   EditScheduleButton,
@@ -42,11 +51,18 @@ import {
   ScheduleDeleteButton,
   ScheduleSaveButton,
 } from '@/features/edit-schedule';
+import { SkipOccurrenceButton, skipOccurrenceState } from '@/features/skip-occurrence';
+import {
+  ChecklistItemRow,
+  toggleChecklistItemState,
+} from '@/features/toggle-checklist-item';
 import { Box, Button, Input, Screen, Text } from '@/shared/ui';
 
 import {
   CALENDAR_SCREEN_TEST_IDS,
   CALENDAR_SCREEN_TEXTS,
+  OCCURRENCE_SCREEN_TEXTS,
+  OCCURRENCE_SCREEN_TEST_IDS,
   SCHEDULE_SCREEN_TEST_IDS,
   scheduleScreenState,
   type ScheduleScreenView,
@@ -135,11 +151,30 @@ function ErrorLine({ text }: { readonly text: string | null }) {
  * Подтверждённое значение приходит из снимка и никогда не перезаписывается
  * оптимистично (AD-24): после постановки команды экран перечитывает снимок и
  * показывает «не подтверждено», пока сервер не подтвердит.
+ *
+ * Выбранная дата — тоже эфемерное состояние (AD-41): «какая дата открыта» не
+ * хранится ни в проекции, ни в outbox-строке.
  */
 export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
   const router = useRouter();
   const syncStatus = useNoteSyncStatus();
   const schedule = useNoteSchedule({ noteId, problemCodes: syncStatus.problemCodes });
+
+  /**
+   * Версия локальной проекции: после команды строки и пункты перечитываются.
+   *
+   * Счётчик, а не содержимое БД: экран не сравнивает снимки, он просит
+   * перечитать — ровно так же, как список заметок (AD-41).
+   */
+  const [revision, setRevision] = useState(0);
+  const [selectedOccurrenceId, setSelectedOccurrenceId] = useState<string | null>(null);
+
+  // Снимок синхронизации нужен и строке даты: конфликт ветки occurrence
+  // разрешается той же дверью E6-S6, что и у заметки (AC2, AD-31).
+  const noteSync = useNoteSyncStates({
+    problemCodes: syncStatus.problemCodes,
+    revision,
+  });
 
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<ScheduleForm>(emptyScheduleForm);
@@ -159,6 +194,17 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
     auth: sessionAuth,
     timezone: confirmed === null ? null : confirmed.timezone,
     hasSchedule: confirmed !== null,
+  });
+
+  /**
+   * Пункты чек-листа выбранной даты (E7-S7, AC3, AC4).
+   *
+   * Срез читает строку проекции и документ: для `CHECKLIST` + `RECURRING`
+   * `checked` приходит из overlay, для `ONE_TIME` — из Yjs (AD-20, AD-49).
+   */
+  const checklist = useOccurrenceChecklist({
+    occurrenceId: selectedOccurrenceId,
+    revision,
   });
 
   // Диапазон — эфемерный ввод (AD-41): строки `YYYY-MM-DD` как есть, без
@@ -194,6 +240,19 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
     [validation, confirmed],
   );
 
+  /**
+   * Перечитывание после команды даты (E7-S7, AC1, AD-24).
+   *
+   * Сеть не запрашивается: проекция `occurrences` меняется только
+   * `OCCURRENCE_UPSERT`, поэтому строка честно покажет «не подтверждено», пока
+   * pull не принесёт подтверждение.
+   */
+  const reloadOccurrences = occurrences.reload;
+  const onOccurrenceChanged = useCallback(() => {
+    setRevision((current) => current + 1);
+    reloadOccurrences();
+  }, [reloadOccurrences]);
+
   const view: ScheduleScreenView = scheduleScreenState({
     loading: schedule.loading,
     error: schedule.error,
@@ -204,11 +263,21 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
     // Подсказку формы собирает срез действия: код и путь поля → текст (AD-38).
     formError: describeScheduleFormIssues(issues),
     actionError,
-    mode: 'calendar',
+    mode: selectedOccurrenceId === null ? 'calendar' : 'occurrence',
     calendar: {
       state: occurrences.calendar,
       loading: occurrences.loading,
       error: occurrences.error,
+    },
+    occurrence: {
+      selectedId: selectedOccurrenceId,
+      rows: occurrences.calendar.rows,
+      checklist: {
+        phase: checklist.phase,
+        authority: checklist.authority,
+        rowCount: checklist.rows.length,
+        errorCode: checklist.errorCode,
+      },
     },
   });
 
@@ -263,8 +332,8 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
     setCalendarRange({ from, to });
   }, [setCalendarRange, from, to]);
 
-  // Подсказка по полям — та же строка, что видна в `schedule-error`: второй
-  // поверхности ошибки нет (AD-38). Отдельного текста под формой не заводится.
+  const resolveOccurrence = noteSync.resolve;
+  const selected = view.occurrence?.selected ?? null;
 
   return (
     <Screen testID={SCHEDULE_SCREEN_TEST_IDS.screen}>
@@ -450,6 +519,80 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
                   rowTestID={CALENDAR_SCREEN_TEST_IDS.row}
                   dateTestID={CALENDAR_SCREEN_TEST_IDS.date}
                   todayTestID={CALENDAR_SCREEN_TEST_IDS.today}
+                  renderActions={(row) => (
+                    <Box className="flex-row items-center" gap="sm">
+                      <SkipOccurrenceButton
+                        occurrenceId={row.id}
+                        view={skipOccurrenceState(row)}
+                        skipTestID={OCCURRENCE_SCREEN_TEST_IDS.skip}
+                        restoreTestID={OCCURRENCE_SCREEN_TEST_IDS.restore}
+                        skippedTestID={OCCURRENCE_SCREEN_TEST_IDS.skipped}
+                        unsavedTestID={OCCURRENCE_SCREEN_TEST_IDS.unsaved}
+                        resolveTestID={OCCURRENCE_SCREEN_TEST_IDS.resolve}
+                        onChanged={onOccurrenceChanged}
+                        onResolve={resolveOccurrence}
+                      />
+                      <Button
+                        size="sm"
+                        onPress={() => {
+                          setSelectedOccurrenceId(row.id);
+                        }}
+                        testID={OCCURRENCE_SCREEN_TEST_IDS.select}
+                        accessibilityLabel="Открыть пункты даты"
+                      >
+                        {OCCURRENCE_SCREEN_TEXTS.select}
+                      </Button>
+                    </Box>
+                  )}
+                />
+              ) : null}
+            </Box>
+          )}
+
+          {view.occurrence === null || selected === null ? null : (
+            <Box gap="sm" padding="sm" radius="md" border="subtle" background="surface">
+              <Text variant="label" tone="muted">
+                Пункты
+              </Text>
+
+              {view.occurrence.statusText === null ? null : (
+                <Text variant="caption" tone="muted">
+                  {view.occurrence.statusText}
+                </Text>
+              )}
+
+              {view.occurrence.errorText === null ? null : (
+                <Text variant="caption" tone="danger">
+                  {view.occurrence.errorText}
+                </Text>
+              )}
+
+              {view.occurrence.showChecklistEmpty ? (
+                <Text variant="caption" tone="muted" testID={OCCURRENCE_SCREEN_TEST_IDS.checklist}>
+                  {OCCURRENCE_SCREEN_TEXTS.checklistEmpty}
+                </Text>
+              ) : null}
+
+              {view.occurrence.showChecklist ? (
+                <OccurrenceChecklist
+                  rows={checklist.rows}
+                  listTestID={OCCURRENCE_SCREEN_TEST_IDS.checklist}
+                  renderItem={(row) => (
+                    <ChecklistItemRow
+                      occurrenceId={selected.id}
+                      row={row}
+                      itemIds={checklist.itemIds}
+                      itemTestID={OCCURRENCE_SCREEN_TEST_IDS.checklistItem}
+                      plan={toggleChecklistItemState({
+                        noteType: selected.noteType,
+                        scheduleKind: selected.scheduleKind,
+                        itemId: row.id,
+                        checked: row.checked,
+                        itemIds: checklist.itemIds,
+                      })}
+                      onChanged={onOccurrenceChanged}
+                    />
+                  )}
                 />
               ) : null}
             </Box>

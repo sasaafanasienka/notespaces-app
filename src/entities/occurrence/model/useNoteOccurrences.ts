@@ -28,6 +28,12 @@ import {
   type HttpTransport,
 } from '@/shared/api';
 import { openAppDatabase, type OccurrenceRecord, type SqlDriver } from '@/shared/lib/storage';
+import {
+  readEntitySyncStates,
+  readOccurrenceIntent,
+  type EntitySyncState,
+  type OccurrenceIntent,
+} from '@/shared/lib/sync';
 
 import {
   buildOccurrenceListState,
@@ -92,6 +98,23 @@ export interface NoteOccurrencesControllerDeps {
   }>;
   /** Мгновение для «сегодня»; по умолчанию — системные часы. */
   readonly now?: () => number;
+  /**
+   * Снимок синхронизации по сущностям (E7-S7, AC1, AC2; E6-S6).
+   *
+   * Необязателен: без него строка ничего не утверждает о конфликте. Читается
+   * один раз на перечитывание строк, а не на каждую строку: у драйвера одно
+   * соединение (AD-25).
+   */
+  readonly readSyncStates?: () => Promise<ReadonlyMap<string, EntitySyncState>>;
+  /**
+   * Последнее намерение по occurrence (E7-S7, AC1).
+   *
+   * Читается по идентификаторам уже прочитанных строк: occurrence, которого нет
+   * в проекции, команд не имеет по определению (AD-24).
+   */
+  readonly readIntents?: (
+    occurrenceIds: readonly string[],
+  ) => Promise<ReadonlyMap<string, OccurrenceIntent>>;
 }
 
 /** Контроллер календаря. */
@@ -104,6 +127,15 @@ export interface NoteOccurrencesController {
   refresh(): Promise<void>;
   /** Смена диапазона: новое чтение и новое окно. */
   setRange(range: OccurrenceRange): Promise<void>;
+  /**
+   * Перечитывание проекции без сети и без «первого чтения» (E7-S7, AC1).
+   *
+   * После постановки команды `occurrences` не меняется (AD-24), но намерение и
+   * состояние строки обязаны обновиться. `loading` при этом не поднимается:
+   * иначе список исчезал бы на каждый жест, и строку нельзя было бы даже
+   * увидеть, не говоря о повторном нажатии.
+   */
+  reload(): Promise<void>;
   dispose(): void;
 }
 
@@ -128,6 +160,14 @@ export function createNoteOccurrencesController(
   let loading = true;
   let error: string | null = null;
   let disposed = false;
+  /**
+   * Состояние строк (E7-S7, AC1, AC2).
+   *
+   * Пустые карты — не «проблем нет», а «не читали»: строки при этом не
+   * утверждают ничего лишнего, и прежнее поведение календаря сохраняется.
+   */
+  let syncStates: ReadonlyMap<string, EntitySyncState> = new Map();
+  let intents: ReadonlyMap<string, OccurrenceIntent> = new Map();
 
   const todayOptions: { readonly now?: () => number } =
     deps.now === undefined ? {} : { now: deps.now };
@@ -140,6 +180,8 @@ export function createNoteOccurrencesController(
       today: seriesToday(deps.timezone ?? '', todayOptions),
       windowStatus: windowOf(windowLoading, windowState).phase,
       windowFailure: windowOf(windowLoading, windowState).failure,
+      syncStates,
+      intents,
     });
 
     return {
@@ -163,13 +205,43 @@ export function createNoteOccurrencesController(
   async function readRows(next: OccurrenceRange): Promise<void> {
     if (!isRangeReady(next)) {
       rows = [];
+      syncStates = new Map();
+      intents = new Map();
+
       return;
     }
 
     rows = await deps.read(next);
   }
 
-  async function reload(next: OccurrenceRange): Promise<void> {
+  /**
+   * Читает состояние строк: намерения по id и снимок синхронизации (AC1, AC2).
+   *
+   * Отказ этих чтений не стирает уже прочитанное: строки видны, а состояние
+   * остаётся прежним — показывать «проблем нет» вместо «не прочитали» было бы
+   * ложью о синхронизации.
+   */
+  async function readRowStates(): Promise<void> {
+    if (deps.readSyncStates === undefined && deps.readIntents === undefined) {
+      return;
+    }
+
+    const ids = rows.map((row) => row.id);
+
+    try {
+      if (deps.readIntents !== undefined) {
+        intents = ids.length === 0 ? new Map() : await deps.readIntents(ids);
+      }
+
+      if (deps.readSyncStates !== undefined) {
+        syncStates = await deps.readSyncStates();
+      }
+    } catch {
+      // Состояние — дополнительный слой: его отказ не делает строки пустыми.
+    }
+  }
+
+  async function reloadRange(next: OccurrenceRange): Promise<void> {
     if (disposed) return;
 
     range = next;
@@ -192,6 +264,10 @@ export function createNoteOccurrencesController(
 
     if (disposed) return;
 
+    await readRowStates();
+
+    if (disposed) return;
+
     // Строки из БД опубликованы **до** сети: окно не блокирует экран (AC3).
     emit();
 
@@ -210,6 +286,12 @@ export function createNoteOccurrencesController(
       if (loaded.outcome.kind === 'applied') {
         // Экран читает SQLite после записи: ответ окна в UI не отдаётся (AD-51).
         await readRows(next);
+
+        if (disposed) return;
+
+        // Подтверждённый `status` мог смениться — состояние строк перечитывается
+        // вместе с ними, иначе «пропуск не подтверждён» пережил бы подтверждение.
+        await readRowStates();
       }
     } catch {
       if (disposed) return;
@@ -260,16 +342,49 @@ export function createNoteOccurrencesController(
         error = READ_FAILURE_TEXT;
       }
 
+      if (!disposed) {
+        // Первое чтение тоже показывает состояние строк: «не подтверждено» и
+        // «конфликт» обязаны быть видны без жеста «Обновить» (AC1, AC2).
+        await readRowStates();
+      }
+
       loading = false;
       emit();
     },
 
     refresh(): Promise<void> {
-      return reload(range);
+      return reloadRange(range);
     },
 
     setRange(next: OccurrenceRange): Promise<void> {
-      return reload(next);
+      return reloadRange(next);
+    },
+
+    async reload(): Promise<void> {
+      if (disposed) return;
+
+      error = null;
+
+      try {
+        await readRows(range);
+      } catch {
+        if (disposed) return;
+
+        // Отказ чтения не стирает прочитанное: «дат нет» вместо списка было бы
+        // ложью о проекции.
+        error = READ_FAILURE_TEXT;
+        emit();
+
+        return;
+      }
+
+      if (disposed) return;
+
+      await readRowStates();
+
+      if (disposed) return;
+
+      emit();
     },
 
     dispose(): void {
@@ -367,6 +482,29 @@ export function createAppNoteOccurrencesController(
 
       return { state: window.getState(), outcome };
     },
+    // Состояние строк (E7-S7, AC1, AC2): снимок синхронизации — один на всё
+    // устройство, намерения — по идентификаторам прочитанных строк. Оба чтения
+    // локальные, сети не касаются (AD-24, AD-41).
+    readSyncStates: async () => {
+      const db = await openDatabase();
+
+      return readEntitySyncStates(db.driver);
+    },
+    readIntents: async (occurrenceIds) => {
+      const db = await openDatabase();
+      const intents = new Map<string, OccurrenceIntent>();
+
+      // Последовательные чтения: у драйвера одно соединение (AD-25).
+      for (const occurrenceId of occurrenceIds) {
+        const intent = await readOccurrenceIntent(db.driver, occurrenceId);
+
+        if (intent !== null) {
+          intents.set(occurrenceId, intent);
+        }
+      }
+
+      return intents;
+    },
     ...(input.now === undefined ? {} : { now: input.now }),
   });
 }
@@ -382,12 +520,20 @@ export interface UseNoteOccurrencesOptions extends AppNoteOccurrencesInput {
   readonly revision?: number;
 }
 
-/** Результат хука: представление плюс два действия. */
+/** Результат хука: представление плюс три действия. */
 export interface NoteOccurrencesResult extends NoteOccurrencesView {
-  /** Явное «обновить»: БД, затем окно текущего диапазона. */
+  /** Явное «обновить»: БД, затем окно текущего диапазона (сеть по жесту). */
   refresh: () => void;
   /** Смена диапазона: новое чтение и новый запрос. */
   setRange: (range: OccurrenceRange) => void;
+  /**
+   * Перечитывание проекции без сети (E7-S7).
+   *
+   * Нужно после постановки команды: `occurrences` не меняется до
+   * `OCCURRENCE_UPSERT` (AD-24), а намерение и состояние строки обязаны стать
+   * видимыми сразу.
+   */
+  reload: () => void;
 }
 
 /**
@@ -447,5 +593,9 @@ export function useNoteOccurrences(
     [controller],
   );
 
-  return { ...view, refresh, setRange };
+  const reload = useCallback(() => {
+    void controller.reload();
+  }, [controller]);
+
+  return { ...view, refresh, setRange, reload };
 }

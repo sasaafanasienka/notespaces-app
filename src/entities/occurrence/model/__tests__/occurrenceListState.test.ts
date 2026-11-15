@@ -10,6 +10,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { OccurrenceRecord } from '@/shared/lib/storage';
+import type { EntitySyncState, OccurrenceIntent } from '@/shared/lib/sync';
 
 import {
   buildOccurrenceListState,
@@ -157,5 +158,162 @@ describe('describeOccurrenceStatus: известное переводится, �
 
   it('неизвестное значение показывает как есть', () => {
     expect(describeOccurrenceStatus('POSTPONED')).toBe('POSTPONED');
+  });
+});
+
+describe('состояние строки (E7-S7, AC1, AC2; AD-24, AD-31, AD-38)', () => {
+  const OCCURRENCE_ID = `occ:v1:${SCHEDULE_ID}:1:2026-10-07`;
+  const COMMAND_ID = '01JCOMMAND000000000000000A';
+
+  /** Снимок намерения: для строки важно только `changes.status`. */
+  function intent(status?: string, checklistState?: Record<string, boolean>): OccurrenceIntent {
+    return {
+      commandId: COMMAND_ID,
+      state: 'PENDING',
+      baseVersion: 1,
+      base: {},
+      changes: {
+        ...(status === undefined ? {} : { status: status as never }),
+        ...(checklistState === undefined ? {} : { checklistState }),
+      },
+    };
+  }
+
+  function stateWithRow(
+    syncStates: ReadonlyMap<string, EntitySyncState>,
+    intents: ReadonlyMap<string, OccurrenceIntent> = new Map(),
+  ) {
+    return buildOccurrenceListState(
+      input({
+        rows: [record('2026-10-07')],
+        syncStates,
+        intents,
+      }),
+    );
+  }
+
+  it('без снимков строка не утверждает ничего лишнего', () => {
+    const state = buildOccurrenceListState(input({ rows: [record('2026-10-07')] }));
+    const row = state.rows[0];
+
+    expect(row?.skipped).toBe(false);
+    expect(row?.intentStatus).toBeNull();
+    expect(row?.syncKind).toBe('idle');
+    expect(row?.syncCode).toBeNull();
+    expect(row?.conflictResolvable).toBe(false);
+    expect(row?.conflictCurrentVersion).toBeNull();
+  });
+
+  it('SKIPPED из проекции помечает строку, но не убирает её', () => {
+    const state = buildOccurrenceListState(
+      input({ rows: [record('2026-10-07', { status: 'SKIPPED' })] }),
+    );
+
+    expect(state.rows).toHaveLength(1);
+    expect(state.rows[0]?.skipped).toBe(true);
+    expect(state.rows[0]?.status).toBe('SKIPPED');
+    expect(state.rows[0]?.intentStatus).toBeNull();
+  });
+
+  it('расходящееся намерение показывается отдельно от проекции', () => {
+    const state = stateWithRow(new Map(), new Map([[OCCURRENCE_ID, intent('SKIPPED')]]));
+
+    expect(state.rows[0]?.status).toBe('ACTIVE');
+    expect(state.rows[0]?.intentStatus).toBe('SKIPPED');
+    expect(state.rows[0]?.skipped).toBe(false);
+  });
+
+  it('намерение, совпавшее с проекцией, не выдаётся за неподтверждённый пропуск', () => {
+    const state = stateWithRow(new Map(), new Map([[OCCURRENCE_ID, intent('ACTIVE')]]));
+
+    expect(state.rows[0]?.intentStatus).toBeNull();
+  });
+
+  it('намерение по одному overlay не делает статус неподтверждённым', () => {
+    const state = stateWithRow(
+      new Map(),
+      new Map([[OCCURRENCE_ID, intent(undefined, { '01K8E9J6DGNQ4X2ZH4T7W3C5YM': true })]]),
+    );
+
+    expect(state.rows[0]?.intentStatus).toBeNull();
+  });
+
+  it('конфликт даёт резолюцию и версию с сервера', () => {
+    const conflict: EntitySyncState = {
+      kind: 'conflict',
+      entityId: OCCURRENCE_ID,
+      commandId: COMMAND_ID,
+      type: 'PATCH_OCCURRENCE',
+      conflict: {
+        entityId: OCCURRENCE_ID,
+        currentVersion: 7,
+        fields: [{ path: 'status', base: 'ACTIVE', local: 'SKIPPED', remote: 'ACTIVE' }],
+      },
+      resolution: { resolvable: true },
+    };
+    const state = stateWithRow(new Map([[OCCURRENCE_ID, conflict]]));
+
+    expect(state.rows[0]?.syncKind).toBe('conflict');
+    expect(state.rows[0]?.conflictResolvable).toBe(true);
+    expect(state.rows[0]?.conflictCurrentVersion).toBe(7);
+    // Проекция по-прежнему ACTIVE: конфликт не меняет подтверждённое.
+    expect(state.rows[0]?.status).toBe('ACTIVE');
+  });
+
+  it('неразобранный конфликт не предлагает резолюцию', () => {
+    const conflict: EntitySyncState = {
+      kind: 'conflict',
+      entityId: OCCURRENCE_ID,
+      commandId: COMMAND_ID,
+      type: 'PATCH_OCCURRENCE',
+      conflict: null,
+      resolution: { resolvable: false, reason: 'NOT_PARKED' },
+    };
+    const state = stateWithRow(new Map([[OCCURRENCE_ID, conflict]]));
+
+    expect(state.rows[0]?.syncKind).toBe('conflict');
+    expect(state.rows[0]?.conflictResolvable).toBe(false);
+    expect(state.rows[0]?.conflictCurrentVersion).toBeNull();
+  });
+
+  it('отказ несёт problem.code как есть (AD-38)', () => {
+    const rejected: EntitySyncState = {
+      kind: 'unsaved',
+      entityId: OCCURRENCE_ID,
+      commandId: COMMAND_ID,
+      type: 'PATCH_OCCURRENCE',
+      code: 'VALIDATION_FAILED',
+    };
+    const state = stateWithRow(new Map([[OCCURRENCE_ID, rejected]]));
+
+    expect(state.rows[0]?.syncKind).toBe('unsaved');
+    expect(state.rows[0]?.syncCode).toBe('VALIDATION_FAILED');
+  });
+
+  it('команда в очереди — это ожидание, а не отказ', () => {
+    const pending: EntitySyncState = {
+      kind: 'pending',
+      entityId: OCCURRENCE_ID,
+      commandId: COMMAND_ID,
+      type: 'PATCH_OCCURRENCE',
+    };
+    const state = stateWithRow(new Map([[OCCURRENCE_ID, pending]]));
+
+    expect(state.rows[0]?.syncKind).toBe('pending');
+    expect(state.rows[0]?.syncCode).toBeNull();
+  });
+
+  it('состояние чужой даты не попадает в свою строку', () => {
+    const rejected: EntitySyncState = {
+      kind: 'unsaved',
+      entityId: 'occ:v1:other:1:2026-10-08',
+      commandId: COMMAND_ID,
+      type: 'PATCH_OCCURRENCE',
+      code: 'GONE',
+    };
+    const state = stateWithRow(new Map([['occ:v1:other:1:2026-10-08', rejected]]));
+
+    expect(state.rows[0]?.syncKind).toBe('idle');
+    expect(state.rows[0]?.syncCode).toBeNull();
   });
 });

@@ -70,12 +70,31 @@ export {
   buildOccurrenceListState,
   describeOccurrenceStatus,
   OCCURRENCE_CALENDAR_KINDS,
+  OCCURRENCE_ROW_SYNC_KINDS,
   OCCURRENCE_STATUS_LABELS,
   type OccurrenceCalendarKind,
   type OccurrenceCalendarRow,
   type OccurrenceListInput,
   type OccurrenceListState,
+  type OccurrenceRowSyncKind,
 } from './model/occurrenceListState';
+
+export {
+  createAppOccurrenceChecklistController,
+  createOccurrenceChecklistController,
+  EMPTY_OCCURRENCE_CHECKLIST_VIEW,
+  OCCURRENCE_CHECKLIST_PHASES,
+  useOccurrenceChecklist,
+  type AppOccurrenceChecklistInput,
+  type OccurrenceChecklistController,
+  type OccurrenceChecklistControllerDeps,
+  type OccurrenceChecklistPhase,
+  type OccurrenceChecklistResult,
+  type OccurrenceChecklistView,
+  type OccurrenceDocumentHandle,
+  type OccurrenceDocumentOpener,
+  type UseOccurrenceChecklistOptions,
+} from './model/occurrenceChecklistView';
 
 export {
   createAppNoteOccurrencesController,
@@ -91,5 +110,6 @@ export {
   type UseNoteOccurrencesOptions,
 } from './model/useNoteOccurrences';
 
+export { OccurrenceChecklist, type OccurrenceChecklistProps } from './ui/OccurrenceChecklist';
 export { OccurrenceList, type OccurrenceListProps } from './ui/OccurrenceList';
 export { OccurrenceRow, type OccurrenceRowProps } from './ui/OccurrenceRow';

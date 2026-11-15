@@ -21,7 +21,9 @@
  */
 
 import type {
+  ChecklistAuthority,
   OccurrenceCalendarRow,
+  OccurrenceChecklistPhase,
   OccurrenceListState,
   OccurrenceRange,
   OccurrenceWindowFailure,
@@ -98,13 +100,15 @@ export type ScheduleScreenKind =
   | 'rejected';
 
 /**
- * Режим экрана (E7-S6, AC6).
+ * Режим экрана (E7-S6, E7-S7, AC5).
  *
  * `schedule` — экран расписания (E7-S5), `calendar` — тот же экран с секцией
- * календаря. Режим не меняет решение о расписании: он добавляет к нему
- * календарное представление, чтобы «Назначить» и календарь жили на одном экране.
+ * календаря, `occurrence` — календарь с выбранной датой: у неё появляются
+ * действия строки и секция пунктов чек-листа (E7-S7). Режим не меняет решение о
+ * расписании: он добавляет к нему представление, чтобы «Назначить» и даты жили
+ * на одном экране.
  */
-export type ScheduleScreenMode = 'schedule' | 'calendar';
+export type ScheduleScreenMode = 'schedule' | 'calendar' | 'occurrence';
 
 /**
  * `testID`-контракт календаря (E7-S6, AC7).
@@ -137,6 +141,46 @@ export const CALENDAR_SCREEN_REQUIRED_TEST_IDS: readonly string[] = [
   CALENDAR_SCREEN_TEST_IDS.refresh,
 ];
 
+/**
+ * `testID`-контракт действий occurrence (E7-S7, AC5).
+ *
+ * Тоже отдельный словарь: девять календарных идентификаторов E7-S6 остаются
+ * неизменными, а страница берёт имена из двух словарей — их совпадение
+ * проверяет тест модели, а не глаз.
+ */
+export const OCCURRENCE_SCREEN_TEST_IDS = {
+  skip: 'occurrence-skip',
+  restore: 'occurrence-restore',
+  skipped: 'occurrence-skipped',
+  checklist: 'occurrence-checklist',
+  checklistItem: 'occurrence-checklist-item',
+  unsaved: 'occurrence-unsaved',
+  /** Выбор даты для секции пунктов: без него экран не решает «какая дата». */
+  select: 'occurrence-select',
+  /** Резолюция конфликта ветки occurrence (AC2, AD-31). */
+  resolve: 'occurrence-conflict-resolve',
+} as const;
+
+/**
+ * Обязательные `testID` E7-S7 (AC5): десять имён, из которых шесть — новые.
+ *
+ * Список собран из двух словарей, потому что `occurrence-list`,
+ * `occurrence-row`, `calendar-empty` и `calendar-no-schedule` уже объявлены
+ * календарём E7-S6: второй литерал тех же имён разошёлся бы с разметкой.
+ */
+export const OCCURRENCE_SCREEN_REQUIRED_TEST_IDS: readonly string[] = [
+  CALENDAR_SCREEN_TEST_IDS.list,
+  CALENDAR_SCREEN_TEST_IDS.row,
+  OCCURRENCE_SCREEN_TEST_IDS.skip,
+  OCCURRENCE_SCREEN_TEST_IDS.restore,
+  OCCURRENCE_SCREEN_TEST_IDS.skipped,
+  OCCURRENCE_SCREEN_TEST_IDS.checklist,
+  OCCURRENCE_SCREEN_TEST_IDS.checklistItem,
+  OCCURRENCE_SCREEN_TEST_IDS.unsaved,
+  CALENDAR_SCREEN_TEST_IDS.empty,
+  CALENDAR_SCREEN_TEST_IDS.noSchedule,
+];
+
 /** Вход решателя: снимок, доступность и эфемерное состояние формы. */
 export interface ScheduleScreenInput {
   /** Ещё ни одного чтения не было (первый кадр экрана). */
@@ -164,6 +208,11 @@ export interface ScheduleScreenInput {
   readonly mode?: ScheduleScreenMode;
   /** Модель календаря из `entities/occurrence`; нет — секции нет. */
   readonly calendar?: CalendarScreenInput;
+  /**
+   * Секция выбранной даты (E7-S7, AC5). Нет — режим без выбора даты: секции
+   * пунктов и действий строки на экране не появляется.
+   */
+  readonly occurrence?: OccurrenceSectionInput;
 }
 
 /** Готовое решение секции расписания (без календаря: он приходит режимом). */
@@ -256,11 +305,13 @@ export interface CalendarScreenInput {
   readonly error: string | null;
 }
 
-/** Итог режима: решение расписания плюс решение календаря. */
+/** Итог режима: решение расписания плюс решение календаря и выбранной даты. */
 export type ScheduleScreenView = ScheduleSectionView & {
   readonly mode: ScheduleScreenMode;
   /** `null` — режим `schedule`: календарной секции на экране нет. */
   readonly calendar: CalendarScreenView | null;
+  /** `null` — дата не выбрана: секции пунктов на экране нет (E7-S7). */
+  readonly occurrence: OccurrenceSectionView | null;
 };
 
 /** Тексты состояний: один словарь, а не литералы в JSX (AD-38). */
@@ -485,6 +536,150 @@ export function calendarScreenState(
 }
 
 /**
+ * Тексты секции выбранной даты (E7-S7, AC3, AC5).
+ *
+ * Один словарь, а не литералы в JSX: неизвестный режим и отказ чтения получают
+ * честный текст, а не «пунктов нет» (AD-38). Пустой чек-лист — состояние, а не
+ * ошибка (AC5).
+ */
+export const OCCURRENCE_SCREEN_TEXTS = {
+  loading: 'Читаем пункты…',
+  noOccurrence: 'Выбранной даты ещё нет в проекции — она появится после синхронизации.',
+  checklistEmpty: 'В чек-листе нет пунктов',
+  document: 'Отметки этой заметки хранятся в документе.',
+  unsupported: 'Сервер прислал режим вне контракта — пункты недоступны.',
+  readFailed: 'Не удалось прочитать пункты чек-листа',
+  select: 'Пункты',
+} as const;
+
+/** Состояния секции выбранной даты. */
+export const OCCURRENCE_SECTION_KINDS = [
+  'none',
+  'loading',
+  'ready',
+  'empty',
+  'unsupported',
+  'error',
+] as const;
+
+/** Состояние секции выбранной даты. */
+export type OccurrenceSectionKind = (typeof OCCURRENCE_SECTION_KINDS)[number];
+
+/** Вход секции пунктов: модель `entities/occurrence` без её внутренностей. */
+export interface OccurrenceChecklistSectionInput {
+  readonly phase: OccurrenceChecklistPhase;
+  /** Авторитет `checked`; `null` — значение вне контракта. */
+  readonly authority: ChecklistAuthority | null;
+  readonly rowCount: number;
+  /** Код отказа чтения как есть (AD-38); `null` — отказа нет. */
+  readonly errorCode: string | null;
+}
+
+/** Вход секции выбранной даты. */
+export interface OccurrenceSectionInput {
+  /** Выбранная дата; `null` — календарь без выбора. */
+  readonly selectedId: string | null;
+  readonly rows: readonly OccurrenceCalendarRow[];
+  /** Модель пунктов; `null` — секции ещё нет (хук не подключён). */
+  readonly checklist: OccurrenceChecklistSectionInput | null;
+}
+
+/**
+ * Готовое решение секции выбранной даты.
+ *
+ * `documentMode` — не «переключатель выключен в JSX», а факт модели: `checked`
+ * авторитетен в документе, overlay не участвует (AD-20, AD-49), и срез действия
+ * получает ровно это значение для типизированного отказа.
+ */
+export interface OccurrenceSectionView {
+  readonly kind: OccurrenceSectionKind;
+  readonly selectedId: string | null;
+  readonly selected: OccurrenceCalendarRow | null;
+  readonly showChecklist: boolean;
+  readonly showChecklistEmpty: boolean;
+  readonly documentMode: boolean;
+  readonly overlayAllowed: boolean;
+  readonly statusText: string | null;
+  readonly errorText: string | null;
+}
+
+/**
+ * Решает, что видно у выбранной даты (E7-S7, AC3, AC5).
+ *
+ * Порядок: дата не выбрана → даты нет в проекции → чтение пунктов → отказ чтения
+ * → значение вне контракта → готовые строки (в том числе пустой чек-лист).
+ * Пустой чек-лист остаётся состоянием, а не отказом: пунктов может не быть
+ * вовсе, и это не ошибка (AC5).
+ */
+export function occurrenceScreenState(
+  input: OccurrenceSectionInput,
+): OccurrenceSectionView {
+  const empty = {
+    selectedId: input.selectedId,
+    selected: null,
+    showChecklist: false,
+    showChecklistEmpty: false,
+    documentMode: false,
+    overlayAllowed: false,
+    statusText: null,
+    errorText: null,
+  } as const;
+
+  if (input.selectedId === null) {
+    return { ...empty, kind: 'none' };
+  }
+
+  const selected = input.rows.find((row) => row.id === input.selectedId) ?? null;
+
+  if (selected === null) {
+    return {
+      ...empty,
+      kind: 'empty',
+      statusText: OCCURRENCE_SCREEN_TEXTS.noOccurrence,
+    };
+  }
+
+  const base = { ...empty, selected } as const;
+  const checklist = input.checklist;
+
+  if (checklist === null || checklist.phase === 'idle') {
+    return { ...base, kind: 'none' };
+  }
+
+  if (checklist.phase === 'loading') {
+    return { ...base, kind: 'loading', statusText: OCCURRENCE_SCREEN_TEXTS.loading };
+  }
+
+  if (checklist.phase === 'error') {
+    return {
+      ...base,
+      kind: 'error',
+      errorText: OCCURRENCE_SCREEN_TEXTS.readFailed,
+    };
+  }
+
+  if (checklist.phase === 'unsupported' || checklist.authority === null) {
+    return {
+      ...base,
+      kind: 'unsupported',
+      statusText: OCCURRENCE_SCREEN_TEXTS.unsupported,
+    };
+  }
+
+  const documentMode = checklist.authority === 'document';
+
+  return {
+    ...base,
+    kind: 'ready',
+    showChecklist: checklist.rowCount > 0,
+    showChecklistEmpty: checklist.rowCount === 0,
+    documentMode,
+    overlayAllowed: !documentMode,
+    statusText: documentMode ? OCCURRENCE_SCREEN_TEXTS.document : null,
+  };
+}
+
+/**
  * Решает, что видно на экране (AC4, AC5).
  *
  * Порядок старшинства: отказ чтения → загрузка → состояние расписания. Форма
@@ -496,7 +691,8 @@ export function calendarScreenState(
  * дала бы второй конфликт на собственное действие. Сначала резолюция (AD-31).
  *
  * С E7-S6 у решения есть режим: `calendar` добавляет к нему календарную секцию,
- * не меняя решения о расписании (AC6).
+ * не меняя решения о расписании (AC6). С E7-S7 режим `occurrence` добавляет
+ * секцию выбранной даты: пункты чек-листа и действия строки (AC5).
  */
 export function scheduleScreenState(input: ScheduleScreenInput): ScheduleScreenView {
   return {
@@ -504,6 +700,8 @@ export function scheduleScreenState(input: ScheduleScreenInput): ScheduleScreenV
     mode: input.mode ?? 'schedule',
     calendar:
       input.calendar === undefined ? null : calendarScreenState(input.calendar),
+    occurrence:
+      input.occurrence === undefined ? null : occurrenceScreenState(input.occurrence),
   };
 }
 

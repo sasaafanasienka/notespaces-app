@@ -5,8 +5,11 @@
  * документа: `checked` **не** читается вовсе — для `CHECKLIST` + `RECURRING` он
  * авторитетен только в overlay occurrence (AD-20, AD-49), и читатель, который
  * вернул бы ещё и его, дал бы второму источнику правды повод существовать.
- * Добавления, удаления и переименования пунктов здесь нет: R6 вне объёма, и
- * записывать в `items` этот модуль не имеет права ни при каком исходе.
+ * Парный ридер `readChecklistItemsWithChecked` (E7-S7) — исключение с обратной
+ * стороны: он нужен там, где `checked` **и** авторитетен (`ONE_TIME` и заметка
+ * без расписания), а путь overlay его не зовёт. Добавления, удаления и
+ * переименования пунктов здесь нет: R6 вне объёма, и записывать в `items` этот
+ * модуль не имеет права ни при каком исходе.
  *
  * Почему элемент без строкового ULID `id` отменяет весь список, а не «пропускается».
  * Пункт без идентификатора нельзя ни показать (нечем отметить), ни переключить, а
@@ -80,18 +83,62 @@ export interface ChecklistItem {
 }
 
 /**
+ * Пункт вместе с `checked` из документа (E7-S7, AC3; AD-20, AD-49).
+ *
+ * Отдельный тип, а не необязательное поле `ChecklistItem`: вызывающий обязан
+ * выбрать режим авторитета **до** чтения, иначе `checked` попал бы на путь, где
+ * авторитетен overlay, и документ стал бы вторым источником правды (AD-20).
+ */
+export interface ChecklistItemWithChecked extends ChecklistItem {
+  /** `checked` из Yjs: авторитетен только при `document`-режиме (AD-49). */
+  readonly checked: boolean;
+}
+
+/**
  * Пункты чек-листа в порядке документа (AC5).
  *
  * Пустой список — документ без корня `items`, пустой массив или не-`CHECKLIST`
  * документ: функция ничего не создаёт и не пишет.
  */
 export function readChecklistItems(doc: Y.Doc): readonly ChecklistItem[] {
+  // Ровно `{ id, text }`: ключ `checked` не появляется в результате даже как
+  // `undefined` — иначе вызывающий увидел бы поле, которого для recurring нет
+  // (AD-20), и второй источник правды появился бы по неосторожности.
+  return readItems(doc, false).map((item) => ({ id: item.id, text: item.text }));
+}
+
+/**
+ * Пункты чек-листа вместе с `checked` из документа (E7-S7, AC3; AD-20, AD-49).
+ *
+ * Зачем парный ридер, а не поле в `readChecklistItems`. Для `CHECKLIST` с
+ * `RECURRING`-расписанием авторитетен overlay occurrence, и `checked` в Yjs не
+ * читается вовсе; но для `ONE_TIME` и для заметки без расписания авторитетен
+ * именно `checked` (AD-49), и показать его без этого чтения нечем. Выбор режима
+ * делает вызывающий: путь overlay эту функцию не зовёт, поэтому документ не
+ * становится вторым источником правды, а правило AD-20 проверяется статически
+ * (`occurrenceBoundary`).
+ *
+ * Порядок, отказы и запрет записи — те же, что у `readChecklistItems`: один обход
+ * и один набор проверок на два чтения, второй схемы элемента не появляется.
+ */
+export function readChecklistItemsWithChecked(
+  doc: Y.Doc,
+): readonly ChecklistItemWithChecked[] {
+  return readItems(doc, true).map((item) => ({
+    id: item.id,
+    text: item.text,
+    checked: item.checked === true,
+  }));
+}
+
+/** Общий обход `items`: единственное место разбора формы пункта (AC5). */
+function readItems(doc: Y.Doc, withChecked: boolean): ChecklistItemWithChecked[] {
   if (!doc.share.has(CHECKLIST_ROOT)) {
     return [];
   }
 
   const array = doc.getArray<unknown>(CHECKLIST_ROOT);
-  const items: ChecklistItem[] = [];
+  const items: ChecklistItemWithChecked[] = [];
   const seen = new Set<string>();
 
   for (const [index, entry] of array.toArray().entries()) {
@@ -122,7 +169,14 @@ export function readChecklistItems(doc: Y.Doc): readonly ChecklistItem[] {
 
     const text = entry.get('text') as unknown;
 
-    items.push({ id, text: typeof text === 'string' ? text : '' });
+    items.push({
+      id,
+      text: typeof text === 'string' ? text : '',
+      // В overlay-режиме поле не читается вовсе: вызов `get` стоит только в
+      // ветке `document`-авторитета, и «прочитать, чтобы выбросить» не
+      // появляется даже как привычка.
+      checked: withChecked ? entry.get('checked') === true : false,
+    });
   }
 
   return items;

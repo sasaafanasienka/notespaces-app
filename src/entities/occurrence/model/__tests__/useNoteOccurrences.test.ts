@@ -16,6 +16,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { OccurrenceRecord } from '@/shared/lib/storage';
+import type { EntitySyncState, OccurrenceIntent } from '@/shared/lib/sync';
 
 import type { OccurrenceRange } from '../occurrenceRange';
 import type {
@@ -270,5 +271,143 @@ describe('окно не блокирует экран (AC3)', () => {
     expect(loads).toEqual([]);
     expect(controller.getView().calendar.rows).toEqual([]);
     expect(controller.getView().calendar.rangeReady).toBe(false);
+  });
+});
+
+describe('состояние строк (E7-S7, AC1, AC2; AD-24, AD-31)', () => {
+  const ROW = record('2026-10-07');
+  const INTENT: OccurrenceIntent = {
+    commandId: '01JCOMMAND000000000000000A',
+    state: 'PENDING',
+    baseVersion: 1,
+    base: { status: 'ACTIVE' },
+    changes: { status: 'SKIPPED' },
+  };
+  const REJECTED: EntitySyncState = {
+    kind: 'unsaved',
+    entityId: ROW.id,
+    commandId: '01JCOMMAND000000000000000B',
+    type: 'PATCH_OCCURRENCE',
+    code: 'VALIDATION_FAILED',
+  };
+
+  it('читает намерения и снимок синхронизации по прочитанным строкам', async () => {
+    const asked: string[][] = [];
+
+    const { controller } = makeController({
+      read: async () => [ROW],
+      readIntents: async (occurrenceIds) => {
+        asked.push([...occurrenceIds]);
+
+        return new Map([[ROW.id, INTENT]]);
+      },
+      readSyncStates: async () => new Map([[ROW.id, REJECTED]]),
+    });
+
+    await controller.open();
+
+    expect(asked).toEqual([[ROW.id]]);
+
+    const row = controller.getView().calendar.rows[0];
+
+    expect(row?.status).toBe('ACTIVE');
+    // Намерение видно отдельно от подтверждённого (AC1).
+    expect(row?.intentStatus).toBe('SKIPPED');
+    expect(row?.syncKind).toBe('unsaved');
+    expect(row?.syncCode).toBe('VALIDATION_FAILED');
+  });
+
+  it('без портов состояние не выдумывается: строка остаётся нейтральной', async () => {
+    const { controller } = makeController({ read: async () => [ROW] });
+
+    await controller.open();
+
+    const row = controller.getView().calendar.rows[0];
+
+    expect(row?.intentStatus).toBeNull();
+    expect(row?.syncKind).toBe('idle');
+    expect(row?.syncCode).toBeNull();
+  });
+
+  it('отказ чтения состояния не стирает строки', async () => {
+    const { controller } = makeController({
+      read: async () => [ROW],
+      readIntents: async () => {
+        throw new Error('boom');
+      },
+      readSyncStates: async () => {
+        throw new Error('boom');
+      },
+    });
+
+    await controller.open();
+
+    const view = controller.getView();
+
+    expect(view.calendar.rows).toHaveLength(1);
+    expect(view.error).toBeNull();
+    expect(view.calendar.rows[0]?.intentStatus).toBeNull();
+  });
+
+  it('пустой диапазон не зовёт порты намерений', async () => {
+    let asked = 0;
+
+    const { controller } = makeController({
+      read: async () => [],
+      readIntents: async () => {
+        asked += 1;
+
+        return new Map();
+      },
+    });
+
+    await controller.open();
+
+    expect(asked).toBe(0);
+  });
+});
+
+describe('перечитывание без сети (E7-S7, AC1; AD-24)', () => {
+  it('reload обновляет строки и состояние, не показывая «первое чтение»', async () => {
+    let rows: readonly OccurrenceRecord[] = [record('2026-10-07')];
+    let intents = new Map<string, OccurrenceIntent>();
+    const loads: OccurrenceRange[] = [];
+
+    const { controller } = makeController({
+      read: async () => rows,
+      load: async (range) => {
+        loads.push(range);
+
+        return APPLIED;
+      },
+      readIntents: async () => intents,
+      readSyncStates: async () => new Map(),
+    });
+
+    await controller.open();
+    expect(controller.getView().loading).toBe(false);
+
+    // Проекция не меняется (AD-24), но намерение уже есть.
+    intents = new Map([[record('2026-10-07').id, {
+      commandId: '01JCOMMAND000000000000000A',
+      state: 'PENDING',
+      baseVersion: 1,
+      base: { status: 'ACTIVE' },
+      changes: { status: 'SKIPPED' },
+    } satisfies OccurrenceIntent]]);
+
+    const pending = controller.reload();
+
+    // Экран остаётся в режиме «готово»: список не исчезает на время чтения.
+    expect(controller.getView().loading).toBe(false);
+
+    await pending;
+
+    expect(controller.getView().loading).toBe(false);
+    expect(controller.getView().calendar.rows[0]?.intentStatus).toBe('SKIPPED');
+    // И сети нет: reload — только проекция.
+    expect(loads).toEqual([]);
+
+    rows = [];
   });
 });

@@ -1,0 +1,80 @@
+﻿E7-S7 — evidence: gates (2026-11-15, Windows PowerShell 5.1)
+baseline_commit: c3d9d086c4f706db589af054a667e0d3e17197de
+
+== npx tsc --noEmit ==
+exit=0
+
+== npx oxlint ==
+exit=0
+Found 0 warnings and 0 errors.
+Finished in 29ms on 483 files with 97 rules using 20 threads.
+
+== npx steiger ./src ==
+exit=0
+√ No problems found!
+
+== npx vitest run ==
+exit=0
+ Test Files  184 passed (184)
+      Tests  2265 passed (2265)
+   Duration  10.18s (tests 62%, import 22%, transform 9%, setup 5%, worker 2%)
+
+== npx vitest run src/features/skip-occurrence ==
+exit=0
+      Tests  16 passed (16)
+   Duration  525ms (transform 46%, import 30%, tests 20%, setup 2%, worker 1%)
+
+== npx vitest run src/features/toggle-checklist-item ==
+exit=0
+      Tests  12 passed (12)
+   Duration  505ms (transform 46%, import 30%, tests 20%, setup 3%, worker 1%)
+
+== npx vitest run src/entities/occurrence ==
+exit=0
+      Tests  91 passed (91)
+   Duration  775ms (transform 40%, import 32%, tests 22%, setup 4%, worker 2%)
+
+== npx vitest run src/pages/note-schedule ==
+exit=0
+      Tests  48 passed (48)
+   Duration  183ms (setup 27%, tests 24%, transform 19%, import 16%, worker 13%)
+
+== npx vitest run src/test/__tests__/occurrenceBoundary.test.ts ==
+exit=0
+      Tests  27 passed (27)
+   Duration  201ms (tests 62%, setup 15%, transform 10%, import 7%, worker 6%)
+
+== npm run ci ==
+exit=0
+Found 0 warnings and 0 errors.
+√ No problems found!
+ Test Files  184 passed (184)
+      Tests  2265 passed (2265)
+   Duration  12.03s (tests 60%, import 22%, transform 11%, setup 5%, worker 2%)
+
+== guard: overlay does not touch Yjs (story form) ==
+exit=0 matches=0
+NOTE: PS 5.1 treats a bare directory in -Path as no file, so the literal command scans nothing;
+the meaningful recursive equivalent is the static guard in src/test/__tests__/occurrenceBoundary.test.ts
+('overlay не пишет в Yjs'), which scans production files only and passes.
+
+== guard: toggle model mentions the command bytes ==
+exit=0 matches=4
+
+== guard: page markup testIDs ==
+page literals matches=0: литералы testID живут в одном словаре
+(src/pages/note-schedule/model/scheduleScreenState.ts), как и в E7-S6, а страница
+передаёт ключи OCCURRENCE_SCREEN_TEST_IDS.*
+dictionary matches=19 (десять имён AC5 и объявления словарей)
+page OCCURRENCE_SCREEN_TEST_IDS.* references=9 (skip, restore, skipped, unsaved,
+resolve, select, checklist, checklistItem)
+regex of the story по файлу страницы даёт 0 by construction — отклонение названо в
+отчёте: литерал в JSX разошёлся бы со стражем (прецедент E7-S6, AC7).
+
+== guard: layers in new slices ==
+story form matches=0 (same PS 5.1 directory semantics as above)
+recursive kit/hex/StyleSheet matches=0
+recursive shared/lib in pages matches=0
+
+== boundary diff ==
+(both empty above = no diff)

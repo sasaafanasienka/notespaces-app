@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Модель overlay чек-листа occurrence (E7-S4, AC4, AC6; AD-20, AD-49).
  *
  * Что доказывается без базы, сети и Yjs (модель чистая):
@@ -16,7 +16,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 
-import { readChecklistItems } from '@/shared/lib/content';
+import { readChecklistItems, readChecklistItemsWithChecked } from '@/shared/lib/content';
 
 import {
   nextChecklistState,
@@ -233,6 +233,100 @@ describe('авторитет на настоящем документе (AC4; AD
           mode: oneTime ?? 'overlay',
         }).map((row) => row.checked),
       ).toEqual([false, true, true]);
+    } finally {
+      doc.destroy();
+    }
+  });
+});
+
+describe('checked документа читается только там, где он авторитетен (E7-S7, AC3; AD-20, AD-49)', () => {
+  function documentWithCheckedItems(): Y.Doc {
+    const doc = new Y.Doc();
+    const meta = doc.getMap('meta');
+    meta.set('schemaVersion', 1);
+    meta.set('noteType', 'CHECKLIST');
+    doc.getText('title');
+
+    const items = doc.getArray<Y.Map<unknown>>('items');
+
+    for (const [id, text, checked] of [
+      [ITEM_A, 'A', true],
+      [ITEM_B, 'B', false],
+      [ITEM_C, 'C', false],
+    ] as const) {
+      const item = new Y.Map<unknown>();
+      item.set('id', id);
+      item.set('text', text);
+      item.set('checked', checked);
+      items.push([item]);
+    }
+
+    return doc;
+  }
+
+  it('парный ридер возвращает checked, а обычный — нет', () => {
+    const doc = documentWithCheckedItems();
+
+    try {
+      expect(readChecklistItems(doc)).toEqual([
+        { id: ITEM_A, text: 'A' },
+        { id: ITEM_B, text: 'B' },
+        { id: ITEM_C, text: 'C' },
+      ]);
+
+      expect(readChecklistItemsWithChecked(doc)).toEqual([
+        { id: ITEM_A, text: 'A', checked: true },
+        { id: ITEM_B, text: 'B', checked: false },
+        { id: ITEM_C, text: 'C', checked: false },
+      ]);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('для ONE_TIME строки берут checked из документа, overlay игнорируется', () => {
+    const doc = documentWithCheckedItems();
+
+    try {
+      const items = readChecklistItemsWithChecked(doc);
+      const authority = resolveChecklistAuthority('CHECKLIST', 'ONE_TIME');
+
+      expect(authority).toBe('document');
+      expect(
+        resolveOccurrenceChecklist({
+          items,
+          // Overlay передан намеренно: в режиме документа он не показывается.
+          overlay: { [ITEM_A]: false, [ITEM_B]: true },
+          mode: authority ?? 'overlay',
+        }),
+      ).toEqual([
+        { id: ITEM_A, text: 'A', checked: true },
+        { id: ITEM_B, text: 'B', checked: false },
+        { id: ITEM_C, text: 'C', checked: false },
+      ]);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('для recurring тот же документ читается без checked: overlay авторитетен', () => {
+    const doc = documentWithCheckedItems();
+
+    try {
+      const authority = resolveChecklistAuthority('CHECKLIST', 'RECURRING');
+
+      expect(authority).toBe('overlay');
+      expect(
+        resolveOccurrenceChecklist({
+          items: readChecklistItems(doc),
+          overlay: { [ITEM_B]: true },
+          mode: authority ?? 'document',
+        }),
+      ).toEqual([
+        { id: ITEM_A, text: 'A', checked: false },
+        { id: ITEM_B, text: 'B', checked: true },
+        { id: ITEM_C, text: 'C', checked: false },
+      ]);
     } finally {
       doc.destroy();
     }

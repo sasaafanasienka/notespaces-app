@@ -11,6 +11,8 @@
  * словарь в сущности разошёлся бы с ней.
  */
 
+import type { ReactNode } from 'react';
+
 import { Box, Text } from '@/shared/ui';
 
 import { describeOccurrenceStatus, type OccurrenceCalendarRow } from '../model/occurrenceListState';
@@ -23,6 +25,12 @@ export type OccurrenceRowProps = {
   readonly dateTestID: string;
   /** `testID` пометки «сегодня». */
   readonly todayTestID: string;
+  /**
+   * Действия строки (E7-S7): кнопки «Пропустить»/«Вернуть» и пометки приходят
+   * слотом от страницы. Сущность не импортирует `features` (AD-50), а второй
+   * набор кнопок в ней разошёлся бы со срезом действия.
+   */
+  readonly actions?: ReactNode;
 };
 
 export function OccurrenceRow({
@@ -30,6 +38,7 @@ export function OccurrenceRow({
   rowTestID,
   dateTestID,
   todayTestID,
+  actions,
 }: OccurrenceRowProps) {
   return (
     <Box
@@ -51,9 +60,12 @@ export function OccurrenceRow({
           </Text>
         ) : null}
       </Box>
-      <Text variant="caption" tone="muted" accessibilityLabel={describeOccurrenceStatus(row.status)}>
-        {describeOccurrenceStatus(row.status)}
-      </Text>
+      <Box className="flex-row items-center" gap="sm">
+        <Text variant="caption" tone="muted" accessibilityLabel={describeOccurrenceStatus(row.status)}>
+          {describeOccurrenceStatus(row.status)}
+        </Text>
+        {actions}
+      </Box>
     </Box>
   );
 }

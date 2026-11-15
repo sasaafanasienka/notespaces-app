@@ -8,7 +8,13 @@
  *
  * Прокрутка — на странице: этот компонент не создаёт своего скролла, чтобы
  * вложенный `ScrollView` не отобрал жест у экрана.
+ *
+ * С E7-S7 у строки есть слот действий: кнопки пропуска/возврата принадлежат
+ * срезу действия, и список только передаёт их в разметку строки — без импорта
+ * `features` из сущности (AD-50).
  */
+
+import type { ReactNode } from 'react';
 
 import { Box } from '@/shared/ui';
 
@@ -25,6 +31,8 @@ export type OccurrenceListProps = {
   readonly dateTestID: string;
   /** `testID` пометки «сегодня». */
   readonly todayTestID: string;
+  /** Действия строки (E7-S7): приходят от страницы готовым узлом. */
+  readonly renderActions?: (row: OccurrenceCalendarRow) => ReactNode;
 };
 
 export function OccurrenceList({
@@ -33,6 +41,7 @@ export function OccurrenceList({
   rowTestID,
   dateTestID,
   todayTestID,
+  renderActions,
 }: OccurrenceListProps) {
   return (
     <Box gap="sm" testID={listTestID}>
@@ -43,6 +52,7 @@ export function OccurrenceList({
           rowTestID={rowTestID}
           dateTestID={dateTestID}
           todayTestID={todayTestID}
+          {...(renderActions === undefined ? {} : { actions: renderActions(row) })}
         />
       ))}
     </Box>

@@ -232,13 +232,21 @@ describe('слои и стили (AC5; AD-50, AD-52, AD-53)', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('страница берёт действия и поля из публичного API среза', () => {
+  it('страница берёт действия и поля из публичного API срезов', () => {
     const page = read(join(PAGE, 'ui', 'NoteSchedulePage.tsx'));
     const specifiers = importsOf(page);
     const featureImports = specifiers.filter((specifier) => specifier.includes('features/'));
 
-    expect(featureImports).toEqual(['@/features/edit-schedule']);
+    // E7-S7 добавил два действия пользователя (пропуск даты и отметка пункта), и
+    // страница композирует их так же, как `edit-schedule` (AD-50): ровно один
+    // срез на жест, без импорта движка и без чтения outbox со страницы.
+    expect(featureImports).toEqual([
+      '@/features/edit-schedule',
+      '@/features/skip-occurrence',
+      '@/features/toggle-checklist-item',
+    ]);
     expect(specifiers).toContain('@/entities/schedule');
+    expect(specifiers).toContain('@/entities/occurrence');
   });
 
   it('ни кит, ни hex, ни StyleSheet.create не появляются вне shared/ui', () => {

@@ -1,8 +1,8 @@
----
+﻿---
 story: E7-S7
 epic: E7
 title: "Пропуск occurrence и overlay чек-листа: ACTIVE/SKIPPED и отметки без правки документа"
-status: ready
+status: done
 baseline_commit: 1b53b7824c724137cc35e771d8a0ec1c3ebc564b
 depends_on: [E7-S4, E7-S6]
 ad: [AD-20, AD-41, AD-46, AD-49, AD-50, AD-52, AD-53]
@@ -219,18 +219,108 @@ Q16-хвоста — отдельная работа перед нативным
 
 ## Задачи (чеклист)
 
-- [ ] `features/skip-occurrence`: одно действие — одна команда; состояния `pending|unsaved|conflict|rejected|gone`.
-- [ ] `features/toggle-checklist-item`: overlay-путь для recurring, `checked`-путь для `ONE_TIME` и без
+- [x] `features/skip-occurrence`: одно действие — одна команда; состояния `pending|unsaved|conflict|rejected|gone`.
+- [x] `features/toggle-checklist-item`: overlay-путь для recurring, `checked`-путь для `ONE_TIME` и без
       расписания; `OCCURRENCE_OVERLAY_FORBIDDEN`.
-- [ ] `entities/occurrence/ui/OccurrenceChecklist.tsx`: строки из документа, `checked` из overlay, `testID`.
-- [ ] `occurrenceListState`: `skipped`, `unsaved`, `conflict` из публичного снимка сущности.
-- [ ] `scheduleScreenState`: режимы `calendar|occurrence`; `calendar-empty`/`calendar-no-schedule`.
-- [ ] Разметка страницы: `occurrence-skip`, `occurrence-restore`, `occurrence-skipped`, `occurrence-unsaved`.
-- [ ] Тест «переключение пункта не создаёт `yjs_updates` и не меняет документ» (настоящий документ).
-- [ ] Тест «`ONE_TIME` показывает `checked` из Yjs, overlay не участвует».
-- [ ] Тест «мёртвый ключ overlay не создаёт строку», «новый пункт — `false` без записи».
-- [ ] `steiger.config.ts`: точечные исключения для двух новых `features/*` с причиной.
-- [ ] Статический страж разметки и границ; без контента в логах.
-- [ ] Гейты 0; границы без diff. Коммит `feat(E7-S7): …` делает разработчик стори.
+- [x] `entities/occurrence/ui/OccurrenceChecklist.tsx`: строки из документа, `checked` из overlay, `testID`.
+- [x] `occurrenceListState`: `skipped`, `unsaved`, `conflict` из публичного снимка сущности.
+- [x] `scheduleScreenState`: режимы `calendar|occurrence`; `calendar-empty`/`calendar-no-schedule`.
+- [x] Разметка страницы: `occurrence-skip`, `occurrence-restore`, `occurrence-skipped`, `occurrence-unsaved`.
+- [x] Тест «переключение пункта не создаёт `yjs_updates` и не меняет документ» (настоящий документ).
+- [x] Тест «`ONE_TIME` показывает `checked` из Yjs, overlay не участвует».
+- [x] Тест «мёртвый ключ overlay не создаёт строку», «новый пункт — `false` без записи».
+- [x] `steiger.config.ts`: точечные исключения для двух новых `features/*` с причиной.
+- [x] Статический страж разметки и границ; без контента в логах.
+- [x] Гейты 0; границы без diff. Коммит `feat(E7-S7): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+### Что изменено
+
+Пользователь пропускает дату и возвращает её, отмечает пункты чек-листа **для конкретной даты** — и ни одна из
+этих правок не попадает ни в occurrences, ни в Yjs.
+
+- **src/shared/lib/content/checklist/read.ts** — парный eadChecklistItemsWithChecked поверх того же обхода:
+  checked читается только там, где авторитетен документ (ONE_TIME, заметка без расписания). eadChecklistItems
+  не изменился (ровно { id, text }); экспорт — content/index.ts.
+- **src/entities/occurrence/model/occurrenceListState.ts** — строка состояния: skipped, intentStatus,
+  syncKind, syncCode, conflictResolvable, conflictCurrentVersion; вход — необязательные syncStates/intents
+  из публичных снимков. status остаётся значением проекции.
+- **src/entities/occurrence/model/useNoteOccurrences.ts** — намерения по id прочитанных строк + один снимок
+  eadEntitySyncStates; новые порты необязательны (прежние тесты не переписаны); добавлен eload() —
+  перечитывание проекции без сети и без поднятия «первого чтения».
+- **src/entities/occurrence/model/occurrenceChecklistView.ts** (новый) — секция пунктов: строка проекции,
+  документ через openNoteDocument, режим авторитета, строки esolveOccurrenceChecklist, itemIds, пустое
+  состояние, типизированный отказ чтения, отброс ответа, обогнанного новым выбором даты. Путь overlay зовёт ридер
+  **без** checked.
+- **src/entities/occurrence/ui/OccurrenceChecklist.tsx** (новый) — контейнер occurrence-checklist со слотом
+  ряда; OccurrenceList/OccurrenceRow получили слот действий строки.
+- **src/features/skip-occurrence** (новый срез) — skipOccurrenceState (idle|pending|conflict|rejected|gone,
+  «Пропустить»/«Вернуть», тексты, problem.code как есть) и skipOccurrenceAction через setOccurrenceStatus;
+  кнопка с пометками occurrence-skipped/occurrence-unsaved, резолюцией конфликта и usy.
+- **src/features/toggle-checklist-item** (новый срез) — 	oggleChecklistItemState
+  (overlay/document/unsupported, OCCURRENCE_OVERLAY_FORBIDDEN/OCCURRENCE_UNKNOWN_ITEM,
+  problemCode = VALIDATION_FAILED) и 	oggleChecklistItemAction через 	oggleOccurrenceItem; ряд пункта с
+  отказом вместо тихой записи в документ.
+- **src/pages/note-schedule** — режим occurrence, словарь OCCURRENCE_SCREEN_TEST_IDS (6 новых имён),
+  OCCURRENCE_SCREEN_REQUIRED_TEST_IDS (10 имён AC5), чистая occurrenceScreenState; на экране — выбор даты,
+  кнопки пропуска/возврата, секция пунктов.
+- **steiger.config.ts** — точечное sd/insignificant-slice: off на два новых eatures/* с причиной;
+  local/pages-no-shared-lib не ослаблен.
+- **Тесты.** Новые: skipOccurrenceState.test.ts (16), 	oggleChecklistItemState.test.ts (12),
+  occurrenceChecklistView.test.ts (12), occurrenceScreenState.test.ts (17). Дополнены:
+  occurrenceListState.test.ts (+10), occurrenceChecklist.test.ts (+3), useNoteOccurrences.test.ts (+5),
+  occurrenceBoundary.test.ts (+9). Команды проверены на настоящей SQLite и настоящем Y.Doc.
+
+### Переписанные старые ожидания (все названы)
+
+1. pages/note-schedule/model/__tests__/calendarScreenState.test.ts — литерал строки календаря получил шесть
+   новых полей E7-S7; ожидания календаря не менялись (это фикстура формы строки).
+2. src/test/__tests__/scheduleBoundary.test.ts — «страница импортирует ровно один срез действий» заменено
+   списком трёх (edit-schedule, skip-occurrence, 	oggle-checklist-item) плюс проверка импорта
+   @/entities/occurrence: страница композирует действия, как и раньше; правило «только публичные API» сохранено.
+3. entities/occurrence/model/__tests__/occurrenceChecklist.test.ts — изменена только строка импорта (добавлен
+   парный ридер), утверждения прежних тестов не тронуты.
+
+### Числа гейтов (2026-11-15, все exit 0)
+
+
+px tsc --noEmit — 0; 
+px oxlint — «Found 0 warnings and 0 errors» (483 файла); 
+px steiger ./src —
+«No problems found»; 
+px vitest run src/features/skip-occurrence — 16; …/toggle-checklist-item — 12;
+src/entities/occurrence — 91; src/pages/note-schedule — 48; occurrenceBoundary — 27; 
+px vitest run —
+**184 файла / 2265 тестов**; 
+pm run ci — 0. Границы (contracts, спина, 	ransport.ts, src/protocol,
+package.json) — без diff. Evidence: evidence/E7-S7-occurrence-skip-overlay-gates.txt.
+
+### Отклонения
+
+1. **eadChecklistItemsWithChecked появился в контентном слое** — AD-49 требует читать checked из Yjs там, где
+   он авторитетен; E7-S4 намеренно не отдавал его. eadChecklistItems не изменился, путь overlay зовёт только его.
+2. **Литералы 	estID живут в словаре**, а не в JSX (прецедент E7-S6): Select-String стори по файлу страницы
+   ищет литералы и даёт 0; десять имён AC5 объявлены в scheduleScreenState.ts, страница передаёт 9 ключей
+   OCCURRENCE_SCREEN_TEST_IDS.*, страж проверяет и словарь, и передачу.
+3. **Select-String -Path <каталог> -Include … в PowerShell 5.1 не сканирует ничего** (каталог — не файл),
+   поэтому первая команда стори пуста «по построению»; эквивалент — страж occurrenceBoundary («overlay не пишет
+   в Yjs») — проходит. Записано в evidence.
+4. **Действия принимают openDatabase опцией:** синглтон openAppDatabase тянет нативный драйвер, которого нет в
+   node-тестах; приём тот же, что у createAppEditScheduleController (E7-S5). Провод «жест → одна команда»
+   проверяется на настоящей SQLite.
+5. **Два дополнительных 	estID** сверх AC5: occurrence-select (выбор даты) и occurrence-conflict-resolve
+   (резолюция конфликта ветки occurrence, AC2) — без них выбор даты и резолюция недоступны с экрана.
+6. **Ряд пункта рисует срез действия, контейнер — сущность:** entities не импортирует eatures (AD-50),
+   поэтому occurrence-checklist-item объявлен в словаре страницы и передаётся ряду.
+7. **Логов не добавлено:** AC6 ограничивает содержимое логов, а не требует их; console. запрещён стражем, числа
+   (overlayKeyCount, коды) отдаются в моделях.
+
+### Открытые вопросы
+
+- После pull, принёсшего новый запаркованный конфликт по дате, снимок строк не перечитывается сам: обновление
+  происходит по evision/жесту. Это существующее поведение экрана E7-S6 (подписки на pull у страницы нет) и
+  кандидат для E7-S8.
+- Резолюция конфликта occurrence идёт через публичный снимок entities/note (useNoteSyncStates): своего
+  резолвера в срезе нет намеренно (AD-31, AD-50). Если у occurrence появится второй экран, дверь стоит вынести в
+  entities/occurrence.

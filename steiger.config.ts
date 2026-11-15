@@ -174,6 +174,24 @@ export default defineConfig([
   },
   {
     /*
+     * AD-50, E7-S7: `features/skip-occurrence` и `features/toggle-checklist-item` —
+     * действия пользователя над датой, и их потребитель ровно один: экран
+     * расписания. `fsd/insignificant-slice` предлагает слить их со страницей, но
+     * это прямо запрещено AD-50 и AD-41: страница не инициирует команды и не
+     * импортирует движок, а `PATCH_OCCURRENCE` ставится именно срезом действия —
+     * с той же дверью, что и в E7-S4, и с `baseVersion` из проекции, которую
+     * странице читать нельзя (`local/pages-no-shared-lib`). Исключение точечное,
+     * на два среза, а не на слой `features`: у второго потребителя правило
+     * вернётся как обычно. `local/pages-no-shared-lib` не затрагивается — он и
+     * есть причина, по которой срезы нельзя слить со страницей.
+     */
+    files: ['src/features/skip-occurrence/**', 'src/features/toggle-checklist-item/**'],
+    rules: {
+      'fsd/insignificant-slice': 'off',
+    },
+  },
+  {
+    /*
      * AD-50, E6-S8 AC6: `features/create-note` и `features/delete-note` —
      * действия пользователя, и их потребитель ровно один: экран списка. Правило
      * `fsd/insignificant-slice` предлагает слить их со страницей, но это прямо
