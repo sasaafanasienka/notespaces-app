@@ -1,5 +1,5 @@
 /**
- * Чтение пунктов чек-листа из документа (E7-S4, AC5; AD-4, AD-20, AD-38, AD-43).
+ * Чтение пунктов чек-листа из документа (E7-S4, E9-S1; AD-4, AD-20, AD-38, AD-43).
  *
  * Что читается и чего здесь нет. Возвращается ровно `{ id, text }` в порядке
  * документа: `checked` **не** читается вовсе — для `CHECKLIST` + `RECURRING` он
@@ -7,9 +7,17 @@
  * вернул бы ещё и его, дал бы второму источнику правды повод существовать.
  * Парный ридер `readChecklistItemsWithChecked` (E7-S7) — исключение с обратной
  * стороны: он нужен там, где `checked` **и** авторитетен (`ONE_TIME` и заметка
- * без расписания), а путь overlay его не зовёт. Добавления, удаления и
- * переименования пунктов здесь нет: R6 вне объёма, и записывать в `items` этот
- * модуль не имеет права ни при каком исходе.
+ * без расписания), а путь overlay его не зовёт. Записи в `items` здесь нет ни при
+ * каком исходе: добавление, правка и удаление — дверь записи `checklist/edit.ts`
+ * (E9-S1), и читатель, который «заодно поправит» документ, нарушил бы AD-43.
+ *
+ * Форма элемента разбирается в одном месте — `checklist/item.ts` (E9-S1): `id`
+ * обязан быть ULID, `text` — `Y.Text`, `checked` — boolean или отсутствовать, а
+ * неизвестное поле — документ вне схемы. Строковый `text` больше не превращается в
+ * пустую строку: до E9-S1 читатель отдавал `''` и на контрактный документ, и на
+ * пункт без текста, то есть тихо терял содержимое. Теперь это
+ * `CHECKLIST_UNSUPPORTED_TEXT` — типизированный `Unsupported` (AD-38), а документ
+ * остаётся байт-в-байт прежним.
  *
  * Почему элемент без строкового ULID `id` отменяет весь список, а не «пропускается».
  * Пункт без идентификатора нельзя ни показать (нечем отметить), ни переключить, а
@@ -31,54 +39,27 @@
  * и `instanceof` на декодированном документе не различает `Y.Array` и generic
  * `AbstractType`. Схема v1 говорит, что `items` — `Y.Array`; документ с другим
  * типом отвергается раньше (AD-43), а не «исправляется» чтением.
- *
- * Полная схема элемента `items` — предмет R6 и здесь не определяется: читаются
- * только `id` (обязателен, ULID) и `text` (строка; отсутствие — пустая строка,
- * потому что текст не идентификатор и его отсутствие не делает пункт
- * нераспознанным).
  */
 
 import * as Y from 'yjs';
 
-import { ULID_PATTERN } from '../../core/ulid';
 import { CHECKLIST_ROOT } from '../document/schema';
+import { CHECKLIST_ERROR_CODES, ChecklistReadError, readChecklistItemFields } from './item';
 
-/** Коды типизированных отказов чтения чек-листа (AD-38). */
-export const CHECKLIST_ERROR_CODES = {
-  /** Элемент `items` — не `Y.Map` либо `id` не строка-ULID: форма вне схемы v1. */
-  unsupportedItem: 'CHECKLIST_UNSUPPORTED_ITEM',
-  /** Два живых пункта с одним ULID: контракт отвергает такой документ. */
-  duplicateItemId: 'CHECKLIST_DUPLICATE_ITEM_ID',
-} as const;
-
-/** Код типизированного отказа чтения чек-листа. */
-export type ChecklistErrorCode =
-  (typeof CHECKLIST_ERROR_CODES)[keyof typeof CHECKLIST_ERROR_CODES];
-
-/**
- * Типизированный отказ чтения чек-листа.
- *
- * Отдельный класс, а не `Error` с текстом: вызывающий обязан различать
- * «нераспознанный элемент» и «дубликат идентификатора», не разбирая сообщение
- * (AD-38). В сообщении — номер элемента или факт дубликата, но не текст пункта и
- * не его `id` (AD-39).
+/*
+ * Словарь кодов и класс отказа живут в `checklist/item.ts` с E9-S1: их делят
+ * читатель, писатель и дверь записи, а второй словарь разошёлся бы с первым
+ * молча. Наружу они по-прежнему отдаются отсюда — публичный API контентного слоя
+ * не меняется.
  */
-export class ChecklistReadError extends Error {
-  /** Машинночитаемый код отказа. */
-  readonly code: ChecklistErrorCode;
-
-  constructor(code: ChecklistErrorCode, message: string) {
-    super(message);
-    this.name = 'ChecklistReadError';
-    this.code = code;
-  }
-}
+export { CHECKLIST_ERROR_CODES, ChecklistReadError };
+export type { ChecklistErrorCode } from './item';
 
 /** Пункт чек-листа для экрана: идентификатор и текст, без `checked` (AC5). */
 export interface ChecklistItem {
   /** `id` элемента — ULID из документа; неизменяем и не переиспользуется. */
   readonly id: string;
-  /** Текст пункта как он записан; пустая строка, если поля нет. */
+  /** Текст пункта как значение `Y.Text`; пустой `Y.Text` — пустая строка. */
   readonly text: string;
 }
 
@@ -142,40 +123,26 @@ function readItems(doc: Y.Doc, withChecked: boolean): ChecklistItemWithChecked[]
   const seen = new Set<string>();
 
   for (const [index, entry] of array.toArray().entries()) {
-    if (!(entry instanceof Y.Map)) {
-      throw new ChecklistReadError(
-        CHECKLIST_ERROR_CODES.unsupportedItem,
-        `Checklist item at position ${index} is not a map`,
-      );
-    }
+    // Форма элемента — из `checklist/item.ts`: `id`, `Y.Text`, `checked` и запрет
+    // неизвестных полей. Строковый `text` здесь больше не «почти текст».
+    const fields = readChecklistItemFields(entry, index);
 
-    const id = entry.get('id') as unknown;
-
-    if (typeof id !== 'string' || !ULID_PATTERN.test(id)) {
-      throw new ChecklistReadError(
-        CHECKLIST_ERROR_CODES.unsupportedItem,
-        `Checklist item at position ${index} has no ULID id`,
-      );
-    }
-
-    if (seen.has(id)) {
+    if (seen.has(fields.id)) {
       throw new ChecklistReadError(
         CHECKLIST_ERROR_CODES.duplicateItemId,
         `Checklist item at position ${index} repeats an earlier item id`,
       );
     }
 
-    seen.add(id);
-
-    const text = entry.get('text') as unknown;
+    seen.add(fields.id);
 
     items.push({
-      id,
-      text: typeof text === 'string' ? text : '',
+      id: fields.id,
+      text: fields.text,
       // В overlay-режиме поле не читается вовсе: вызов `get` стоит только в
       // ветке `document`-авторитета, и «прочитать, чтобы выбросить» не
       // появляется даже как привычка.
-      checked: withChecked ? entry.get('checked') === true : false,
+      checked: withChecked ? fields.checked : false,
     });
   }
 

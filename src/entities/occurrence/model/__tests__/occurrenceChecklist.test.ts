@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Модель overlay чек-листа occurrence (E7-S4, AC4, AC6; AD-20, AD-49).
  *
  * Что доказывается без базы, сети и Yjs (модель чистая):
@@ -178,8 +178,13 @@ describe('авторитет на настоящем документе (AC4; AD
       [ITEM_C, 'C', true],
     ] as const) {
       const item = new Y.Map<unknown>();
+      const ytext = new Y.Text();
+
+      // `text` — `Y.Text` по контракту (E9-S1, AC6): до стори писателя пунктов не
+      // было, и фикстура писала строку, которую читатель молча превращал в `''`.
+      ytext.insert(0, text);
       item.set('id', id);
-      item.set('text', text);
+      item.set('text', ytext);
       item.set('checked', checked);
       items.push([item]);
     }
@@ -255,8 +260,13 @@ describe('checked документа читается только там, гд�
       [ITEM_C, 'C', false],
     ] as const) {
       const item = new Y.Map<unknown>();
+      const ytext = new Y.Text();
+
+      // `text` — `Y.Text` по контракту (E9-S1, AC6): до стори писателя пунктов не
+      // было, и фикстура писала строку, которую читатель молча превращал в `''`.
+      ytext.insert(0, text);
       item.set('id', id);
-      item.set('text', text);
+      item.set('text', ytext);
       item.set('checked', checked);
       items.push([item]);
     }

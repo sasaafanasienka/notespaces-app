@@ -60,20 +60,57 @@ function checklistFixture(): ContractYjsSchemaDocument {
   return fixture;
 }
 
-/** Вставляет пункт в `items`: `id`, `text` и, если задан, `checked`. */
+/**
+ * Вставляет пункт в `items`: `id`, `text` и, если задан, `checked`.
+ *
+ * `text` пишется `Y.Text` (E9-S1, AC6): контракт `documentSchema.checklist.item`
+ * говорит буквально `text: Y.Text`, а до этой стори фикстура писала строку,
+ * потому что писателя пунктов не было, а читатель молча отдавал `''`. Строковый
+ * `text` после E9-S1 — документ вне схемы, и закреплять его фикстурой нельзя.
+ */
 function addItem(
   doc: Y.Doc,
   fields: { readonly id: string; readonly text: string; readonly checked?: boolean },
 ): void {
   const item = new Y.Map<unknown>();
+  const text = new Y.Text();
+
+  text.insert(0, fields.text);
+
   item.set('id', fields.id);
-  item.set('text', fields.text);
+  item.set('text', text);
 
   if (fields.checked !== undefined) {
     item.set('checked', fields.checked);
   }
 
   doc.getArray<unknown>('items').push([item]);
+}
+
+/** Вставляет элемент «как есть»: только для проверки отказов формы (AC6). */
+function addRawItem(doc: Y.Doc, fields: Readonly<Record<string, unknown>>): void {
+  const item = new Y.Map<unknown>();
+
+  for (const [key, value] of Object.entries(fields)) {
+    item.set(key, value);
+  }
+
+  doc.getArray<unknown>('items').push([item]);
+}
+
+/** Код отказа чтения: тест обязан видеть причину, а не текст сообщения. */
+function readErrorCode(doc: Y.Doc): string {
+  try {
+    readChecklistItems(doc);
+  } catch (error) {
+    if (error instanceof ChecklistReadError) {
+      return error.code;
+    }
+
+    throw error;
+  }
+
+  throw new Error('Expected a checklist read refusal');
 }
 
 /** Байты документа: доказательство, что чтение не изменило его. */
@@ -130,6 +167,37 @@ describe('yjsSchema: порядок чтения items (AC5, AC7)', () => {
         { id: ITEM_A, text: 'first' },
         { id: ITEM_B, text: 'second' },
       ]);
+    } finally {
+      doc.destroy();
+    }
+  });
+});
+
+describe('yjsSchema: форма элемента (AC2, AC3, AC6)', () => {
+  it('refuses a string text on the fixture document without changing its bytes', () => {
+    const doc = documentFromFixture(checklistFixture());
+
+    try {
+      materializeDocumentRoots(doc, 'CHECKLIST');
+      addRawItem(doc, { id: ITEM_A, text: 'plain string' });
+
+      const before = documentBytes(doc);
+
+      expect(readErrorCode(doc)).toBe(CHECKLIST_ERROR_CODES.unsupportedText);
+      // Чтение ничего не «починило»: те же байты (AD-43).
+      expect(documentBytes(doc)).toBe(before);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('refuses an unknown field on the fixture document', () => {
+    const doc = documentFromFixture(checklistFixture());
+
+    try {
+      materializeDocumentRoots(doc, 'CHECKLIST');
+      addRawItem(doc, { id: ITEM_A, text: new Y.Text(), extra: true });
+      expect(readErrorCode(doc)).toBe(CHECKLIST_ERROR_CODES.unsupportedItem);
     } finally {
       doc.destroy();
     }

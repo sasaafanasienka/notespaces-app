@@ -247,8 +247,14 @@ export function buildChecklistDocument(): Y.Doc {
 
   for (const item of CHECKLIST_ITEMS) {
     const entry = new Y.Map<unknown>();
+    const text = new Y.Text();
+
+    // `text` — `Y.Text` по контракту (E9-S1, AC6): эту фикстуру читает
+    // `readChecklistItems` в сквозном сценарии, а строковый `text` там теперь
+    // типизированный отказ, а не пустая строка.
+    text.insert(0, item.text);
     entry.set('id', item.id);
-    entry.set('text', item.text);
+    entry.set('text', text);
     entry.set('checked', false);
     items.push([entry]);
   }

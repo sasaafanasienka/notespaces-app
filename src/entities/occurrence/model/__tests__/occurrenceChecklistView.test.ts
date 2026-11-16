@@ -284,8 +284,13 @@ describe('сборка с настоящей SQLite и документом (AC3
       [ITEM_B, 'B', false],
     ] as const) {
       const item = new Y.Map<unknown>();
+      const ytext = new Y.Text();
+
+      // `text` — `Y.Text` по контракту (E9-S1, AC6): строковая фикстура
+      // описывала документ, которого контракт не допускает.
+      ytext.insert(0, text);
       item.set('id', id);
-      item.set('text', text);
+      item.set('text', ytext);
       item.set('checked', checked);
       items.push([item]);
     }

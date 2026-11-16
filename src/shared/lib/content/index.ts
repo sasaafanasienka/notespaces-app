@@ -173,6 +173,50 @@ export {
   type ChecklistItemWithChecked,
 } from './checklist/read';
 /*
+ * Форма элемента чек-листа и её единственная дверь записи (E9-S1; AD-4, AD-5,
+ * AD-25, AD-34, AD-38, AD-43).
+ *
+ * Наружу уходит ровно то, что нужно экрану и модели: контрактный состав полей,
+ * писатели одного пункта и `commitChecklistMutation` — путь «схема → предел →
+ * `applyUpdate` → `commitLocalUpdate`. Ни `Y.applyUpdate`, ни `appendUpdate`
+ * снаружи не зовутся: иначе у правки пункта появился бы второй путь, который
+ * обошёл бы durable-before-send и проверку предела (AD-5, AD-25). Разбор формы
+ * (`readChecklistItemFields`) и помощник сравнения публикуются вместе с полями:
+ * экран не собирает документ сам и не заводит второе описание элемента.
+ */
+export {
+  CHECKLIST_ITEM_FIELDS,
+  ChecklistSchemaError,
+  collectUnknownItemFields,
+  createChecklistText,
+  isChecklistItemField,
+  readChecklistItemFields,
+  sameChecklistItem,
+  type ChecklistItemField,
+  type ChecklistItemFields,
+} from './checklist/item';
+export {
+  ChecklistWriteError,
+  createItemMap,
+  findLiveItemIndex,
+  insertItem,
+  removeItemById,
+  setItemChecked,
+  setItemText,
+  type CreateItemMapOptions,
+  type NewChecklistItemInput,
+  type NewChecklistItemShape,
+} from './checklist/write';
+export {
+  CHECKLIST_EDIT_ORIGIN,
+  commitChecklistMutation,
+  type ChecklistMutation,
+  type ChecklistMutationRefusalCode,
+  type CommitChecklistMutationInput,
+  type CommitChecklistMutationOptions,
+  type CommitChecklistMutationResult,
+} from './checklist/edit';
+/*
  * Версия схемы и её чтение из документа (E4-S2, AD-43).
  *
  * Гейт «редактор включается только для `TEXT` и известной схемы» живёт в

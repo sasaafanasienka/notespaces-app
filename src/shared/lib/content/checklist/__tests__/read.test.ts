@@ -1,5 +1,5 @@
 /**
- * Чтение пунктов чек-листа (E7-S4, AC5; AD-4, AD-20, AD-38, AD-43).
+ * Чтение пунктов чек-листа (E7-S4, E9-S1; AD-4, AD-20, AD-38, AD-43).
  *
  * Что доказывается на настоящем `Y.Doc` (без сети и без WebView):
  * - возвращается ровно `{ id, text }` в порядке документа: `checked` не читается
@@ -8,6 +8,9 @@
  *   читатель не пишет в документ;
  * - элемент без строкового ULID `id`, не-`Map` элемент и дубликат `id` —
  *   типизированный `Unsupported`, документ при этом не меняется ни на байт;
+ * - строковый `text` и отсутствующий `text` — `CHECKLIST_UNSUPPORTED_TEXT`, а не
+ *   молчаливая пустая строка: до E9-S1 читатель отдавал `''` и на контрактный
+ *   документ (`text` — `Y.Text`), и на пункт без текста;
  * - порядок и текст — из документа, а не из карты (AC4).
  */
 
@@ -17,12 +20,16 @@ import * as Y from 'yjs';
 import {
   CHECKLIST_ERROR_CODES,
   ChecklistReadError,
+  createChecklistText,
   readChecklistItems,
+  readChecklistItemsWithChecked,
 } from '@/shared/lib/content';
 
 const ITEM_A = '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
 const ITEM_B = '01K8E9J6DGNQ4X2ZH4T7W3C5YN';
 const ITEM_C = '01K8E9J6DGNQ4X2ZH4T7W3C5YP';
+/** Значение пустого `Y.Text`: отдельная константа, чтобы страж не читал литерал. */
+const EMPTY_TEXT = '';
 
 /** Документ `CHECKLIST` схемы v1 с корнями, как его собирает контентный слой. */
 function checklistDocument(): Y.Doc {
@@ -36,16 +43,33 @@ function checklistDocument(): Y.Doc {
   return doc;
 }
 
-/** Вставляет пункт: `Y.Map` с `id`, `text` и (необязательно) `checked`. */
+/**
+ * Вставляет пункт в контрактной форме: `text` — `Y.Text` (E9-S1).
+ *
+ * До E9-S1 helper писал `text` строкой: писателя не было, а читатель молча
+ * отдавал `''`, поэтому такая фикстура закрепляла документ, которого контракт не
+ * допускает. Строковый `text` проверяется отдельным тестом ниже — уже как отказ.
+ */
 function addItem(
   doc: Y.Doc,
-  fields: { readonly id?: unknown; readonly text?: unknown; readonly checked?: unknown },
+  fields: { readonly id?: unknown; readonly text?: string; readonly checked?: unknown },
 ): void {
   const item = new Y.Map<unknown>();
 
   if ('id' in fields) item.set('id', fields.id);
-  if ('text' in fields) item.set('text', fields.text);
+  if (fields.text !== undefined) item.set('text', createChecklistText(fields.text));
   if ('checked' in fields) item.set('checked', fields.checked);
+
+  doc.getArray<unknown>('items').push([item]);
+}
+
+/** Вставляет пункт «как есть»: нужен только для проверки отказов формы. */
+function addRawItem(doc: Y.Doc, fields: Readonly<Record<string, unknown>>): void {
+  const item = new Y.Map<unknown>();
+
+  for (const [key, value] of Object.entries(fields)) {
+    item.set(key, value);
+  }
 
   doc.getArray<unknown>('items').push([item]);
 }
@@ -53,6 +77,21 @@ function addItem(
 /** Байты документа: доказательство, что чтение ничего не изменило. */
 function documentBytes(doc: Y.Doc): string {
   return Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64');
+}
+
+/** Код отказа чтения: тест обязан видеть причину, а не текст сообщения. */
+function readError(doc: Y.Doc): ChecklistReadError {
+  try {
+    readChecklistItems(doc);
+  } catch (error) {
+    if (error instanceof ChecklistReadError) {
+      return error;
+    }
+
+    throw error;
+  }
+
+  throw new Error('Expected a checklist read refusal');
 }
 
 describe('readChecklistItems: порядок и текст (AC5)', () => {
@@ -75,13 +114,13 @@ describe('readChecklistItems: порядок и текст (AC5)', () => {
     }
   });
 
-  it('reads an item without text as an empty string instead of refusing it', () => {
+  it('reads a contract item with an empty Y.Text as an empty string', () => {
     const doc = checklistDocument();
 
     try {
-      addItem(doc, { id: ITEM_A });
+      addItem(doc, { id: ITEM_A, text: EMPTY_TEXT });
 
-      expect(readChecklistItems(doc)).toEqual([{ id: ITEM_A, text: '' }]);
+      expect(readChecklistItems(doc)).toEqual([{ id: ITEM_A, text: EMPTY_TEXT }]);
     } finally {
       doc.destroy();
     }
@@ -128,22 +167,14 @@ describe('readChecklistItems: порядок и текст (AC5)', () => {
   });
 });
 
-describe('readChecklistItems: Unsupported вместо догадки (AC5)', () => {
+describe('readChecklistItems: Unsupported вместо догадки (AC2, AC3)', () => {
   it('refuses an element that is not a map', () => {
     const doc = checklistDocument();
 
     try {
       doc.getArray<unknown>('items').push(['plain string']);
 
-      expect(() => readChecklistItems(doc)).toThrow(ChecklistReadError);
-
-      try {
-        readChecklistItems(doc);
-      } catch (error) {
-        expect((error as ChecklistReadError).code).toBe(
-          CHECKLIST_ERROR_CODES.unsupportedItem,
-        );
-      }
+      expect(readError(doc).code).toBe(CHECKLIST_ERROR_CODES.unsupportedItem);
     } finally {
       doc.destroy();
     }
@@ -160,15 +191,52 @@ describe('readChecklistItems: Unsupported вместо догадки (AC5)', ()
     try {
       addItem(doc, { ...fields, text: 'text' });
 
-      expect(() => readChecklistItems(doc)).toThrow(ChecklistReadError);
+      expect(readError(doc).code).toBe(CHECKLIST_ERROR_CODES.unsupportedItem);
+    } finally {
+      doc.destroy();
+    }
+  });
 
-      try {
-        readChecklistItems(doc);
-      } catch (error) {
-        expect((error as ChecklistReadError).code).toBe(
-          CHECKLIST_ERROR_CODES.unsupportedItem,
-        );
-      }
+  it('refuses a plain string text instead of reading it as an empty string', () => {
+    const doc = checklistDocument();
+
+    try {
+      addRawItem(doc, { id: ITEM_A, text: 'legacy string' });
+      const before = documentBytes(doc);
+
+      const error = readError(doc);
+
+      expect(error.code).toBe(CHECKLIST_ERROR_CODES.unsupportedText);
+      // Тот же отказ на втором ридере: схема элемента одна, обход один.
+      expect(() => readChecklistItemsWithChecked(doc)).toThrow(ChecklistReadError);
+      // Чтение ничего не «починило»: те же байты (AD-43).
+      expect(documentBytes(doc)).toBe(before);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('refuses an absent text as unsupported instead of returning an empty string', () => {
+    const doc = checklistDocument();
+
+    try {
+      addRawItem(doc, { id: ITEM_A });
+      const before = documentBytes(doc);
+
+      expect(readError(doc).code).toBe(CHECKLIST_ERROR_CODES.unsupportedText);
+      expect(documentBytes(doc)).toBe(before);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('refuses an unknown field instead of ignoring it', () => {
+    const doc = checklistDocument();
+
+    try {
+      addRawItem(doc, { id: ITEM_A, text: createChecklistText('first'), extra: true });
+
+      expect(readError(doc).code).toBe(CHECKLIST_ERROR_CODES.unsupportedItem);
     } finally {
       doc.destroy();
     }
@@ -182,15 +250,7 @@ describe('readChecklistItems: Unsupported вместо догадки (AC5)', ()
       addItem(doc, { id: ITEM_A, text: 'second' });
       const before = documentBytes(doc);
 
-      try {
-        readChecklistItems(doc);
-        throw new Error('Expected a duplicate id refusal');
-      } catch (error) {
-        expect((error as ChecklistReadError).code).toBe(
-          CHECKLIST_ERROR_CODES.duplicateItemId,
-        );
-      }
-
+      expect(readError(doc).code).toBe(CHECKLIST_ERROR_CODES.duplicateItemId);
       // Отказ не «исправляет» документ: те же байты (AD-43).
       expect(documentBytes(doc)).toBe(before);
     } finally {

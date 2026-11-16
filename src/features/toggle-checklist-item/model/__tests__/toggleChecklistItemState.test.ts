@@ -142,8 +142,13 @@ describe('авторитет на настоящем документе (AC3, AC
       [ITEM_B, 'B', false],
     ] as const) {
       const item = new Y.Map<unknown>();
+      const ytext = new Y.Text();
+
+      // `text` — `Y.Text` по контракту (E9-S1, AC6): до стори пункт писали
+      // строкой, потому что писателя не было, а читатель молча отдавал `''`.
+      ytext.insert(0, text);
       item.set('id', id);
-      item.set('text', text);
+      item.set('text', ytext);
       item.set('checked', checked);
       items.push([item]);
     }
@@ -251,8 +256,13 @@ describe('команда на настоящей SQLite (AC3; AD-24, AD-29)', ()
       [ITEM_C, 'C', false],
     ] as const) {
       const item = new Y.Map<unknown>();
+      const ytext = new Y.Text();
+
+      // `text` — `Y.Text` по контракту (E9-S1, AC6): до стори пункт писали
+      // строкой, потому что писателя не было, а читатель молча отдавал `''`.
+      ytext.insert(0, text);
       item.set('id', id);
-      item.set('text', text);
+      item.set('text', ytext);
       item.set('checked', checked);
       items.push([item]);
     }

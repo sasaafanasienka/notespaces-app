@@ -2,7 +2,7 @@
 story: E9-S1
 epic: E9
 title: "Элемент `items` по контракту и одна дверь записи"
-status: ready
+status: done
 baseline_commit: 272052c09c40ab23ad8b92c0d6f45fe75fd31bb0
 depends_on: []
 ad: [AD-4, AD-5, AD-25, AD-34, AD-38, AD-43]
@@ -245,19 +245,155 @@ git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.
 
 ## Задачи (чеклист)
 
-- [ ] `checklist/item.ts`: поля элемента, `text` строго `Y.Text`, `checked` (отсутствие → `false`),
+- [x] `checklist/item.ts`: поля элемента, `text` строго `Y.Text`, `checked` (отсутствие → `false`),
       проверка неизвестных полей, `CHECKLIST_UNSUPPORTED_TEXT`.
-- [ ] `checklist/read.ts`: строковый `text` — типизированный отказ; обход один, документ не меняется.
-- [ ] `checklist/write.ts`: создание/вставка/правка текста минимальным diff/удаление; `id` — `createUlid()`,
+- [x] `checklist/read.ts`: строковый `text` — типизированный отказ; обход один, документ не меняется.
+- [x] `checklist/write.ts`: создание/вставка/правка текста минимальным diff/удаление; `id` — `createUlid()`,
       отказ при существующем `id`.
-- [ ] `checklist/edit.ts`: `commitChecklistMutation` — схема → предел → `applyUpdate` → `commitLocalUpdate`;
+- [x] `checklist/edit.ts`: `commitChecklistMutation` — схема → предел → `applyUpdate` → `commitLocalUpdate`;
       типизированные отказы; одна транзакция на действие.
-- [ ] `content/index.ts`: публичный API писателей и нового кода.
-- [ ] Тесты: раунд-трип (включая пустой `Y.Text`), строковый `text`, неизвестное поле, дубликат `id`,
+- [x] `content/index.ts`: публичный API писателей и нового кода.
+- [x] Тесты: раунд-трип (включая пустой `Y.Text`), строковый `text`, неизвестное поле, дубликат `id`,
       идентичность `Y.Map`/`Y.Text` при правке, предел, `sent === false`, fence, чужая generation.
-- [ ] `yjsSchemaFixtures.test.ts`: `addItem` пишет `Y.Text`; причина переписанного ожидания названа.
-- [ ] `read.test.ts` и остальные фикстуры-строители E7 — в контрактной форме (перечислены в отчёте стори).
-- [ ] Строгая `text`-ветка и форма элемента закреплены `Select-String`-стражами из «Проверки».
-- [ ] Гейты 0; границы без diff; без контента в логах. Коммит `feat(E9-S1): …` делает разработчик стори.
+- [x] `yjsSchemaFixtures.test.ts`: `addItem` пишет `Y.Text`; причина переписанного ожидания названа.
+- [x] `read.test.ts` и остальные фикстуры-строители E7 — в контрактной форме (перечислены в отчёте стори).
+- [x] Строгая `text`-ветка и форма элемента закреплены `Select-String`-стражами из «Проверки».
+- [x] Гейты 0; границы без diff; без контента в логах. Коммит `feat(E9-S1): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+**Старт:** `git rev-parse HEAD` = `c60efdc86dbb4b89cc52f375eef71203369f4592` (нарезка E9), дерево чистое
+(`git status --porcelain` пуст). Baseline из шапки стори (`272052c0`) — коммит, на котором нарезался эпик;
+реализация начата с `c60efdc`.
+
+### Что изменено
+
+**Контентный слой (`src/shared/lib/content/`):**
+
+- `checklist/item.ts` — **новый**. Одна точка формы элемента: `CHECKLIST_ITEM_FIELDS = ['id','text','checked']`,
+  `CHECKLIST_ERROR_CODES` (+ `unsupportedText: 'CHECKLIST_UNSUPPORTED_TEXT'`), `ChecklistSchemaError` →
+  `ChecklistReadError`, `readChecklistItemFields` (`Y.Map`, `id` — ULID, `text` — строго `Y.Text`, `checked` —
+  boolean или отсутствует → `false`, неизвестные поля видны `[...map.keys()]` и отвергаются),
+  `createChecklistText`, `sameChecklistItem`, `isChecklistItemField`, `collectUnknownItemFields`.
+- `checklist/read.ts` — обход `items` зовёт разбор из `item.ts`; строковый и отсутствующий `text` больше не
+  превращаются в пустую строку, а дают `CHECKLIST_UNSUPPORTED_TEXT`; коды и класс реэкспортируются, поэтому
+  публичный API (`src/shared/lib/content/index.ts`) не ломается.
+- `checklist/write.ts` — **новый**. `createItemMap` (ключи ровно `id`/`text`/`checked`, `text` — пустой
+  `Y.Text`, `checked` — `false`), `insertItem` (дубликат `id` — `CHECKLIST_DUPLICATE_ITEM_ID` до вставки),
+  `setItemText` (общий префикс/суффикс не переписываются, объект `Y.Text` сохраняется), `setItemChecked`,
+  `removeItemById` (`true`/`false`, удаляется ровно один), `findLiveItemIndex`; `id` — `createUlid()`.
+- `checklist/edit.ts` — **новый**. `CHECKLIST_EDIT_ORIGIN` и `commitChecklistMutation`: fence →
+  `readDocumentShape`/`DOCUMENT_SCHEMA_VERSION`/`noteType` → `notes.note_generation` → мутация на клоне и её
+  валидация тем же `readChecklistItems` → `readLocalDocumentLimit` → `Y.applyUpdate(doc, update,
+  CHECKLIST_EDIT_ORIGIN)` → `commitLocalUpdate` (строка `yjs_updates`, затем `send`). Результат:
+  `{ok:true, seq: number | null, sent, itemIds, itemCount, bytes}` или `{ok:false, code, limitBytes?,
+  documentBytes?}`; `ACCESS_REVOKED` бросается `ContentError`'ом, как в `commitLocalUpdate`.
+- `index.ts` — экспорт новых модулей: поля и разбор элемента, писатели, дверь записи, типы.
+- `document/schema.ts` — **только комментарий** у `CHECKLIST_ROOT`: `items` — `Y.Array` из `Y.Map`, форма
+  элемента живёт в `checklist/item.ts`; поведение guard'а не менялось.
+
+**Тесты:**
+
+- `checklist/__tests__/item.test.ts` — **новый** (12 тестов): раунд-трип элемента и пустого `Y.Text`,
+  `constructor.name === 'YText'`, отсутствие `checked` → `false`, строковый/отсутствующий `text`, неизвестное
+  поле после раунд-трипа, не-`Y.Map`, не-ULID `id`, не-boolean `checked`.
+- `checklist/__tests__/write.test.ts` — **новый** (17 тестов): форма элемента, дубликат `id`, минимальный diff
+  и идентичность `Y.Map`/`Y.Text`, замена и сокращение текста, отсутствие операций на то же значение,
+  отказ на строковом `text`, удаление одного пункта с сохранением порядка, новый `id` после удаления.
+- `checklist/__tests__/edit.test.ts` — **новый** (13 тестов на настоящей SQLite): одна строка на действие
+  (включая составное), `send === false` → `acked = 0`, документ без корня `items`, no-op без строки, предел
+  `DOCUMENT_TOO_LARGE` + `limitBytes` без строки/кадра/изменения документа, fence → `ACCESS_REVOKED`, чужая
+  и отсутствующая generation, `SCHEMA_UNSUPPORTED`/`DOCUMENT_SCHEMA_INVALID`/`NOTE_TYPE_UNSUPPORTED`,
+  дубликат `id`, строковый `text` и поле `extra` как отказ при записи, идентичность объектов при правке,
+  удаление одного и последнего пункта.
+- `checklist/__tests__/read.test.ts` — helper пишет `Y.Text`; добавлены отказы на строковый `text` (на обоих
+  ридерах), отсутствующий `text` и `extra`; утверждения про порядок/байты не менялись.
+- `src/test/contract/yjsSchemaFixtures.test.ts` — `addItem` пишет `Y.Text`; добавлены два conformance-кейса
+  (строковый `text` и `extra` на байтах фикстуры, документ не изменён).
+- Строители пунктов в тестах E7 — `text` пишется `Y.Text` (список ниже).
+
+### Переписанные ожидания и причина
+
+Причина у всех одна: до R6 писателя пунктов не было, пункт писали строкой (`item.set('text', '…')`), а
+читатель молча отдавал `''`. После S1 такая фикстура описывает документ, которого контракт не допускает
+(`text: Y.Text`), и чтение по ней — типизированный отказ. Утверждения тестов, кроме формы `text`, не менялись.
+
+Переписано **9 строителей в 7 файлах**:
+
+1. `src/test/contract/yjsSchemaFixtures.test.ts:addItem` (назван в стори);
+2. `src/shared/lib/content/checklist/__tests__/read.test.ts:addItem` (назван);
+3. `src/entities/occurrence/model/__tests__/occurrenceChecklist.test.ts:documentWithCheckedItems` (первый);
+4. он же (второй, группа E7-S7);
+5. `src/entities/occurrence/model/__tests__/occurrenceChecklistView.test.ts:checklistDocument`;
+6. `src/features/toggle-checklist-item/model/__tests__/toggleChecklistItemState.test.ts:documentWithCheckedItems`;
+7. он же `checklistDocument`;
+8. `src/test/epic7/support.ts:buildChecklistDocument` — **сверх списка стори**: его документ читает
+   `readChecklistItems` в сквозном сценарии E7 (`readChecklistItems(opened.doc)`), поэтому строковый `text`
+   сломал бы E7-S8; утверждения сценария не менялись;
+9. `src/shared/lib/sync/__tests__/occurrenceCommands.test.ts` (inline-строитель) — **сверх списка стори**: тест
+   читает документ через `readChecklistItems`; менялась только форма `text`.
+
+Одно утверждение переписано по существу (не только форма `text`): `read.test.ts` «пункт без `text` читается
+пустой строкой» стал отказом `CHECKLIST_UNSUPPORTED_TEXT` — этого прямо требует AR1 («строковый **или
+отсутствующий** `text` — отказ») и AC2. Остальные утверждения не менялись.
+
+`src/test/epic8/support.ts` (`seedChecklistTail`) **не** трогался: его документ никем не читается через
+ридер чек-листа, а `id` там (`item-A`, `item-B`) изначально не ULID — это фикстура хвоста/компакции, а не
+документ, который читает экран. Названо, а не спрятано.
+
+### Гейты и числа (стенд Windows, Node v22.23.4, yjs 13.6.33)
+
+| Гейт | Код | Числа |
+| --- | --- | --- |
+| `npx tsc --noEmit` | 0 | — |
+| `npx oxlint` | 0 | 0 warnings / 0 errors, 554 файла |
+| `npx steiger ./src` | 0 | «No problems found» |
+| `npx vitest run src/shared/lib/content/checklist` | 0 | 4 файла / 56 тестов |
+| `npx vitest run src/test/contract` | 0 | 6 файлов / 45 тестов |
+| `npx vitest run` | 0 | **220 файлов / 2953 теста** (baseline 217 / 2906: +3 файла, +47 тестов) |
+| `npm run ci` | 0 | 220 файлов / 2953 теста |
+
+Стражи «Проверки»:
+
+- `typeof text === 'string'|text: ''` в `src/shared/lib/content/checklist` — **пусто**;
+- `transact|applyUpdate|insert(|delete(` в `checklist/read.ts` — **пусто** (читатель не пишет);
+- `appendUpdate|withExclusiveTransaction|INSERT INTO` в `checklist/edit.ts` — **пусто** (пишет
+  `commitLocalUpdate`);
+- `524288|524_288` по `src` — только существующие `src/protocol/limits.ts`, `src/shared/config/content.ts` и
+  стражи (`limits.test.ts`, `documentLimit.test.ts`, `socketFrameCeiling.test.ts`, `migrations.test.ts`,
+  `noteViewState.test.ts`) — новый литерал не появился, второй предел не заведён;
+- `git diff --stat`/`git status --porcelain` по `contracts`, спине, `src/shared/api/transport.ts`,
+  `src/protocol`, `package.json`, `editor-web`, `scripts` — **пусто**.
+
+Схема остаётся v7 (миграций и новых таблиц нет), `SESSION_SCOPED_TABLES` — те же восемь таблиц (полный
+прогон `migrations.test.ts`/`testInfrastructure.test.ts` зелёный). Логи: ни текста пунктов, ни байтов, ни
+base64 — в коде нет ни одного `console.*`; сообщения отказов содержат позицию элемента и имя поля.
+
+### Отклонения и открытые вопросы
+
+1. **`seq: null` для no-op.** Мутация, не изменившая документ (`setItemText` в то же значение), возвращает
+   `{ok:true, seq:null, sent:false, bytes:0}` и не пишет строку: строка без структур и без delete set
+   засорила бы хвост и «ждала отправки» вечно. Форма результата из стори (`seq`) расширена этим одним
+   исходом; AC5 не нарушен — строки нет, кадра нет.
+2. **`createItemMap` не принимает текст.** Проба на yjs 13.6.33: `Y.Text` вне `Y.Doc` не принимает `insert`, а
+   `Y.Map` до интеграции не читается (`Invalid access: Add Yjs type to a document before reading data`).
+   Поэтому `insertItem` сначала вставляет элемент с пустым `Y.Text`, затем ставит текст; это не ослабляет AC1
+   (`text` — `Y.Text`) и объяснено в шапке `write.ts`.
+3. **Заголовок не пересчитывается.** `commitLocalUpdate` зовётся без `doc`: правило «первый непустой пункт» и
+   единственный писатель — S4. Второго писателя в S1 нет.
+4. **Строгий читатель не «чинит» документ вне схемы.** Документ, где уже лежит пункт со строковым `text` или
+   лишним полем, отвергается и при записи (валидация на клоне) — включая попытку добавить новый пункт. Это
+   следует из AC2/AC3 (документ не «исправляется», AD-43) и названо как поведение: такой документ остаётся
+   read-only до миграции/решения, а не «починится» первой правкой.
+5. **Явный `id` в `insertItem` не проверяется на «когда-либо удалённый».** Приложение `id` не передаёт (только
+   `createUlid()`); история идентификаторов — серверная (`historicalItemIds`), клиент её не ведёт. Ограничение
+   записано в JSDoc `NewChecklistItemShape`.
+6. **Гонка fence.** Fence проверяется первым шагом двери и повторно в `commitLocalUpdate` перед записью; между
+   ними документ может быть уже изменён, но строка не появится. Так же ведёт себя путь зеркала E4-S3; AC5
+   («до кодирования кадра и до записи») выполнен.
+7. **`src/test/epic8/support.ts` оставлен как есть** — причина в разделе о переписанных ожиданиях.
+8. **Не сделано и не делалось (вне объёма S1):** экран и действия (S2), перестановка и авторитет `checked`
+   (S3), заголовок (S4), офлайн-доставка/переотправка хвоста и read-only на экране (S5), сквозной сценарий
+   (S6), `CREATED_NOTE_TYPE`, расширение `editor-web`, новые зависимости. Долги E4 (исход применения апдейта в
+   мосте, цена проверки предела — правка чек-листа платит ту же цену), Q2, вариант B, R7/awareness, Q16-хвост,
+   приёмка на устройстве и расхождение Node 22.23.4 / 24.x остаются как названы в эпике.

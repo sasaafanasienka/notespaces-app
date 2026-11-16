@@ -579,8 +579,13 @@ describe('overlay не трогает Yjs (AC4)', () => {
         [ITEM_C, 'C', true],
       ] as const) {
         const item = new Y.Map<unknown>();
+        const ytext = new Y.Text();
+
+        // `text` — `Y.Text` по контракту (E9-S1, AC6): фикстуру читает
+        // `readChecklistItems`, и строковый `text` теперь отказ.
+        ytext.insert(0, text);
         item.set('id', id);
-        item.set('text', text);
+        item.set('text', ytext);
         item.set('checked', checked);
         items.push([item]);
       }

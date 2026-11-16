@@ -43,6 +43,15 @@ export const DOCUMENT_SCHEMA_VERSION = 1;
 export const META_ROOT = 'meta';
 export const TITLE_ROOT = 'title';
 export const TEXT_ROOT = 'body';
+/**
+ * Корень чек-листа: `Y.Array` из `Y.Map` (E9-S1, AD-4).
+ *
+ * Guard этого модуля проверяет только присутствие корня: класс типа на границе
+ * обновления не виден (см. шапку). Форма **элемента** — `id` (immutable ULID),
+ * `text` (`Y.Text`), `checked` (boolean) и запрет неизвестных полей — живёт в
+ * `content/checklist/item.ts`; здесь она не дублируется, иначе два описания
+ * разошлись бы молча.
+ */
 export const CHECKLIST_ROOT = 'items';
 
 /** Типы заметок, для которых у схемы v1 есть корень контента. */
