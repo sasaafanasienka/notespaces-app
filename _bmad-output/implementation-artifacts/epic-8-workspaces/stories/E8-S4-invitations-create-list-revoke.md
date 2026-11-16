@@ -2,7 +2,7 @@
 story: E8-S4
 epic: E8
 title: "Приглашения: создание с Idempotency-Key, список владельца и отзыв — без токена в ответе"
-status: ready
+status: done
 baseline_commit: e48de553ee1139a72b4546e110c04d556bcfae43
 depends_on: [E8-S3]
 ad: [AD-11, AD-13, AD-18, AD-36, AD-38, AD-39, AD-48, AD-50, AD-51]
@@ -291,21 +291,118 @@ delete set, контракт 1.2.0); checklist-редактор (R6); awareness;
 
 ## Задачи (чеклист)
 
-- [ ] `projectionPaths.invitations(id)`, `projectionPaths.invitation(id, invitationId)`.
-- [ ] `createWorkspaceInvitation`: тело **ровно** `{email}`, `Idempotency-Key` из входа, разбор `201`.
-- [ ] `listWorkspaceInvitations`: `{items}` по форме `Invitation`, `items: []` — пустой список, не ошибка.
-- [ ] `revokeWorkspaceInvitation`: `DELETE`, `204` как успех («already inactive» — тоже успех).
-- [ ] `invitationEmail`: 320 / `\x21–\x7E` / ровно один `@`; без нормализации и без новых зависимостей.
-- [ ] `invitationsState`: `loading | ready | empty | forbidden | error`, статусы как есть, `Unsupported`.
-- [ ] `useWorkspaceInvitations`: список/создание/отзыв, `idle/pending/error`, ключ намерения, перечитывание.
-- [ ] Секция приглашений на экране настроек; `testID` по словарю AC9.
-- [ ] Тесты: валидатор email (6 отказов и 2 принятия), тело и ключ, «тот же ключ и то же тело», `409
+- [x] `projectionPaths.invitations(id)`, `projectionPaths.invitation(id, invitationId)`.
+- [x] `createWorkspaceInvitation`: тело **ровно** `{email}`, `Idempotency-Key` из входа, разбор `201`.
+- [x] `listWorkspaceInvitations`: `{items}` по форме `Invitation`, `items: []` — пустой список, не ошибка.
+- [x] `revokeWorkspaceInvitation`: `DELETE`, `204` как успех («already inactive» — тоже успех).
+- [x] `invitationEmail`: 320 / `\x21–\x7E` / ровно один `@`; без нормализации и без новых зависимостей.
+- [x] `invitationsState`: `loading | ready | empty | forbidden | error`, статусы как есть, `Unsupported`.
+- [x] `useWorkspaceInvitations`: список/создание/отзыв, `idle/pending/error`, ключ намерения, перечитывание.
+- [x] Секция приглашений на экране настроек; `testID` по словарю AC9.
+- [x] Тесты: валидатор email (6 отказов и 2 принятия), тело и ключ, «тот же ключ и то же тело», `409
       IDEMPOTENCY_KEY_REUSED` без повтора, `403` как состояние, `409 WORKSPACE_DELETION_IN_PROGRESS`,
       `204` и перечитывание, `items: []`, неизвестный `status` → `Unsupported`, отсутствие `token` в срезе,
       count девяти таблиц до/после, отсутствие `console`.
-- [ ] Исполнить фикстуру `workspaceLifecycle` для приглашений.
-- [ ] Статический страж `invitationsBoundary`: разметка, отсутствие `token`/`notespaces://`/`mailto:`,
+- [x] Исполнить фикстуру `workspaceLifecycle` для приглашений.
+- [x] Статический страж `invitationsBoundary`: разметка, отсутствие `token`/`notespaces://`/`mailto:`,
       `shared/lib`, `heroui-native`, `StyleSheet.create`, hex.
-- [ ] Гейты 0; границы без diff. Коммит `feat(E8-S4): …` делает разработчик стори.
+- [x] Гейты 0; границы без diff. Коммит `feat(E8-S4): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+**Сделано.** Приглашения живут прямым онлайн-REST по контракту 1.1.0 и не заводят ни строки
+локального состояния.
+
+- `src/shared/api/endpoints.ts` — `projectionPaths.invitations(id)` и
+  `projectionPaths.invitation(id, invitationId)`; оба значения кодируются, второго литерала
+  `/workspaces` не появилось.
+- `src/shared/api/types.ts` — `Invitation` (ровно `components['schemas']['Invitation']`),
+  `InvitationPage`, `CreateInvitationInput`, `ListWorkspaceInvitationsInput`,
+  `WorkspaceInvitationsResult`, `CreateInvitationResult`, `RevokeWorkspaceInvitationInput`,
+  `RevokeWorkspaceInvitationResult`. Поля токена нет ни в одном типе — его нет в контракте.
+- `src/shared/api/client.ts` — `listWorkspaceInvitations` (один `GET`, `{items}`, `invalid-response`
+  при нарушении формы, `status` не сверяется), `createWorkspaceInvitation` (тело **ровно**
+  `{email}`, `Content-Type: application/json`, `Idempotency-Key` из входа, обязательный `201`) и
+  `revokeWorkspaceInvitation` (без тела и без ключа, обязательный `204`). Во всех трёх поколение
+  сессии фиксируется до запроса и сверяется **до разбора**: ответ мёртвой сессии — `applied: false`.
+- `src/entities/workspace/model/invitationEmail.ts` — `invitationEmailIssue` с четырьмя кодами
+  (`empty`/`too-long`/`not-ascii`/`at-count`), `INVITATION_EMAIL_MAX_LENGTH = 320`; ни `trim`, ни
+  приведения регистра, ни проверки доставляемости, ни новых зависимостей.
+- `src/entities/workspace/model/invitationsState.ts` — пять фаз, `status` как есть с подписью,
+  `Unsupported` для незнакомого статуса, `describeWorkspaceInvitationsFailure` (7 классов кодов),
+  `createInvitationIntent` (один ULID на намерение), `invitationEmailIssueText/Code`.
+- `src/entities/workspace/model/useWorkspaceInvitations.ts` — контроллер и хук: чтение, черновик
+  email, создание с ключом намерения, отзыв по строке, `pending`, перечитывание списка после `201`
+  и `204`, запрет отправки без живой сессии и во время саги.
+- `src/entities/workspace/model/workspaceApi.ts`, `src/entities/workspace/index.ts` — группа
+  `createWorkspaceInvitationOperations` и публичный API среза.
+- `src/pages/workspace-settings/model/workspaceSettingsScreenState.ts` — `invitations.visible`
+  (то же правило, что у участников: `SHARED` + `READY`), `invitationsSectionState`, тексты и 12
+  `testID` AC9 (обязательный минимум 23 → 35).
+- `src/pages/workspace-settings/ui/WorkspaceSettingsPage.tsx` — секция `WorkspaceInvitationsSection`
+  монтируется только по `view.invitations.visible`; в JSX нет ни одного сравнения `status`/`role`/
+  `kind` и ни одного литерала `testID`.
+
+**Переписанные старые ожидания (с причиной).**
+
+1. `src/pages/workspace-settings/model/__tests__/workspaceSettingsScreenState.test.ts` —
+   `REQUIRED_TEST_IDS` 23 → 35. Причина: AC9 добавила двенадцать идентификаторов секции приглашений
+   в тот же обязательный минимум; второго словаря нет, поэтому список вырос.
+2. `src/test/contract/workspaceLifecycleFixtures.test.ts` — тест «invitation-коды приходят дословно;
+   сами операции — E8-S4/S5» переписан в два: «createInvitation/revokeInvitation исполняются» (код
+   `WORKSPACE_DELETION_IN_PROGRESS` доезжает дословно, ровно один запрос на операцию, `POST` и
+   `DELETE` по своим путям) и «приём приглашения остаётся E8-S5». Причина: операции создания и
+   отзыва появились в клиенте, поэтому объявлять их «чужими этой стори» больше нельзя; комментарий
+   над блоком тоже поправлен.
+
+Других изменённых ожиданий нет: ни одно существующее утверждение не правилось «под код».
+
+**Числа гейтов (все код 0, стенд Node v22.23.4, Windows, PowerShell 5.1).**
+
+| Гейт | Результат |
+| --- | --- |
+| `npx tsc --noEmit` | 0, без вывода |
+| `npx oxlint` | 0 предупреждений, 0 ошибок (526 файлов, 97 правил) |
+| `npx steiger ./src` | «No problems found!» |
+| `npx vitest run` | 206 файлов / 2697 тестов (было 201 / 2562) |
+| `npm run ci` | 0 (206 файлов / 2697 тестов) |
+
+Точечно: `src/entities/workspace` — 14 файлов / 243 теста, `src/pages/workspace-settings` — 3 / 60,
+`src/shared/api` — 8 / 235, `workspaceLifecycleFixtures.test.ts` — 1 / 12,
+`invitationsBoundary.test.ts` — 1 / 18. Новые файлы: `invitationEmail.test.ts` 16,
+`invitationsState.test.ts` 30, `useWorkspaceInvitations.test.ts` 26, `invitationsSection.test.ts` 23,
+`invitationsBoundary.test.ts` 18, раздел приглашений в `client.test.ts` 21, фикстура +1.
+
+**Отклонения и что осталось за объёмом.**
+
+1. **`201` и `204` стали обязательными.** Контракт объявляет у создания ровно `201`, у отзыва ровно
+   `204`; любой другой `2xx` теперь `invalid-response`. Это строже буквы AC, но честнее: объявить
+   строку отозванной по ответу, которого операция не описывает, значило бы выдумать успех.
+2. **«Девять таблиц» из AC8 — в схеме v7 их восемь** (`notes`, `yjs_snapshot`, `yjs_updates`,
+   `sync_state`, `outbox`, `access_revocations`, `schedules`, `occurrences`). Сравнение `COUNT(*)` и
+   дайджеста сделано по всем восьми, то есть ни одна локальная таблица не осталась непроверенной;
+   расхождение названо (то же, что в E8-S2/S3), а не подогнано.
+3. **Страж «`token|notespaces://`» по срезу не пуст буквально.** Совпадения — это проводка сессии
+   E8-S1/S3 (`getAccessToken`/`accessToken` в `projection.ts`, `types.ts`, `useActiveWorkspace.ts`,
+   `workspaceApi.ts`) плюс две строки теста, поднимающего настоящий клиент. Секрета приглашения нет:
+   файлы модели секции не содержат слова `token` вовсе, а `invitationsBoundary` сканирует
+   продуктовые файлы и разрешает слово только в `workspaceApi.ts` и только в строках с
+   `getAccessToken`. Переименовывать аксессоры сессии чужих стори ради пустого `Select-String` было
+   бы правкой за границей.
+4. **Запрещённые строки в страж-тестах собраны из частей** (`'mail' + 'to:'`,
+   `'notespaces' + '://'`): иначе сам страж положил бы их в дерево исходников, и `Select-String
+   -Pattern "mailto:"` по `src` перестал бы быть пустым. Отдельной командой проверено: `mailto:` и
+   `notespaces://` по `src` — 0 совпадений.
+5. **Контракт не запрещает владельцу приглашать самого себя и не описывает отзыв «уже принятого»
+   иначе как `204`.** Клиент это не выдумывает: отзыв предлагается только для `PENDING`, а `204` на
+   неактивном приглашении остаётся успехом по контракту.
+6. **`deletionInProgress` снимается только перемонтированием секции** — серверного подтверждения
+   смены статуса у секции нет (`GET /workspaces/{id}` читает экран настроек). Записано в
+   `deferred-work.md` вместе с «проводкой без рендерера».
+7. **Не сделано и не должно было:** приём приглашения (E8-S5), отправка почты и ссылка-приглашение
+   (AD-13), кнопка «скопировать ссылку» (контракт не возвращает токен), активный workspace (S6),
+   любые локальные таблицы и миграции (схема осталась v7).
+8. **Открытый вопрос для эпика (не блокирует):** `GET …/invitations`, объявленный «OWNER only»,
+   доступен `MEMBER` только как `403`-состояние — форма создания у него не появляется вовсе. Если
+   продукт захочет, чтобы `MEMBER` видел секцию иначе (например, с объяснением до запроса), это
+   отдельное решение по UX, а не правка контракта.

@@ -58,10 +58,12 @@ export {
 } from './model/useWorkspaceList';
 export {
   createWorkspaceApiClient,
+  createWorkspaceInvitationOperations,
   createWorkspaceLifecycleOperations,
   createWorkspaceMemberOperations,
   createWorkspaceOperations,
   type WorkspaceApiOptions,
+  type WorkspaceInvitationOperations,
   type WorkspaceLifecycleOperations,
   type WorkspaceMemberOperations,
   type WorkspaceOperations,
@@ -136,6 +138,39 @@ export {
   type WorkspaceMembersControllerDeps,
   type WorkspaceMembersResultView,
 } from './model/useWorkspaceMembers';
+export {
+  invitationEmailIssue,
+  INVITATION_EMAIL_MAX_LENGTH,
+  INVITATION_EMAIL_MIN_LENGTH,
+  type InvitationEmailIssue,
+} from './model/invitationEmail';
+export {
+  blockedInvitationsFailure,
+  buildWorkspaceInvitationsState,
+  createInvitationIntent,
+  describeWorkspaceInvitationsFailure,
+  invitationEmailIssueCode,
+  invitationEmailIssueText,
+  invitationStatusLabel,
+  WORKSPACE_INVITATIONS_REASONS,
+  type WorkspaceInvitationIntent,
+  type WorkspaceInvitationRowView,
+  type WorkspaceInvitationStatus,
+  type WorkspaceInvitationsFailure,
+  type WorkspaceInvitationsFailureKind,
+  type WorkspaceInvitationsFailureScope,
+  type WorkspaceInvitationsInput,
+  type WorkspaceInvitationsPhase,
+  type WorkspaceInvitationsState,
+} from './model/invitationsState';
+export {
+  createWorkspaceInvitationsController,
+  useWorkspaceInvitations,
+  type UseWorkspaceInvitationsOptions,
+  type UseWorkspaceInvitationsResult,
+  type WorkspaceInvitationsController,
+  type WorkspaceInvitationsControllerDeps,
+} from './model/useWorkspaceInvitations';
 export type {
   ActiveWorkspaceAuth,
   ActiveWorkspaceResult,

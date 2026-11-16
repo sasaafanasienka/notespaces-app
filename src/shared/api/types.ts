@@ -277,6 +277,111 @@ export type RemoveWorkspaceMemberResult =
   | { readonly applied: false }
   | { readonly applied: true };
 
+/**
+ * Приглашение общей области из контракта 1.1.0 (E8-S4, AC2, AC5).
+ *
+ * Ровно `components['schemas']['Invitation']` (`openapi.yaml:1089–1099`): `id`,
+ * `workspaceId`, `email`, `status`, `expiresAt`, `createdAt` и ничего другого
+ * (`additionalProperties: false`). Локальной копии полей нет — иначе она пережила
+ * бы изменение контракта и разошлась бы с ним молча (AD-15).
+ *
+ * **Токена здесь нет и не будет.** Контракт говорит дословно: «The response never
+ * contains the raw claim token». Поэтому тип не содержит поля с секретом, клиент
+ * не восстанавливает его из `id` и не собирает из него ссылку (AD-13, AC7).
+ *
+ * `status` — строка enum контракта, но разбор её не сверяет: незнакомое значение
+ * обязано доехать до модели, которая ответит `Unsupported` (AD-38), а не быть
+ * отвергнутым вместе со всей страницей.
+ */
+export type Invitation = components['schemas']['Invitation'];
+
+/**
+ * Ответ `GET /workspaces/{id}/invitations` — ровно `{ items }` (E8-S4, AC5).
+ *
+ * Пагинации у операции нет: контракт не объявляет ни `limit`, ни `cursor`, ни
+ * `nextCursor` (`openapi.yaml:402–413`), поэтому «страница приглашений» — это весь
+ * список. Второй запрос за продолжением не выполняется: продолжения нет.
+ */
+export interface InvitationPage {
+  readonly items: readonly Invitation[];
+}
+
+/**
+ * Вход `createWorkspaceInvitation` — `POST …/invitations` (E8-S4, AC2, AC3; AD-48).
+ *
+ * Ровно три поля, и каждое принадлежит намерению, а не попытке:
+ * - `email` — как ввёл пользователь: 1…320, печатный ASCII, один `@`. Клиент не
+ *   приводит регистр, не переписывает `+` и точки и не обрезает края: канонизация
+ *   (`ASCII lower`) объявлена серверной, а обрезанное значение — другой email;
+ * - `idempotencyKey` — `Idempotency-Key` (16…128 по контракту), один на намерение
+ *   «пригласить этот email в эту область». Клиент его не генерирует и не
+ *   переиспользует между вызовами, иначе повтор стал бы другой операцией;
+ * - `workspaceId` — область из маршрута.
+ *
+ * Других полей в теле нет: `additionalProperties: false` у requestBody.
+ */
+export interface CreateInvitationInput {
+  readonly workspaceId: string;
+  /** Email как введён; нормализации нет. */
+  readonly email: string;
+  /** `Idempotency-Key` (16…128); тот же на повтор того же намерения. */
+  readonly idempotencyKey: string;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Результат `createWorkspaceInvitation` (E8-S4, AC2, AC3; AD-36).
+ *
+ * `applied: false` — ответ пришёл после смены поколения сессии: он не разобран и
+ * не отдан вызывающему ни успехом, ни ошибкой. `applied: true` несёт `Invitation`
+ * из `201` контракта — без токена, которого в ответе нет.
+ */
+export type CreateInvitationResult =
+  | { readonly applied: false }
+  | { readonly applied: true; readonly invitation: Invitation };
+
+/** Вход `listWorkspaceInvitations`: область и отмена (E8-S4, AC5). */
+export interface ListWorkspaceInvitationsInput {
+  readonly workspaceId: string;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Результат `listWorkspaceInvitations` (E8-S4, AC5; AD-36).
+ *
+ * `applied: false` — поколение сессии сменилось: прочитанное не отдаётся, потому
+ * что оно принадлежит мёртвой сессии (тот же приём, что у участников E8-S3).
+ */
+export type WorkspaceInvitationsResult =
+  | { readonly applied: false }
+  | { readonly applied: true; readonly page: InvitationPage };
+
+/**
+ * Вход `revokeWorkspaceInvitation` — `DELETE …/invitations/{id}` (E8-S4, AC6; AD-48).
+ *
+ * Ни тела, ни ключа идемпотентности: контракт объявляет только `204` и коды
+ * отказа, а `Idempotency-Key` для этой операции не описан (`openapi.yaml:460–474`).
+ * `email` здесь нет намеренно: ключ строки — `invitationId`, а почта — данные
+ * строки, которые не должны попадать ни в запрос, ни в лог (AD-39).
+ */
+export interface RevokeWorkspaceInvitationInput {
+  readonly workspaceId: string;
+  /** `Invitation.id`, а не email (AD-39). */
+  readonly invitationId: string;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Результат `revokeWorkspaceInvitation` (E8-S4, AC6; AD-36).
+ *
+ * `204` не несёт тела и означает «revoked or already inactive»: успех — это факт
+ * `applied: true`, а не разобранный объект. Список после успеха перечитывается
+ * запросом, а не патчится локально (AD-51).
+ */
+export type RevokeWorkspaceInvitationResult =
+  | { readonly applied: false }
+  | { readonly applied: true };
+
 
 /**
  * Тело `POST /auth/register` и `POST /auth/login` (E2-S2, AD-13).

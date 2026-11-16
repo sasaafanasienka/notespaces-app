@@ -30,6 +30,7 @@ import { ScrollView } from 'react-native';
 import { sessionAuth, useSession } from '@/entities/session';
 import {
   deviceAppState,
+  useWorkspaceInvitations,
   useWorkspaceMembers,
   useWorkspaceSettings,
   type WorkspaceMembersWorkspace,
@@ -37,6 +38,7 @@ import {
 import { Box, Button, Input, Screen, Skeleton, Text } from '@/shared/ui';
 
 import {
+  invitationsSectionState,
   membersSectionState,
   WORKSPACE_SETTINGS_SCREEN_TEST_IDS as IDS,
   WORKSPACE_SETTINGS_SCREEN_TEXTS as TEXTS,
@@ -219,6 +221,224 @@ function WorkspaceMembersSection({
           {view.unsupportedRoleNote}
         </Text>
       )}
+
+      {view.needsNetworkText === null ? null : (
+        <Text variant="caption" tone="muted">
+          {view.needsNetworkText}
+        </Text>
+      )}
+    </Box>
+  );
+}
+
+/** Параметры секции приглашений (E8-S4, AC1–AC7). */
+interface WorkspaceInvitationsSectionProps {
+  readonly workspaceId: string;
+  readonly sessionState: string;
+}
+
+/**
+ * Секция приглашений (E8-S4, AC1–AC7; AD-11, AD-13, AD-18, AD-48, AD-51).
+ *
+ * Отдельный компонент по той же причине, что и секция участников: хук нельзя
+ * вызывать условно, а у личной области и вне `READY` секции нет и запроса
+ * `GET …/invitations` быть не должно (AC4, AC5). Видимость решает
+ * `workspaceSettingsScreenState`, поэтому «нет запроса» следует из того, что
+ * компонент не смонтирован, а не из флага внутри хука.
+ *
+ * В JSX нет ни одного сравнения `status`, `role` или `kind`: что видно, что можно
+ * и каким `testID` — приходит из `invitationsSectionState`. Токена приглашения
+ * здесь нет и не будет: контракт 1.1.0 его не возвращает, поэтому ни поля, ни
+ * кнопки «скопировать ссылку» (AC7).
+ */
+function WorkspaceInvitationsSection({
+  workspaceId,
+  sessionState,
+}: WorkspaceInvitationsSectionProps) {
+  const invitations = useWorkspaceInvitations({
+    workspaceId,
+    auth: sessionAuth,
+    sessionState,
+  });
+  // `online` берётся у самого хука: второго источника «сессия позволяет
+  // мутацию» на экране нет.
+  const view = invitationsSectionState({
+    invitations,
+    online: invitations.online,
+  });
+
+  return (
+    <Box gap="sm" padding="sm" radius="md" border="subtle" background="surface">
+      <Text variant="label">{view.title}</Text>
+
+      {view.loading ? (
+        <Text variant="caption" tone="muted">
+          {view.loadingText}
+        </Text>
+      ) : null}
+
+      {view.rows.length === 0 ? null : (
+        <Box gap="sm" testID={IDS.invitationsList}>
+          {view.rows.map((row) => (
+            <Box
+              key={row.invitationId}
+              gap="sm"
+              padding="sm"
+              radius="md"
+              border="subtle"
+              testID={IDS.invitationRow}
+            >
+              <Text variant="body" testID={IDS.invitationEmail}>
+                {row.email}
+              </Text>
+              {/* Подпись не подменяет значение: рядом видно, что подтвердил
+                  сервер (AC5, AD-38). */}
+              <Text variant="caption" tone="muted" testID={IDS.invitationStatus}>
+                {row.statusText}
+              </Text>
+              <Text variant="caption" tone="muted" testID={IDS.invitationExpires}>
+                {`${TEXTS.invitationExpiresLabel} ${row.expiresAt} · ${TEXTS.invitationCreatedLabel} ${row.createdAt}`}
+              </Text>
+              {row.revocable ? (
+                <Box className="flex-row" justify="end">
+                  {/* Один `DELETE` без тела и без ключа; занятость строки гасит
+                      второе нажатие (AC6). */}
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onPress={() => {
+                      invitations.revoke(row.invitationId);
+                    }}
+                    isDisabled={row.pending || !invitations.online}
+                    testID={IDS.invitationRevoke}
+                    accessibilityLabel="Отозвать приглашение"
+                  >
+                    {row.revokeLabel}
+                  </Button>
+                </Box>
+              ) : null}
+            </Box>
+          ))}
+        </Box>
+      )}
+
+      {/* `items: []` — «ожидающих приглашений нет», а не отказ (AC5). */}
+      {view.emptyText === null ? null : (
+        <Text variant="caption" tone="muted" testID={IDS.invitationsEmpty}>
+          {view.emptyText}
+        </Text>
+      )}
+
+      {/* `403` на чтении: состояние с объяснением, а не пустой список (AC5).
+          Код — отдельной строкой, а не склейкой с объяснением (AD-38). */}
+      {view.forbiddenText === null ? null : (
+        <Box gap="sm" testID={IDS.invitationsForbidden}>
+          <Text variant="label">{TEXTS.forbiddenTitle}</Text>
+          <Text variant="caption" tone="muted">
+            {view.forbiddenText}
+          </Text>
+          {view.forbiddenCode === null ? null : (
+            <Text variant="caption" tone="muted">
+              {`${TEXTS.errorCodeLabel}: ${view.forbiddenCode}`}
+            </Text>
+          )}
+        </Box>
+      )}
+
+      {/* Отказ чтения/действия, кроме `409` и проверки формы: объяснение, код
+          отдельной строкой и ручной повтор там, где он осмыслен (AC2, AC6). */}
+      {view.errorText === null ? null : (
+        <Box gap="sm">
+          <Text variant="label">{view.errorTitle}</Text>
+          <Text variant="caption" tone="muted">
+            {view.errorText}
+          </Text>
+          {view.errorCode === null ? null : (
+            <Text variant="caption" tone="muted">
+              {`${TEXTS.errorCodeLabel}: ${view.errorCode}`}
+            </Text>
+          )}
+          {view.showRetry ? (
+            <Button
+              size="sm"
+              onPress={invitations.refresh}
+              testID={IDS.errorRetry}
+              accessibilityLabel="Перечитать приглашения"
+            >
+              {TEXTS.invitationsRetry}
+            </Button>
+          ) : null}
+        </Box>
+      )}
+
+      {/* `409`: конфликт, повтор ключа или идущая сага — список остаётся, код
+          показывается дословно (AC4). */}
+      {view.conflictText === null ? null : (
+        <Box gap="sm" testID={IDS.invitationConflict}>
+          <Text variant="caption" tone="danger">
+            {view.conflictText}
+          </Text>
+          {view.conflictCode === null ? null : (
+            <Text variant="caption" tone="muted">
+              {`${TEXTS.errorCodeLabel}: ${view.conflictCode}`}
+            </Text>
+          )}
+        </Box>
+      )}
+
+      {view.unsupportedStatusNote === null ? null : (
+        <Text variant="caption" tone="muted">
+          {view.unsupportedStatusNote}
+        </Text>
+      )}
+
+      {/* Форма создания: только после успешного чтения, то есть после серверного
+          подтверждения роли (AD-11). */}
+      {view.createVisible ? (
+        <Box
+          gap="sm"
+          padding="sm"
+          radius="md"
+          border="subtle"
+          testID={IDS.invitationCreate}
+        >
+          <Text variant="label" tone="muted">
+            {TEXTS.invitationEmailLabel}
+          </Text>
+          <Input
+            value={view.email}
+            onChangeText={invitations.setEmail}
+            placeholder={TEXTS.invitationEmailPlaceholder}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="email-address"
+            editable={view.emailEditable}
+            testID={IDS.invitationEmailInput}
+            accessibilityLabel="Email для приглашения"
+          />
+          {/* Отказ формы — типизированный код из модели, а не `alert` (AC1). */}
+          {view.emailIssueText === null ? null : (
+            <Text variant="caption" tone="danger">
+              {view.emailIssueText}
+            </Text>
+          )}
+          <Box className="flex-row" gap="sm" justify="end">
+            <Button
+              size="sm"
+              onPress={invitations.submit}
+              isDisabled={!view.canSubmit}
+              testID={IDS.invitationSubmit}
+              accessibilityLabel="Отправить приглашение"
+            >
+              {view.submitLabel}
+            </Button>
+          </Box>
+          {/* AC7: ссылки у клиента нет, и экран не делает вид, что она есть. */}
+          <Text variant="caption" tone="muted">
+            {view.noLinkNote}
+          </Text>
+        </Box>
+      ) : null}
 
       {view.needsNetworkText === null ? null : (
         <Text variant="caption" tone="muted">
@@ -598,6 +818,13 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
               currentUserId={userId}
               sessionState={state}
             />
+          ) : null}
+
+          {/* Приглашения: секция существует только у общей области в `READY`
+              (AC4). У `PERSONAL` и вне `READY` её нет вовсе, поэтому и запроса
+              `GET …/invitations` не бывает — компонент не смонтирован. */}
+          {view.invitations.visible ? (
+            <WorkspaceInvitationsSection workspaceId={workspaceId} sessionState={state} />
           ) : null}
         </Box>
       </ScrollView>

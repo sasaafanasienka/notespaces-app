@@ -22,6 +22,7 @@
  */
 
 import type {
+  WorkspaceInvitationsState,
   WorkspaceMembersState,
   WorkspaceSettingsState,
 } from '@/entities/workspace';
@@ -113,6 +114,30 @@ export const WORKSPACE_SETTINGS_SCREEN_TEST_IDS = {
   membersError: 'workspace-members-error',
   /** `409` при удалении участника: конфликт и сага удаления (E8-S3, AC4). */
   memberConflict: 'workspace-member-conflict',
+  /** Список приглашений общей области (E8-S4, AC5). */
+  invitationsList: 'workspace-invitations-list',
+  /** Одна строка приглашения (E8-S4, AC5). */
+  invitationRow: 'workspace-invitation-row',
+  /** Email, на который выдано приглашение; в логи не попадает (E8-S4, AC5). */
+  invitationEmail: 'workspace-invitation-email',
+  /** `status` как есть плюс человекочитаемая подпись (E8-S4, AC5). */
+  invitationStatus: 'workspace-invitation-status',
+  /** `expiresAt` и `createdAt` строкой контракта (E8-S4, AC5). */
+  invitationExpires: 'workspace-invitation-expires',
+  /** Форма создания приглашения целиком (E8-S4, AC2). */
+  invitationCreate: 'workspace-invitation-create',
+  /** Поле email: проверяется ровно `AsciiEmail`, без нормализации (E8-S4, AC1). */
+  invitationEmailInput: 'workspace-invitation-email-input',
+  /** Единственный жест, который шлёт `POST …/invitations` (E8-S4, AC2, AC3). */
+  invitationSubmit: 'workspace-invitation-submit',
+  /** Отзыв строки: один `DELETE` без тела и без ключа (E8-S4, AC6). */
+  invitationRevoke: 'workspace-invitation-revoke',
+  /** `items: []` — ожидающих приглашений нет; это не ошибка (E8-S4, AC5). */
+  invitationsEmpty: 'workspace-invitations-empty',
+  /** `403`: список приглашений доступен только владельцу (E8-S4, AC5; AD-11). */
+  invitationsForbidden: 'workspace-invitations-forbidden',
+  /** `409`: конфликт, `IDEMPOTENCY_KEY_REUSED` или идущая сага (E8-S4, AC4). */
+  invitationConflict: 'workspace-invitation-conflict',
 } as const;
 
 /**
@@ -148,6 +173,21 @@ export const WORKSPACE_SETTINGS_SCREEN_REQUIRED_TEST_IDS = [
   'workspace-members-forbidden',
   'workspace-members-error',
   'workspace-member-conflict',
+  // E8-S4, AC9: секция приглашений добавила двенадцать идентификаторов к тому же
+  // обязательному минимуму экрана. Отдельного словаря нет — иначе страж и
+  // страница читали бы два списка.
+  'workspace-invitations-list',
+  'workspace-invitation-row',
+  'workspace-invitation-email',
+  'workspace-invitation-status',
+  'workspace-invitation-expires',
+  'workspace-invitation-create',
+  'workspace-invitation-email-input',
+  'workspace-invitation-submit',
+  'workspace-invitation-revoke',
+  'workspace-invitations-empty',
+  'workspace-invitations-forbidden',
+  'workspace-invitation-conflict',
 ] as const;
 
 /**
@@ -223,6 +263,38 @@ export const WORKSPACE_SETTINGS_SCREEN_TEXTS = {
   /** AD-38: незнакомая роль названа, а не спрятана. */
   membersUnsupportedRole:
     'Роль одного из участников не распознана этой сборкой — действие для него недоступно.',
+  /** Заголовок секции приглашений (E8-S4, AC5). */
+  invitationsTitle: 'Приглашения',
+  invitationsLoading: 'Читаем приглашения…',
+  /** AC5: `items: []` — «нет ожидающих приглашений», а не отказ. */
+  invitationsEmpty: 'Ожидающих приглашений нет.',
+  /** AC5: `403` показывается, а не превращается в пустой список (AD-11). */
+  invitationsForbidden:
+    'Сервер отказал в доступе к приглашениям: список доступен только владельцу рабочей области.',
+  invitationsErrorTitle: 'Не удалось прочитать приглашения',
+  /** AC2: отказ создания показывается под формой, а не вместо списка. */
+  invitationCreateErrorTitle: 'Не удалось создать приглашение',
+  /** AC6: отказ отзыва — своя строка, чтобы не путать с созданием. */
+  invitationRevokeErrorTitle: 'Не удалось отозвать приглашение',
+  invitationsRetry: 'Повторить',
+  /** AC1: подпись поля email. */
+  invitationEmailLabel: 'Email для приглашения',
+  invitationEmailPlaceholder: 'friend@example.com',
+  /** AC2: единственный жест, который отправляет приглашение. */
+  invitationCreate: 'Пригласить',
+  invitationCreatePending: 'Приглашаем…',
+  /** AC6: подпись действия отзыва. */
+  invitationRevoke: 'Отозвать',
+  invitationRevokePending: 'Отзываем…',
+  /** AC5: даты показываются строкой контракта, с подписью и без пересчёта. */
+  invitationExpiresLabel: 'действует до',
+  invitationCreatedLabel: 'создано',
+  /** AC7: подписи не содержат ни ссылки, ни токена — их у клиента нет. */
+  invitationNoLinkNote:
+    'Ссылка-приглашение формируется вне приложения: сервер не возвращает её клиенту, поэтому скопировать её здесь нельзя.',
+  /** AD-38: незнакомый статус назван, а не спрятан. */
+  invitationsUnsupportedStatus:
+    'Статус одного из приглашений не распознан этой сборкой — действие для него недоступно, а значение показано как есть.',
 } as const;
 
 /** Что именно показывает экран: ровно семь фаз AC9. */
@@ -279,6 +351,18 @@ export interface WorkspaceSettingsScreenMembersSection {
   readonly visible: boolean;
 }
 
+/**
+ * Секция приглашений на уровне экрана (E8-S4, AC4, AC5).
+ *
+ * Тот же вопрос, что у участников: «есть ли секция». Сама секция решается отдельной
+ * чистой функцией (`invitationsSectionState`), потому что она монтируется вместе с
+ * хуком: у `PERSONAL` и вне `READY` запроса `GET …/invitations` не бывает вовсе.
+ */
+export interface WorkspaceSettingsScreenInvitationsSection {
+  /** `SHARED` + `READY`: список приглашений и форма имеют смысл. */
+  readonly visible: boolean;
+}
+
 /** Всё, что решает экран. */
 export interface WorkspaceSettingsScreenView {
   readonly kind: WorkspaceSettingsScreenKind;
@@ -318,6 +402,8 @@ export interface WorkspaceSettingsScreenView {
   readonly restore: WorkspaceSettingsScreenRestoreView;
   /** Секция участников: есть или нет (E8-S3, AC6). */
   readonly members: WorkspaceSettingsScreenMembersSection;
+  /** Секция приглашений: есть или нет (E8-S4, AC4, AC5). */
+  readonly invitations: WorkspaceSettingsScreenInvitationsSection;
 }
 
 /** Вход решения: модель, сессия и эфемерное состояние экрана (AD-41). */
@@ -502,6 +588,12 @@ export function workspaceSettingsScreenState(
       visible:
         state.capabilities.kind === 'shared' && state.phase === 'ready',
     },
+    invitations: {
+      // E8-S4, AC4: то же правило, что у участников. `MEMBER` секцию видит и
+      // получает `403` — это отдельное состояние, а не спрятанная секция (AD-11).
+      visible:
+        state.capabilities.kind === 'shared' && state.phase === 'ready',
+    },
   };
 }
 
@@ -678,5 +770,233 @@ export function membersSectionState(
     // AD-48: в `DEGRADED`/`REJECTED` мутация не начинается, и экран говорит это
     // прямо, а не оставляет нажатие без ответа.
     needsNetworkText: online ? null : WORKSPACE_SETTINGS_SCREEN_TEXTS.needsNetwork,
+  };
+}
+
+/** Одна строка списка приглашений в терминах разметки (E8-S4, AC5, AC6). */
+export interface WorkspaceInvitationsScreenRow {
+  /** Ключ и идентификатор действия: текстом не выводится. */
+  readonly invitationId: string;
+  /** Email приглашённого — данные строки, не диагностика (AD-39). */
+  readonly email: string;
+  /** `status` строкой контракта — значение не переписывается (AC5). */
+  readonly status: string;
+  /** Человекочитаемая подпись того же значения. */
+  readonly statusLabel: string;
+  /**
+   * Подпись и значение одной строкой (AC5).
+   *
+   * Подпись не подменяет значение: `PENDING` остаётся видимым как `PENDING`, и
+   * пользователь видит ровно то, что подтвердил сервер (AD-38).
+   */
+  readonly statusText: string;
+  /** `expiresAt` строкой контракта: даты сервера клиент не пересчитывает. */
+  readonly expiresAt: string;
+  /** `createdAt` строкой контракта. */
+  readonly createdAt: string;
+  /** Действие «отозвать» есть у этой строки. */
+  readonly revocable: boolean;
+  /** Запрос по строке идёт: кнопка не отправляет второй (AC6). */
+  readonly pending: boolean;
+  /** Подпись действия: «Отозвать» или «Отзываем…». */
+  readonly revokeLabel: string;
+}
+
+/** Вход секции: состояние модели и разрешение сессии (AC1–AC6). */
+export interface WorkspaceInvitationsSectionInput {
+  readonly invitations: WorkspaceInvitationsState;
+  /** Сессия `AUTHENTICATED`: только она разрешает онлайн-мутацию. */
+  readonly online: boolean;
+}
+
+/**
+ * Вид секции приглашений (E8-S4, AC1–AC6).
+ *
+ * Чистая функция, как и состояние экрана: разметка не решает, что показать, — она
+ * рисует `rows`, `emptyText`, `forbiddenText`, `errorText`, `conflictText` и форму
+ * создания с `testID`, которые выбраны здесь.
+ *
+ * Почему отказы разделены на четыре строки:
+ * - **отказ чтения** (`forbidden`/`error`) заменяет список: показывать строки,
+ *   которых сервер не отдал, нечем;
+ * - **`409`** (`CONFLICT`, `IDEMPOTENCY_KEY_REUSED`, сага удаления) показывается
+ *   своей строкой с кодом: список прочитан и остаётся на экране (AC4);
+ * - **отказ формы** (локальная проверка email) показывается под полем и не
+ *   выглядит как отказ сервера: запрос не отправлялся (AC1);
+ * - **остальной отказ действия** показывается строкой `invitations-error`… —
+ *   точнее, тем же `errorText`, и только он предлагает ручной повтор: сеть и `503`
+ *   — единственные повторяемые коды (AD-38).
+ *
+ * Форма создания существует только в фазе `ready`: читать приглашения может
+ * только `OWNER`, поэтому успешный `GET` и есть серверное подтверждение роли
+ * (AD-11). У `MEMBER` форма не появляется, а `403` показывается отдельным
+ * состоянием — это разные вещи и разные `testID`.
+ */
+export interface WorkspaceInvitationsSectionView {
+  readonly title: string;
+  /** Список читается: строк ещё нет, пустого экрана не показываем. */
+  readonly loading: boolean;
+  readonly loadingText: string;
+  readonly rows: readonly WorkspaceInvitationsScreenRow[];
+  readonly emptyText: string | null;
+  readonly forbiddenText: string | null;
+  /** Код серверного отказа в доступе; показывается отдельной строкой (AD-38). */
+  readonly forbiddenCode: string | null;
+  readonly errorTitle: string;
+  readonly errorText: string | null;
+  readonly errorCode: string | null;
+  readonly showRetry: boolean;
+  readonly conflictText: string | null;
+  readonly conflictCode: string | null;
+  /** Незнакомый статус назван (AD-38). */
+  readonly unsupportedStatusNote: string | null;
+  /** Сессия не позволяет онлайн-мутацию: сказано, почему кнопки не работают. */
+  readonly needsNetworkText: string | null;
+  /** Форма создания предлагается: список прочитан, значит роль подтверждена. */
+  readonly createVisible: boolean;
+  /** Черновик email как есть — без нормализации (AC1). */
+  readonly email: string;
+  readonly emailEditable: boolean;
+  /** Причина отказа формы; `null` — форма ошибки не показывает (AC1). */
+  readonly emailIssueText: string | null;
+  readonly canSubmit: boolean;
+  readonly submitLabel: string;
+  /** AC7: у клиента нет ссылки-приглашения, и экран говорит это прямо. */
+  readonly noLinkNote: string;
+}
+
+/** Подпись действия по занятости строки (AC6). */
+function revokeLabelOf(pending: boolean): string {
+  return pending
+    ? WORKSPACE_SETTINGS_SCREEN_TEXTS.invitationRevokePending
+    : WORKSPACE_SETTINGS_SCREEN_TEXTS.invitationRevoke;
+}
+
+/**
+ * Собирает вид секции приглашений (E8-S4, AC1–AC6).
+ *
+ * Порядок проверок: отказ чтения → загрузка → пусто → строки. Отказ действия
+ * никогда не убирает уже прочитанные строки: сервер их отдал, и решение «что
+ * показать» не имеет права стирать подтверждённые данные из-за одного `403` на
+ * отзыве.
+ */
+export function invitationsSectionState(
+  input: WorkspaceInvitationsSectionInput,
+): WorkspaceInvitationsSectionView {
+  const { invitations, online } = input;
+  const failure = invitations.failure;
+  const readFailure = invitations.failureScope === 'read' ? failure : null;
+  const actionFailure = invitations.failureScope === 'read' ? null : failure;
+  const rows = invitations.rows;
+
+  const isConflict =
+    actionFailure !== null &&
+    (actionFailure.kind === 'conflict' ||
+      actionFailure.kind === 'deletion-in-progress' ||
+      actionFailure.kind === 'idempotency-reused');
+
+  const isForbiddenAction =
+    actionFailure !== null && actionFailure.kind === 'forbidden';
+
+  // Отказ формы: запрос не отправлялся, и это не серверный `Problem` (AC1).
+  const isFormIssue =
+    actionFailure !== null &&
+    actionFailure.kind === 'blocked' &&
+    invitations.failureScope === 'create';
+
+  const isOtherAction =
+    actionFailure !== null && !isConflict && !isForbiddenAction && !isFormIssue;
+
+  // Заголовок принадлежит тому, что упало: чтение, создание и отзыв — разные
+  // действия, и «не удалось прочитать» над отказом отзыва было бы ложью.
+  const errorTitle =
+    invitations.failureScope === 'create'
+      ? WORKSPACE_SETTINGS_SCREEN_TEXTS.invitationCreateErrorTitle
+      : invitations.failureScope === 'revoke'
+        ? WORKSPACE_SETTINGS_SCREEN_TEXTS.invitationRevokeErrorTitle
+        : WORKSPACE_SETTINGS_SCREEN_TEXTS.invitationsErrorTitle;
+
+  return {
+    title: WORKSPACE_SETTINGS_SCREEN_TEXTS.invitationsTitle,
+    loading: invitations.phase === 'loading',
+    loadingText: WORKSPACE_SETTINGS_SCREEN_TEXTS.invitationsLoading,
+    rows: rows.map((row) => ({
+      invitationId: row.invitationId,
+      email: row.email,
+      status: row.status,
+      statusLabel: row.statusLabel,
+      // Незнакомый статус не получает второй формулировки: подпись равна
+      // значению, и строки не дублируются (AD-38).
+      statusText:
+        row.statusLabel === row.status
+          ? row.status
+          : `${row.statusLabel} · ${row.status}`,
+      expiresAt: row.expiresAt,
+      createdAt: row.createdAt,
+      revocable: row.revocable,
+      pending: row.pending,
+      revokeLabel: revokeLabelOf(row.pending),
+    })),
+    emptyText:
+      invitations.phase === 'empty'
+        ? WORKSPACE_SETTINGS_SCREEN_TEXTS.invitationsEmpty
+        : null,
+    forbiddenText:
+      invitations.phase === 'forbidden'
+        ? // `403` на чтении показывается тем же текстом, что назван в модели, —
+          // экран не придумывает второй формулировки (AC5).
+          (readFailure?.text ?? WORKSPACE_SETTINGS_SCREEN_TEXTS.invitationsForbidden)
+        : isForbiddenAction
+          ? (actionFailure?.text ?? null)
+          : null,
+    // Код — отдельной строкой, а не склейкой с объяснением: одно и то же
+    // значение не печатается дважды (AD-38).
+    forbiddenCode:
+      invitations.phase === 'forbidden'
+        ? (readFailure?.code ?? null)
+        : isForbiddenAction
+          ? (actionFailure?.code ?? null)
+          : null,
+    errorTitle,
+    errorText:
+      invitations.phase === 'error'
+        ? (readFailure?.text ?? WORKSPACE_SETTINGS_SCREEN_TEXTS.invitationsErrorTitle)
+        : isOtherAction
+          ? (actionFailure?.text ?? null)
+          : null,
+    errorCode:
+      invitations.phase === 'error'
+        ? (readFailure?.code ?? null)
+        : isOtherAction
+          ? (actionFailure?.code ?? null)
+          : null,
+    showRetry:
+      invitations.phase === 'error'
+        ? (readFailure?.repeatable ?? false)
+        : isOtherAction
+          ? (actionFailure?.repeatable ?? false)
+          : false,
+    conflictText: isConflict ? (actionFailure?.text ?? null) : null,
+    conflictCode: isConflict ? (actionFailure?.code ?? null) : null,
+    unsupportedStatusNote: invitations.unsupportedStatus
+      ? WORKSPACE_SETTINGS_SCREEN_TEXTS.invitationsUnsupportedStatus
+      : null,
+    // AD-48: в `DEGRADED`/`REJECTED` мутация не начинается, и экран говорит это
+    // прямо, а не оставляет нажатие без ответа.
+    needsNetworkText: online ? null : WORKSPACE_SETTINGS_SCREEN_TEXTS.needsNetwork,
+    // Читать список может только владелец, поэтому успешный `GET` и есть
+    // серверное подтверждение роли (AD-11). `items: []` — тоже успешное чтение:
+    // отсутствие приглашений не лишает владельца права пригласить (AC5).
+    createVisible: invitations.listRead,
+    email: invitations.email,
+    emailEditable: invitations.listRead && !invitations.creating && online,
+    emailIssueText: isFormIssue
+      ? (actionFailure?.text ?? invitations.emailIssueText)
+      : invitations.emailIssueText,
+    canSubmit: invitations.canSubmit && online,
+    submitLabel: invitations.creating
+      ? WORKSPACE_SETTINGS_SCREEN_TEXTS.invitationCreatePending
+      : WORKSPACE_SETTINGS_SCREEN_TEXTS.invitationCreate,
+    noLinkNote: WORKSPACE_SETTINGS_SCREEN_TEXTS.invitationNoLinkNote,
   };
 }

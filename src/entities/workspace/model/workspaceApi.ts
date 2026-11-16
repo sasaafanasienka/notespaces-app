@@ -22,12 +22,17 @@ import {
   createApiClient,
   createFetchTransport,
   type ApiClient,
+  type CreateInvitationInput,
+  type CreateInvitationResult,
   type CreateWorkspaceInput,
   type CreateWorkspaceResult,
   type HttpTransport,
   type RemoveWorkspaceMemberInput,
   type RemoveWorkspaceMemberResult,
+  type RevokeWorkspaceInvitationInput,
+  type RevokeWorkspaceInvitationResult,
   type WorkspaceDeleteInput,
+  type WorkspaceInvitationsResult,
   type WorkspaceListResult,
   type WorkspaceMembersResult,
   type WorkspaceRestoreInput,
@@ -173,5 +178,46 @@ export function createWorkspaceMemberOperations(
   return {
     listMembers: (workspaceId) => client.listWorkspaceMembers({ workspaceId }),
     removeMember: (input) => client.removeWorkspaceMember(input),
+  };
+}
+
+/**
+ * Операции с приглашениями общей области (E8-S4, AC2, AC5, AC6; AD-13, AD-18,
+ * AD-48, AD-51).
+ *
+ * Отдельная группа по той же причине, что и предыдущие две: другой вход (область,
+ * email или `invitationId` строки) и другой потребитель — секция приглашений на
+ * экране настроек. Ни одна из трёх не ставится в очередь и не повторяется
+ * автоматически. Ключ идемпотентности передаёт вызывающий срез: он принадлежит
+ * намерению, и клиент не имеет права генерировать его «на попытку».
+ */
+export interface WorkspaceInvitationOperations {
+  /** `GET /workspaces/{id}/invitations` — ровно `{ items }`, без пагинации (AC5). */
+  listInvitations(workspaceId: string): Promise<WorkspaceInvitationsResult>;
+  /** `POST /workspaces/{id}/invitations` с `{email}` и ключом (AC2, AC3). */
+  createInvitation(input: CreateInvitationInput): Promise<CreateInvitationResult>;
+  /** `DELETE /workspaces/{id}/invitations/{invitationId}` без тела и без ключа (AC6). */
+  revokeInvitation(
+    input: RevokeWorkspaceInvitationInput,
+  ): Promise<RevokeWorkspaceInvitationResult>;
+}
+
+/**
+ * Операции приглашений: тот же клиент, четвёртая дверь (E8-S4, AC2, AC5, AC6).
+ *
+ * Клиент собирается здесь, а не в хуке: только срез знает, что поколение сессии
+ * обязательно, а `shared/api` не знает про сессию вовсе (AD-50). Своего повтора
+ * здесь нет: `POST`/`DELETE` пользователь повторяет жестом с тем же ключом и телом,
+ * а `GET` повторяет клиент по своей политике, и только он.
+ */
+export function createWorkspaceInvitationOperations(
+  options: WorkspaceApiOptions,
+): WorkspaceInvitationOperations {
+  const client = createWorkspaceApiClient(options);
+
+  return {
+    listInvitations: (workspaceId) => client.listWorkspaceInvitations({ workspaceId }),
+    createInvitation: (input) => client.createWorkspaceInvitation(input),
+    revokeInvitation: (input) => client.revokeWorkspaceInvitation(input),
   };
 }

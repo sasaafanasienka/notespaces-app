@@ -53,13 +53,18 @@ import {
 import type {
   AuthTokenPair,
   AuthUser,
+  CreateInvitationInput,
+  CreateInvitationResult,
   CreateRealtimeTicketInput,
   CreateRealtimeTicketResult,
   CreateWorkspaceInput,
   CreateWorkspaceResult,
   GetWorkspaceInput,
+  Invitation,
+  InvitationPage,
   ListAllWorkspacesInput,
   ListNotesMetadataInput,
+  ListWorkspaceInvitationsInput,
   ListWorkspaceMembersInput,
   ListWorkspacesInput,
   MetadataConflict,
@@ -75,6 +80,8 @@ import type {
   RefreshTokenInput,
   RemoveWorkspaceMemberInput,
   RemoveWorkspaceMemberResult,
+  RevokeWorkspaceInvitationInput,
+  RevokeWorkspaceInvitationResult,
   SyncChange,
   SyncCommandResult,
   SyncPullPage,
@@ -85,6 +92,7 @@ import type {
   WorkspaceListResult,
   WorkspaceMember,
   WorkspaceMembersPage,
+  WorkspaceInvitationsResult,
   WorkspaceMembersResult,
   WorkspacePage,
   WorkspaceRestoreInput,
@@ -406,6 +414,56 @@ export interface ApiClient {
   removeWorkspaceMember(
     input: RemoveWorkspaceMemberInput,
   ): Promise<RemoveWorkspaceMemberResult>;
+  /**
+   * `GET /workspaces/{id}/invitations` — приглашения общей области
+   * (E8-S4, AC5; AD-11, AD-36, AD-51).
+   *
+   * Ровно один `GET` без query-строки: у операции нет ни `limit`, ни `cursor`
+   * (`openapi.yaml:394–420`), поэтому «страница» — весь список. Список читается
+   * **только** владельцем по контракту, но клиент не решает это за сервер и не
+   * скрывает запрос от `MEMBER`: `403` доезжает типизированным `Problem` и
+   * показывается отдельным состоянием, а не превращается в пустой список (AD-11).
+   *
+   * Разбор — по форме `Invitation`: элемент без обязательного поля — это
+   * `invalid-response` (AD-38), а не строка с дырками; значение `status` не
+   * сверяется, потому что незнакомый статус обязан назвать модель.
+   */
+  listWorkspaceInvitations(
+    input: ListWorkspaceInvitationsInput,
+  ): Promise<WorkspaceInvitationsResult>;
+  /**
+   * `POST /workspaces/{id}/invitations` — пригласить email прямым REST
+   * (E8-S4, AC2, AC3; AD-13, AD-48).
+   *
+   * Ровно один POST: тело — **ровно** `{ "email": … }` (у requestBody
+   * `additionalProperties: false`), `Content-Type: application/json`, заголовок
+   * `Idempotency-Key` — из входа (ключ принадлежит намерению, а не попытке).
+   * Автоповтора нет: `shouldRetry('POST', …)` ложно при любом отказе, поэтому
+   * сеть, `429` и `503` доходят до вызывающего, а повтор с тем же ключом и телом —
+   * решение пользователя (AD-48). `401` — один single-flight refresh и одна
+   * переигровка того же тела с тем же ключом (AD-36).
+   *
+   * Ответ — `201` с `Invitation`. Токена приглашения в нём нет и не будет:
+   * «The response never contains the raw claim token». Поколение фиксируется до
+   * запроса и сверяется до разбора: ответ мёртвой сессии — `{ applied: false }`.
+   */
+  createWorkspaceInvitation(
+    input: CreateInvitationInput,
+  ): Promise<CreateInvitationResult>;
+  /**
+   * `DELETE /workspaces/{id}/invitations/{invitationId}` — отозвать приглашение
+   * (E8-S4, AC6; AD-48).
+   *
+   * Ни тела, ни `Idempotency-Key`: контракт их для этой операции не объявляет
+   * (`openapi.yaml:460–474`), поэтому ключ не генерируется и не передаётся.
+   * `204` означает «revoked or already inactive» — то есть уже отозванное или
+   * истёкшее приглашение тоже успех, а не ошибка. Список после успеха
+   * перечитывается запросом, а не патчится локально (AD-51). `403`/`404`/`409` не
+   * ретраятся: `shouldRetry` разрешает повтор только `GET`.
+   */
+  revokeWorkspaceInvitation(
+    input: RevokeWorkspaceInvitationInput,
+  ): Promise<RevokeWorkspaceInvitationResult>;
   /**
    * `GET /workspaces/{id}/notes` — страница метаданных заметок (E2-S3, AC2).
    *
@@ -734,6 +792,85 @@ function parseWorkspaceMembers(transport: HttpResponse): WorkspaceMembersPage {
   }
 
   return { items: rawItems };
+}
+
+/**
+ * Приглашение по форме `Invitation` (E8-S4, AC2, AC5).
+ *
+ * Проверяются ровно обязательные поля контракта — `id`, `workspaceId`, `email`,
+ * `status`, `expiresAt`, `createdAt` — и только их тип. `status` остаётся
+ * строкой: незнакомое значение обязано доехать до модели, которая ответит
+ * `Unsupported` (AD-38), а не быть отвергнутым разбором. `email` здесь не
+ * нормализуется и не логируется: это данные строки, а не диагностика (AD-39).
+ *
+ * Поля с токеном приглашения в этой форме нет и быть не может: контракт говорит
+ * «The response never contains the raw claim token» (AD-13, AC7), поэтому даже
+ * лишнее поле ответа клиент не читает и не хранит — оно остаётся за пределами
+ * разобранной формы.
+ */
+function isInvitation(value: unknown): value is Invitation {
+  if (!isRecord(value)) return false;
+
+  return (
+    typeof value['id'] === 'string' &&
+    typeof value['workspaceId'] === 'string' &&
+    typeof value['email'] === 'string' &&
+    typeof value['status'] === 'string' &&
+    typeof value['expiresAt'] === 'string' &&
+    typeof value['createdAt'] === 'string'
+  );
+}
+
+/**
+ * Разбирает `200` ответ `GET …/invitations` — ровно `{ items }` (E8-S4, AC5).
+ *
+ * Курсора у операции нет, поэтому вместо `parsePage` — своя проверка: элемент без
+ * обязательного поля контракта делает недостоверным весь ответ
+ * (`invalid-response`), и половина списка не показывается. `items` обязателен
+ * (`required: [items]`), так что его отсутствие — тоже нарушение контракта, а не
+ * «приглашений нет»: пустой список приходит как `items: []` и означает именно
+ * «ожидающих приглашений нет» (AC5).
+ */
+function parseWorkspaceInvitations(transport: HttpResponse): InvitationPage {
+  const parsed = parseJsonBody(transport, 'workspace invitations');
+
+  if (!isRecord(parsed)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'workspace invitations body is not an object',
+    );
+  }
+
+  const rawItems = parsed['items'];
+  if (!Array.isArray(rawItems) || !rawItems.every(isInvitation)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'workspace invitations items do not match the contract',
+    );
+  }
+
+  return { items: rawItems };
+}
+
+/**
+ * Разбирает `201` ответ `createWorkspaceInvitation` по форме `Invitation`
+ * (E8-S4, AC2).
+ *
+ * Отказ разбора — `invalid-response`, а не «объект с догадками»: половину
+ * созданного приглашения применить некуда. Никакого «достанем токен из `id`»
+ * здесь нет и не появится: контракт его не возвращает (AC7).
+ */
+function parseInvitation(transport: HttpResponse): Invitation {
+  const parsed = parseJsonBody(transport, 'invitation');
+
+  if (!isInvitation(parsed)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'invitation body does not match Invitation',
+    );
+  }
+
+  return parsed;
 }
 
 function isNoteMetadata(value: unknown): value is NoteMetadata {
@@ -1811,6 +1948,93 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       );
 
       return parsePage(response, 'note metadata page', isNoteMetadata);
+    },
+
+    async listWorkspaceInvitations(
+      input: ListWorkspaceInvitationsInput,
+    ): Promise<WorkspaceInvitationsResult> {
+      // Поколение фиксируется до запроса: смена сессии посреди чтения делает
+      // ответ мёртвым (AD-36).
+      const epoch = getEpoch?.();
+
+      // Ровно один GET и ни одного query-параметра: пагинации у операции нет.
+      const response = await send('GET', projectionPaths.invitations(input.workspaceId), {
+        signal: input.signal,
+      });
+
+      // Сверка **до разбора**: ответ другой сессии не разбираем и не отдаём ни
+      // списком, ни ошибкой (тот же приём, что у участников E8-S3).
+      if (getEpoch !== undefined && getEpoch() !== epoch) {
+        return { applied: false };
+      }
+
+      return { applied: true, page: parseWorkspaceInvitations(response) };
+    },
+
+    async createWorkspaceInvitation(
+      input: CreateInvitationInput,
+    ): Promise<CreateInvitationResult> {
+      const epoch = getEpoch?.();
+
+      // Тело — ровно одно поле, и в нём email как введён: ни нормализации, ни
+      // обрезки, ни «дополнительных» полей (`additionalProperties: false`).
+      // Ключ идемпотентности приходит из входа: он принадлежит намерению, а не
+      // попытке, поэтому повтор уходит с тем же ключом и тем же телом (AD-48).
+      const response = await send('POST', projectionPaths.invitations(input.workspaceId), {
+        body: JSON.stringify({ email: input.email }),
+        headers: { 'Idempotency-Key': input.idempotencyKey },
+        signal: input.signal,
+      });
+
+      // Сверка до разбора: ответ старого поколения отбрасывается целиком —
+      // ни приглашения, ни состояния успеха, ни сообщения об ошибке (AD-36).
+      if (getEpoch !== undefined && getEpoch() !== epoch) {
+        return { applied: false };
+      }
+
+      // Контракт объявляет у создания ровно `201`: другой `2xx` — это не
+      // «приглашение создано», а ответ, которого операция не предусматривает.
+      if (response.status !== 201) {
+        throw ApiError.invalidResponse(
+          response.status,
+          'createWorkspaceInvitation must answer 201',
+        );
+      }
+
+      return { applied: true, invitation: parseInvitation(response) };
+    },
+
+    async revokeWorkspaceInvitation(
+      input: RevokeWorkspaceInvitationInput,
+    ): Promise<RevokeWorkspaceInvitationResult> {
+      const epoch = getEpoch?.();
+
+      // Ни тела, ни заголовка идемпотентности: контракт их не объявляет, а
+      // `shouldRetry('DELETE', …)` ложно при любом отказе — второй запрос был бы
+      // вторым намерением (AD-48, AC6).
+      const response = await send(
+        'DELETE',
+        projectionPaths.invitation(input.workspaceId, input.invitationId),
+        { signal: input.signal },
+      );
+
+      if (getEpoch !== undefined && getEpoch() !== epoch) {
+        return { applied: false };
+      }
+
+      // `204` — «revoked or already inactive», единственный успех операции.
+      // Любой другой `2xx` не выдаётся за отзыв: клиент не имеет права объявить
+      // строку отозванной по ответу, которого контракт не описывает.
+      if (response.status !== 204) {
+        throw ApiError.invalidResponse(
+          response.status,
+          'revokeWorkspaceInvitation must answer 204',
+        );
+      }
+
+      // Тела нет: успех — это факт ответа, а не разобранный объект. Список после
+      // него перечитывается запросом, а не патчится локально (AD-51).
+      return { applied: true };
     },
 
     async createRealtimeTicket(

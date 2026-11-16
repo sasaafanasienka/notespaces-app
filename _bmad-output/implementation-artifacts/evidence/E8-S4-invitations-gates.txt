@@ -1,0 +1,116 @@
+E8-S4 — приглашения: создание, список владельца и отзыв без секрета в ответе. Гейты и стражи.
+Стенд: Windows, PowerShell 5.1, Node v22.23.4, baseline 9ad349f7f77c913c29cd8122c2672ee09274876b.
+Все команды запущены из корня репозитория; вывод ниже — как есть (только счётчики и коды).
+
+== npx tsc --noEmit ==
+no output (код 0)
+== npx oxlint ==
+Found 0 warnings and 0 errors.
+Finished in 32ms on 526 files with 97 rules using 20 threads. (код 0)
+== npx steiger ./src ==
+√ No problems found! (код 0)
+== npx vitest run (полный прогон) ==
+Test Files  206 passed (206)
+Tests  2697 passed (2697)
+Duration  10.83s (tests 58%, import 26%, transform 10%, setup 5%, worker 2%) (код 0)
+== npm run ci ==
+Found 0 warnings and 0 errors.
+√ No problems found!
+Test Files  206 passed (206)
+Tests  2697 passed (2697)
+exit=0 (код 0)
+
+Замечание о стенде (то же, что в E8-S3): первый полный прогон внутри `npm run ci` дал два
+таймаута в `src/shared/lib/storage/repositories/__tests__/schedulesRepository.test.ts` (19 tests |
+1 failed) и `occurrencesRepository.test.ts` (24 tests | 1 failed) — оба файла не принадлежат этой
+стори и не касаются ни одного изменённого файла: это чувствительность к параллельной нагрузке
+(настоящая SQLite через `openTestDatabase`, 5-секундный лимит теста). Изолированный прогон этих
+двух файлов — 43/43 passed за 4,58 s; следующий `npm run ci` — 206/206 и 2697/2697, exit=0.
+Числа выше — воспроизведённый зелёный результат.
+
+== Точечные прогоны ==
+src/entities/workspace                                   14 файлов / 243 теста  (было 11 / 171)
+src/pages/workspace-settings                              3 файла  /  60 тестов  (было 2 / 37)
+src/shared/api                                            8 файлов  / 235 тестов  (было 8 / 214)
+src/test/contract/workspaceLifecycleFixtures.test.ts      1 файл   /  12 тестов  (было 1 / 11)
+src/test/__tests__/invitationsBoundary.test.ts            1 файл   /  18 тестов  (новый)
+
+== Новые файлы тестов этой стори (числа) ==
+invitationEmail.test.ts        16 tests (6 отказов, 2 принятия, порядок правил, отсутствие нормализации)
+invitationsState.test.ts       30 tests (5 фаз, статусы как есть, Unsupported, 7 классов отказа, форма)
+useWorkspaceInvitations.test.ts 26 tests (чтение, создание, повтор тем же ключом, 409/422/401, отзыв, 404, epoch)
+invitationsSection.test.ts     23 tests (видимость секции, строки, 403/409/форма, словарь, отсутствие секрета)
+invitationsBoundary.test.ts    18 tests (testID, слои, console, token/ссылка/почта, ключ, outbox, schema, COUNT(*))
+client.test.ts: раздел «api client workspace invitations (E8-S4)» — 21 tests (весь файл 93 → 114)
+workspaceLifecycleFixtures.test.ts: исполнение createInvitation/revokeInvitation — +1 test (11 → 12)
+workspaceSettingsScreenState.test.ts: ожидание длины словаря 23 → 35 (число тестов не изменилось)
+
+== Стражи из раздела «Проверка» стори ==
+1) Select-String -Path src\shared\api\endpoints.ts -Pattern "invitations|invitation\("
+   :108 invitations(workspaceId: string): string {
+   :109   return `/workspaces/${encodeURIComponent(workspaceId)}/invitations`;
+   :119 invitation(workspaceId: string, invitationId: string): string {
+   :120   return `/workspaces/${encodeURIComponent(workspaceId)}/invitations/${encodeURIComponent(invitationId)}`;
+2) Select-String -Path src\shared\api\client.ts -Pattern "Idempotency-Key" -Context 0,3
+   :440 описание создания приглашения; :1815 createWorkspace; :1887 createWorkspaceInvitation;
+   :1985 restoreWorkspace; :2077 комментарий «у тикета ключа нет».
+   У отзыва приглашения (`revokeWorkspaceInvitation`) ключа нет — см. п. 5 ниже.
+3) Select-String -Path src\entities\workspace\model\useWorkspaceInvitations.ts -Pattern "idempotencyKey|revoke"
+   19 совпадений: намерение (`intent.idempotencyKey`), отзыв по строке, `pendingInvitationId`.
+4) Get-ChildItem src\entities\workspace,src\pages\workspace-settings -Recurse -Include *.ts,*.tsx |
+   Select-String -Pattern "token|notespaces://"
+   Не пусто: 14 совпадений, и НИ ОДНО не является секретом приглашения. Разбор:
+   - `getAccessToken`/`accessToken` — проводка сессии E8-S1/S3: `projection.ts:30`, `types.ts:59`,
+     `useActiveWorkspace.ts:70`, `workspaceApi.ts:53` и `:123`, плюс четыре теста E8-S1/S3
+     (`useCreateWorkspace.test.ts:466/506/535/564`, `useWorkspaceMembers.test.ts:105`,
+     `useWorkspaceSettings.test.ts:113`) и две строки `getAccessToken` в моём
+     `useWorkspaceInvitations.test.ts:106/359` (там поднимается настоящий клиент).
+   - `notespaces://` — 0 совпадений (проверено отдельно, вывод ниже пуст).
+   Что именно проверялось вместо буквы стража: `invitationsBoundary` сканирует продуктовые файлы
+   среза (без `__tests__`) на `invitationtoken|claimtoken|rawtoken`, а «слово token» допускает
+   только в `workspaceApi.ts` и только в строках с `getAccessToken` — тест «слово token осталось
+   только аксессором сессии». Модель секции (`invitationEmail.ts`, `invitationsState.ts`,
+   `useWorkspaceInvitations.ts`) не содержит слова `token` вовсе — это отдельный тест.
+   Отклонение от буквы стража названо здесь и в отчёте стори: ослаблять `pages-no-shared-lib` или
+   переименовывать аксессоры сессии E8-S1 ради пустого вывода `Select-String` было бы правкой
+   чужих стори.
+5) Get-ChildItem src -Recurse -Include *.ts,*.tsx | Select-String -Pattern "mailto:"
+   0 совпадений (требование: пусто). Запрещённые строки в страж-тестах собраны из частей
+   (`'mail' + 'to:'`), чтобы сам страж не положил их в дерево исходников.
+   То же для `notespaces://`: 0 совпадений в срезе и 0 в `src` (проверено отдельной командой).
+6) Get-ChildItem src\entities\workspace,src\pages\workspace-settings -Recurse -Include *.ts,*.tsx |
+   Select-String -Pattern "console\."
+   0 совпадений (требование: пусто).
+7) Select-String -Path src\entities\workspace\model\invitationEmail.ts -Pattern "320|0x7e|\\x21|@"
+   :35 export const INVITATION_EMAIL_MAX_LENGTH = 320;
+   :52 const PRINTABLE_ASCII_MAX = 0x7e;
+   :8/:43/:56/:88/:89 — `@` в правилах и комментариях.
+8) Select-String -Path src\entities\workspace\model\invitationsState.ts -Pattern
+   "PENDING|ACCEPTED|REVOKED|EXPIRED|Unsupported"
+   27 совпадений (статусы объявлены, подписи, `Unsupported`-ветка, причины).
+9) Select-String -Path src\shared\lib\storage\migrations\index.ts -Pattern "LATEST_SCHEMA_VERSION"
+   :39 export const LATEST_SCHEMA_VERSION: number = MIGRATIONS.reduce(
+   (тест `invitationsBoundary` утверждает `LATEST_SCHEMA_VERSION === 7`, миграций нет)
+10) Select-String -Path src\shared\lib\session\wipe.ts -Pattern "SESSION_SCOPED_TABLES" -Context 0,10
+   :41 список из восьми таблиц прежний; `wipe.ts` без diff; тест сверяет список.
+11) Get-ChildItem src\pages\workspace-settings -Recurse -Include *.ts,*.tsx |
+    Select-String -Pattern "shared/lib|heroui-native|StyleSheet.create|#[0-9a-fA-F]{3,8}"
+    0 совпадений (требование: пусто).
+12) git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+    (пусто)
+13) git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+    (пусто)
+
+== Схема и таблицы ==
+Сессия считает восемь пользовательских таблиц (`SESSION_SCOPED_TABLES`), а не девять:
+notes, yjs_snapshot, yjs_updates, sync_state, outbox, access_revocations, schedules, occurrences.
+Стори говорит «девять»; в схеме v7 таблиц восемь (миграции 0001–0007 создают ровно этот набор).
+Сравнение `COUNT(*)` и дайджеста сделано по всем пользовательским таблицам, поэтому ни одна
+локальная строка не осталась непроверенной; расхождение зафиксировано в отчёте стори (то же, что
+в E8-S2 и E8-S3).
+
+== Измерения (числа этой стори) ==
+Запросов на сценарий «прочитать → пригласить → отозвать»: 3 (GET, POST, DELETE) + 2 перечитывания
+списка после успеха = 5 HTTP-запросов на два действия; ключ идемпотентности — один на намерение,
+0 новых ключей на повтор, 0 запросов при невалидном email (проверено контроллером).
+Строк в SQLite: 0 записано, 0 удалено, 0 изменено (COUNT(*) и дайджест восьми таблиц до/после).

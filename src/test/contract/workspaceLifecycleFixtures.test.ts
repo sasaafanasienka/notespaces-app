@@ -315,10 +315,10 @@ describe('sync: переход поколения на барьере — исп
  * - `afterTombstoned.ownerRestore: ALLOWED` — после `TOMBSTONED` восстановление
  *   проходит и возвращает `READY`.
  *
- * Что не исполняется и названо честно: `createInvitation`/`revokeInvitation`/
- * `acceptInvitation` — операции E8-S4/S5, их путей в клиенте ещё нет; здесь
- * проверяется, что серверный код такой операции доезжает до вызывающего
- * дословно (AD-38), а не маппится.
+ * Что не исполняется и названо честно: `acceptInvitation` — операция E8-S5, её пути
+ * в клиенте ещё нет; здесь проверяется, что серверный код такой операции доезжает
+ * до вызывающего дословно (AD-38), а не маппится. `createInvitation` и
+ * `revokeInvitation` с E8-S4 исполняются: их пути в клиенте есть.
  */
 
 const LIFECYCLE_USER_ID = '01JUSER-LIFECYCLE-000000001';
@@ -330,6 +330,7 @@ const LIFECYCLE_COMMAND_ID = '01JCOMMAND-LIFECYCLE-00001';
 const LIFECYCLE_API_ORIGIN = 'https://api.test/v1';
 const LIFECYCLE_ACCESS_TOKEN = 'access-lifecycle-1';
 const LIFECYCLE_IDEMPOTENCY_KEY = '01JIDEMPOTENCY-LIFECYCLE-1';
+const LIFECYCLE_INVITATION_ID = '01JINVITATION-LIFECYCLE-001';
 
 /** Сценарный транспорт: записывает запросы и отдаёт объявленные ответы. */
 class LifecycleTransport implements HttpTransport {
@@ -502,9 +503,47 @@ describe('workspaceLifecycle — исполнение на клиентских 
     expect(transport.requests).toHaveLength(2);
   });
 
-  it('invitation-коды приходят дословно; сами операции — E8-S4/S5 (AD-38)', async () => {
-    // Пути приглашений появятся со своими стори, поэтому здесь исполняется
-    // только то, что принадлежит клиенту: серверный код не маппится.
+  it('createInvitation/revokeInvitation исполняются: код WORKSPACE_DELETION_IN_PROGRESS дословно (AC10)', async () => {
+    // Матрица фикстуры: во время `DELETING` приглашения заморожены, и обе операции
+    // получают `409 WORKSPACE_DELETION_IN_PROGRESS`. Начиная с E8-S4 пути этих
+    // операций есть в клиенте, поэтому матрица исполняется, а не пересказывается.
+    const { transport, client } = lifecycleClient([
+      { status: 409, body: lifecycleProblem('WORKSPACE_DELETION_IN_PROGRESS', 409) },
+      { status: 409, body: lifecycleProblem('WORKSPACE_DELETION_IN_PROGRESS', 409) },
+    ]);
+
+    await expect(
+      client.createWorkspaceInvitation({
+        workspaceId: LIFECYCLE_WORKSPACE_ID,
+        email: 'friend@example.com',
+        idempotencyKey: LIFECYCLE_IDEMPOTENCY_KEY,
+      }),
+    ).rejects.toMatchObject({
+      code: 'WORKSPACE_DELETION_IN_PROGRESS',
+      retryable: false,
+    });
+
+    await expect(
+      client.revokeWorkspaceInvitation({
+        workspaceId: LIFECYCLE_WORKSPACE_ID,
+        invitationId: LIFECYCLE_INVITATION_ID,
+      }),
+    ).rejects.toMatchObject({
+      code: 'WORKSPACE_DELETION_IN_PROGRESS',
+      retryable: false,
+    });
+
+    // Ровно один запрос на операцию: автоматического повтора нет (AD-48).
+    expect(transport.requests).toHaveLength(2);
+    expect(transport.requests.map((one) => one.method)).toEqual(['POST', 'DELETE']);
+    expect(transport.requests[1]?.url).toBe(
+      `${LIFECYCLE_API_ORIGIN}/workspaces/${LIFECYCLE_WORKSPACE_ID}/invitations/${LIFECYCLE_INVITATION_ID}`,
+    );
+  });
+
+  it('приём приглашения остаётся E8-S5, а его коды приходят дословно (AD-38)', async () => {
+    // Путь `POST /invitations/accept` появится со своей стори, поэтому здесь
+    // исполняется только то, что принадлежит клиенту: серверный код не маппится.
     for (const code of [
       'WORKSPACE_DELETION_IN_PROGRESS',
       'IDEMPOTENCY_KEY_REUSED',
@@ -521,7 +560,7 @@ describe('workspaceLifecycle — исполнение на клиентских 
     }
 
     expect(linesOf('workspaceLifecycle')).toContain(
-      'createInvitation: WORKSPACE_DELETION_IN_PROGRESS',
+      'acceptInvitation: WORKSPACE_DELETION_IN_PROGRESS',
     );
   });
 });

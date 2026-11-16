@@ -1770,3 +1770,350 @@ describe('api client workspace members (E8-S3)', () => {
     ).resolves.toEqual({ applied: false });
   });
 });
+
+describe('api client workspace invitations (E8-S4)', () => {
+  const WORKSPACE_ID = '01JWORKSPACE000000000000001';
+  const INVITATION_ID = '01JINVITATION00000000000001';
+  const INVITATIONS_URL = `https://api.test/v1/workspaces/${WORKSPACE_ID}/invitations`;
+  const INVITATION_URL = `${INVITATIONS_URL}/${INVITATION_ID}`;
+  const EMAIL = 'friend@example.test';
+  const IDEMPOTENCY_KEY = '01JKEY0000000000000000001';
+
+  const INVITATION = {
+    id: INVITATION_ID,
+    workspaceId: WORKSPACE_ID,
+    email: EMAIL,
+    status: 'PENDING',
+    expiresAt: '2026-11-23T09:00:00Z',
+    createdAt: '2026-11-16T09:00:00Z',
+  };
+
+  function invitationsBody(rows: readonly unknown[]): string {
+    return JSON.stringify({ items: rows });
+  }
+
+  function invitationsClient(
+    steps: ConstructorParameters<typeof FakeTransport>[0],
+    options: Partial<ApiClientOptions> = {},
+  ) {
+    return makeHarness(steps, { getAccessToken: () => 'access-1', ...options });
+  }
+
+  it('lists invitations with one GET and no query at all (AC5)', async () => {
+    const { transport, client } = invitationsClient([
+      { status: 200, body: invitationsBody([INVITATION]) },
+    ]);
+
+    const result = await client.listWorkspaceInvitations({ workspaceId: WORKSPACE_ID });
+
+    expect(result).toEqual({ applied: true, page: { items: [INVITATION] } });
+    expect(transport.requests).toHaveLength(1);
+
+    const request = transport.requests[0];
+    expect(request?.method).toBe('GET');
+    // Пагинации у операции нет: ни limit, ни cursor, ни второго запроса.
+    expect(request?.url).toBe(INVITATIONS_URL);
+    expect(request?.headers['Content-Type']).toBeUndefined();
+    expect(request?.headers['Authorization']).toBe('Bearer access-1');
+    expect(request?.body).toBeUndefined();
+  });
+
+  it('keeps an unknown status for the model instead of rejecting the page (AD-38)', async () => {
+    const waiting = { ...INVITATION, status: 'WAITING' };
+    const { client } = invitationsClient([
+      { status: 200, body: invitationsBody([waiting]) },
+    ]);
+
+    const result = await client.listWorkspaceInvitations({ workspaceId: WORKSPACE_ID });
+
+    expect(result).toEqual({ applied: true, page: { items: [waiting] } });
+  });
+
+  it('parses exactly the contract fields and synthesises no claim token (AC7)', async () => {
+    const { client } = invitationsClient([
+      { status: 200, body: invitationsBody([INVITATION]) },
+    ]);
+
+    const result = await client.listWorkspaceInvitations({ workspaceId: WORKSPACE_ID });
+    expect(result.applied).toBe(true);
+    if (!result.applied) return;
+
+    // Ровно шесть полей контракта: ни `token`, ни ссылки клиент не добавляет.
+    expect(Object.keys(result.page.items[0] ?? {}).sort()).toEqual([
+      'createdAt',
+      'email',
+      'expiresAt',
+      'id',
+      'status',
+      'workspaceId',
+    ]);
+  });
+
+  it('rejects an item without a required contract field (AC5)', async () => {
+    const { client } = invitationsClient([
+      { status: 200, body: invitationsBody([{ id: INVITATION_ID }]) },
+    ]);
+
+    await expect(
+      client.listWorkspaceInvitations({ workspaceId: WORKSPACE_ID }),
+    ).rejects.toMatchObject({ kind: 'invalid-response', retryable: false });
+  });
+
+  it('rejects a body without items: {items} is required (AC5)', async () => {
+    const { client } = invitationsClient([
+      { status: 200, body: JSON.stringify({ items: null }) },
+    ]);
+
+    await expect(
+      client.listWorkspaceInvitations({ workspaceId: WORKSPACE_ID }),
+    ).rejects.toMatchObject({ kind: 'invalid-response' });
+  });
+
+  it('passes 403 on read through instead of turning it into an empty list (AC5)', async () => {
+    const { transport, client } = invitationsClient([
+      { status: 403, body: JSON.stringify({ code: 'FORBIDDEN', traceId: 't-403', status: 403 }) },
+    ]);
+
+    await expect(
+      client.listWorkspaceInvitations({ workspaceId: WORKSPACE_ID }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', retryable: false });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('does not retry the invitations GET on 404 and reports the typed problem', async () => {
+    const { transport, client } = invitationsClient([
+      { status: 404, body: JSON.stringify({ code: 'NOT_FOUND', traceId: 't-404', status: 404 }) },
+    ]);
+
+    await expect(
+      client.listWorkspaceInvitations({ workspaceId: WORKSPACE_ID }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('creates with exactly {email}, an Idempotency-Key and JSON content type (AC2)', async () => {
+    const { transport, client } = invitationsClient([
+      { status: 201, body: JSON.stringify(INVITATION) },
+    ]);
+
+    const result = await client.createWorkspaceInvitation({
+      workspaceId: WORKSPACE_ID,
+      email: EMAIL,
+      idempotencyKey: IDEMPOTENCY_KEY,
+    });
+
+    expect(result).toEqual({ applied: true, invitation: INVITATION });
+    expect(transport.requests).toHaveLength(1);
+
+    const request = transport.requests[0];
+    expect(request?.method).toBe('POST');
+    expect(request?.url).toBe(INVITATIONS_URL);
+    // Тело — ровно одно поле: `additionalProperties: false` у requestBody.
+    expect(request?.body).toBe(JSON.stringify({ email: EMAIL }));
+    expect(request?.headers['Content-Type']).toBe('application/json');
+    expect(request?.headers['Idempotency-Key']).toBe(IDEMPOTENCY_KEY);
+  });
+
+  it('does not rewrite the email it was given (AC1, AC2)', async () => {
+    const { transport, client } = invitationsClient([
+      { status: 201, body: JSON.stringify(INVITATION) },
+    ]);
+
+    await client.createWorkspaceInvitation({
+      workspaceId: WORKSPACE_ID,
+      email: 'Friend+Tag@Example.COM',
+      idempotencyKey: IDEMPOTENCY_KEY,
+    });
+
+    expect(transport.requests[0]?.body).toBe(
+      JSON.stringify({ email: 'Friend+Tag@Example.COM' }),
+    );
+  });
+
+  it('requires 201 on create: another 2xx is a contract violation (AC2)', async () => {
+    const { client } = invitationsClient([
+      { status: 200, body: JSON.stringify(INVITATION) },
+    ]);
+
+    await expect(
+      client.createWorkspaceInvitation({
+        workspaceId: WORKSPACE_ID,
+        email: EMAIL,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      }),
+    ).rejects.toMatchObject({ kind: 'invalid-response' });
+  });
+
+  it('does not retry the POST on 503 and reports the typed problem (AC3)', async () => {
+    const { transport, client } = invitationsClient([
+      {
+        status: 503,
+        headers: { 'Retry-After': '2' },
+        body: JSON.stringify({ code: 'SERVICE_UNAVAILABLE', traceId: 't-503', status: 503 }),
+      },
+    ]);
+
+    await expect(
+      client.createWorkspaceInvitation({
+        workspaceId: WORKSPACE_ID,
+        email: EMAIL,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      }),
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', retryable: true });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('replays the same body and the same key once after a single-flight refresh (AC3)', async () => {
+    let refreshes = 0;
+    const { transport, client } = invitationsClient(
+      [
+        { status: 401, body: JSON.stringify({ code: 'UNAUTHORIZED', traceId: 't-401', status: 401 }) },
+        { status: 201, body: JSON.stringify(INVITATION) },
+      ],
+      {
+        onUnauthorized: async () => {
+          refreshes += 1;
+        },
+      },
+    );
+
+    const result = await client.createWorkspaceInvitation({
+      workspaceId: WORKSPACE_ID,
+      email: EMAIL,
+      idempotencyKey: IDEMPOTENCY_KEY,
+    });
+
+    expect(result.applied).toBe(true);
+    expect(refreshes).toBe(1);
+    expect(transport.requests).toHaveLength(2);
+    expect(transport.requests[1]?.body).toBe(transport.requests[0]?.body);
+    expect(transport.requests[1]?.headers['Idempotency-Key']).toBe(IDEMPOTENCY_KEY);
+  });
+
+  it('revokes with one DELETE, no body and no Idempotency-Key (AC6)', async () => {
+    const { transport, client } = invitationsClient([{ status: 204, body: '' }]);
+
+    const result = await client.revokeWorkspaceInvitation({
+      workspaceId: WORKSPACE_ID,
+      invitationId: INVITATION_ID,
+    });
+
+    expect(result).toEqual({ applied: true });
+    expect(transport.requests).toHaveLength(1);
+
+    const request = transport.requests[0];
+    expect(request?.method).toBe('DELETE');
+    expect(request?.url).toBe(INVITATION_URL);
+    // Ни тела, ни ключа, ни типа содержимого: контракт их не объявляет.
+    expect(request?.body).toBeUndefined();
+    expect(request?.headers['Idempotency-Key']).toBeUndefined();
+    expect(request?.headers['Content-Type']).toBeUndefined();
+  });
+
+  it('requires 204 on revoke: another 2xx is not "revoked" (AC6)', async () => {
+    const { client } = invitationsClient([{ status: 200, body: '' }]);
+
+    await expect(
+      client.revokeWorkspaceInvitation({
+        workspaceId: WORKSPACE_ID,
+        invitationId: INVITATION_ID,
+      }),
+    ).rejects.toMatchObject({ kind: 'invalid-response' });
+  });
+
+  it('encodes both identifiers so a slash cannot change the endpoint (AC6)', async () => {
+    const { transport, client } = invitationsClient([{ status: 204, body: '' }]);
+
+    await client.revokeWorkspaceInvitation({
+      workspaceId: '../workspaces',
+      invitationId: '../invitations',
+    });
+
+    expect(transport.requests[0]?.url).toBe(
+      `https://api.test/v1/workspaces/${encodeURIComponent('../workspaces')}/invitations/${encodeURIComponent(
+        '../invitations',
+      )}`,
+    );
+  });
+
+  it.each([
+    ['FORBIDDEN', 403],
+    ['NOT_FOUND', 404],
+    ['CONFLICT', 409],
+    ['WORKSPACE_DELETION_IN_PROGRESS', 409],
+  ] as const)('does not retry DELETE on %s (%s)', async (code, status) => {
+    const { transport, client } = invitationsClient([
+      { status, body: JSON.stringify({ code, traceId: `t-${status}`, status }) },
+    ]);
+
+    await expect(
+      client.revokeWorkspaceInvitation({
+        workspaceId: WORKSPACE_ID,
+        invitationId: INVITATION_ID,
+      }),
+    ).rejects.toMatchObject({ code });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('passes IDEMPOTENCY_KEY_REUSED through without a retry (AC3)', async () => {
+    const { transport, client } = invitationsClient([
+      {
+        status: 409,
+        body: JSON.stringify({
+          code: 'IDEMPOTENCY_KEY_REUSED',
+          traceId: 't-409',
+          status: 409,
+        }),
+      },
+    ]);
+
+    await expect(
+      client.createWorkspaceInvitation({
+        workspaceId: WORKSPACE_ID,
+        email: EMAIL,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      }),
+    ).rejects.toMatchObject({ code: 'IDEMPOTENCY_KEY_REUSED', retryable: false });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('discards all three responses of a dead generation before parsing (AD-36)', async () => {
+    let reads = 0;
+    const { client } = invitationsClient(
+      [
+        { status: 200, body: JSON.stringify({ items: 'not-an-array' }) },
+        { status: 201, body: '{"id":"not-an-invitation"}' },
+        { status: 204, body: '' },
+      ],
+      {
+        getEpoch: () => {
+          reads += 1;
+
+          return reads % 2 === 1 ? 7 : 8;
+        },
+      },
+    );
+
+    await expect(
+      client.listWorkspaceInvitations({ workspaceId: WORKSPACE_ID }),
+    ).resolves.toEqual({ applied: false });
+    await expect(
+      client.createWorkspaceInvitation({
+        workspaceId: WORKSPACE_ID,
+        email: EMAIL,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      }),
+    ).resolves.toEqual({ applied: false });
+    await expect(
+      client.revokeWorkspaceInvitation({
+        workspaceId: WORKSPACE_ID,
+        invitationId: INVITATION_ID,
+      }),
+    ).resolves.toEqual({ applied: false });
+  });
+});

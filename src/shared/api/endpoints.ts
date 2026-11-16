@@ -97,6 +97,28 @@ export const projectionPaths = {
   member(workspaceId: string, userId: string): string {
     return `/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`;
   },
+  /**
+   * `/workspaces/{id}/invitations` — приглашения общей области (E8-S4, AC2, AC5).
+   *
+   * Собирается из того же литерала `/workspaces`, что и всё остальное: путь знает
+   * один список. Query-строки у операции нет — контракт объявляет ответ `{ items }`
+   * без `limit` и `cursor` (`openapi.yaml:394–420`), поэтому `pageQuery` здесь не
+   * зовётся и «страница приглашений» не изобретается.
+   */
+  invitations(workspaceId: string): string {
+    return `/workspaces/${encodeURIComponent(workspaceId)}/invitations`;
+  },
+  /**
+   * `/workspaces/{id}/invitations/{invitationId}` — одно приглашение (E8-S4, AC6).
+   *
+   * `invitationId` кодируется: идентификатор приходит с сервера, и `../` в чужом
+   * значении иначе сменил бы эндпоинт. Параметра `Idempotency-Key` у операции
+   * нет — контракт его не объявляет (`openapi.yaml:453–474`), поэтому ключ не
+   * собирается и не передаётся ни здесь, ни в клиенте.
+   */
+  invitation(workspaceId: string, invitationId: string): string {
+    return `/workspaces/${encodeURIComponent(workspaceId)}/invitations/${encodeURIComponent(invitationId)}`;
+  },
   notes(workspaceId: string): string {
     return `/workspaces/${encodeURIComponent(workspaceId)}/notes`;
   },

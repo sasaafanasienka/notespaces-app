@@ -193,7 +193,10 @@ describe('словарь testID (AC9)', () => {
     // Ожидание переписано в E8-S3: было 13, стало 23. Причина — AC8 стори
     // добавила десять идентификаторов секции участников в тот же обязательный
     // минимум (`workspace-members-*` и `workspace-member-*`). Второго словаря нет.
-    expect(WORKSPACE_SETTINGS_SCREEN_REQUIRED_TEST_IDS).toHaveLength(23);
+    // Переписано в E8-S4: 23 → 35. Причина — AC9 добавила двенадцать
+    // идентификаторов секции приглашений (`workspace-invitations-*` и
+    // `workspace-invitation-*`) в тот же список; словарь по-прежнему один.
+    expect(WORKSPACE_SETTINGS_SCREEN_REQUIRED_TEST_IDS).toHaveLength(35);
   });
 
   it('десять идентификаторов участников объявлены и в словаре, и в разметке (E8-S3, AC8)', () => {
