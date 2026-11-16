@@ -2,7 +2,7 @@
 story: E9-S6
 epic: E9
 title: "Сквозной сценарий, `[E9]` и отчёт эпика"
-status: ready
+status: done
 baseline_commit: 272052c09c40ab23ad8b92c0d6f45fe75fd31bb0
 depends_on: [E9-S4, E9-S5]
 ad: [AD-30, AD-34, AD-39, AD-44, AD-49, AD-50]
@@ -197,18 +197,142 @@ Get-Content _bmad-output\implementation-artifacts\measurements.md -Encoding UTF8
 
 ## Задачи (чеклист)
 
-- [ ] `src/test/epic9/support.ts`: фикстура пользователя, `CHECKLIST`-заметки, `RECURRING`-заметки, фейковый
+- [x] `src/test/epic9/support.ts`: фикстура пользователя, `CHECKLIST`-заметки, `RECURRING`-заметки, фейковый
       сервер и сокет; детерминированные идентификаторы.
-- [ ] `endToEnd.test.ts`: сценарий AC1 целиком (3 пункта → отметка → перестановка → удаление → перезапуск →
+- [x] `endToEnd.test.ts`: сценарий AC1 целиком (3 пункта → отметка → перестановка → удаление → перезапуск →
       офлайн → переотправка → pull → recurring overlay).
-- [ ] Печать строки `[E9] {…}` со счётчиками (без текста пунктов и без `checklistState`).
-- [ ] Проверка «ни одной строки `outbox`» и «ни одного `POST /sync/push` с командой чек-листа».
-- [ ] Проверка порядка AD-30 и одной транзакции на страницу.
-- [ ] `epic9Boundaries.test.ts`: статический страж эпика.
-- [ ] `measurements.md`: раздел `[E9]` в формате `[E7]`/`[E8]`; `git diff --numstat` — 0 удалений.
-- [ ] `epic-9-checklist-final-report.md`: стори, доказательства, числа, переписанные ожидания, «что не
+- [x] Печать строки `[E9] {…}` со счётчиками (без текста пунктов и без `checklistState`).
+- [x] Проверка «ни одной строки `outbox`» и «ни одного `POST /sync/push` с командой чек-листа».
+- [x] Проверка порядка AD-30 и одной транзакции на страницу.
+- [x] `epic9Boundaries.test.ts`: статический страж эпика.
+- [x] `measurements.md`: раздел `[E9]` в формате `[E7]`/`[E8]`; `git diff --numstat` — 0 удалений.
+- [x] `epic-9-checklist-final-report.md`: стори, доказательства, числа, переписанные ожидания, «что не
       доказывает», открытые вопросы.
-- [ ] `evidence/E9-gates.txt`: коды гейтов и число файлов/тестов.
-- [ ] Гейты 0; границы без diff. Коммит `feat(E9-S6): …` делает разработчик стори.
+- [x] `evidence/E9-gates.txt`: коды гейтов и число файлов/тестов.
+- [x] Гейты 0; границы без diff. Коммит `feat(E9-S6): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+**Старт:** `git rev-parse HEAD` = `c17ea26242b61b4fd2c39908f732cf4d723d9a44` (коммит E9-S5), дерево чистое
+(`git status --porcelain` пуст). Baseline из шапки стори — `272052c0` (нарезка эпика); реализация начата с
+`c17ea26`, родительский гейт после S5 подтверждён оркестратором: 229 файлов / 3118 тестов.
+
+### Что изменено
+
+Продуктовый код **не менялся**: стори — приёмочная, и это названо в её «Вне объёма». Изменены только
+тесты и документы.
+
+- `src/test/epic9/support.ts` — **новый**: `openEpic9Scenario()` — настоящая SQLite, `FakeTransport` с
+  журналом вызовов, фейковый realtime-порт (`emitStatus`/`emitUpdate`/`sends`/`setSendResult`), фабрика
+  `NoteSessionDeps` (`readNote` через `readChecklistScheduleKind`, `readAvailability` =
+  `readNoteContentState`, `openDocument` = `openNoteDocument` + запись `snapshotStateBytes`/`tailCount`,
+  `downloadContent` = `loadNoteContent`, `receiveUpdate` = `receiveRemoteUpdate`, двери
+  `commitChecklistMutation`/`commitLocalUpdate`/`resendPendingTail`), сессия AD-30 с `recordingDriver`
+  (счётчик эксклюзивных транзакций pull), шаги `script/run/readCursor/tailRows/outboxRows/occurrence/snapshot`
+  и фикстуры двух заметок. Пустой документ первой заметки — **байты контрактной фикстуры** `yjsSchema`
+  (`src/test/contract/fixtures.ts`), второй документ собран писателями контентного слоя; оба приходят телом
+  `GET /notes/{id}/content`, а не пишутся тестом в SQL.
+- `src/test/epic9/endToEnd.test.ts` — **новый**: сценарий AC1 целиком на 5 повторов и одна строка `[E9]`
+  через `process.stdout.write`.
+- `src/test/__tests__/epic9Boundaries.test.ts` — **новый**: 16 статических стражей эпика (второй путь
+  записи, overlay-путь без Yjs, единственный резолвер авторитета, слои и hex, схема v7 и восемь таблиц,
+  § `[E9]` между `[E8]` и `E4`, обязательные разделы и долги отчёта, коды evidence, «прогон идёт продуктом»,
+  печать без контента, conformance-строки `yjsSchema` с исполнением и адресами).
+- `_bmad-output/implementation-artifacts/measurements.md` — **правится**: новый раздел
+  `## E9 — сквозной сценарий чек-листа (2026-11-16)` перед § `E4` (101 добавленная строка, **0 удалений**).
+- `_bmad-output/implementation-artifacts/epic-9-checklist-final-report.md` — **новый**: 8 разделов (стори,
+  доказательства, числа, переписанные ожидания S1–S5, «что не доказывает», открытые вопросы, гейты и
+  границы, как читать доказательства).
+- `_bmad-output/implementation-artifacts/evidence/E9-gates.txt` — **новый**: коды гейтов, числа, стражи и
+  строка `[E9]`, без содержимого.
+- Спека `_bmad-output/implementation-artifacts/spec-e9-s6-…md` — **новая**.
+
+### Сценарий: что и чем проверено
+
+| Шаг | Утверждения |
+| --- | --- |
+| Приход | initial snapshot даёт 2 строки `notes`, 1 строку `schedules`, 1 `occurrences`; открытие даёт `phase = ready`, `connection = offline`, снапшот из `GET …/content` (`snapshotStateBytes > 0`, `tailCount = 0`), 0 строк хвоста, 0 кадров, `kind = items`, `empty = true`, `title = ""`; 0 строк `outbox` |
+| Добавление трёх | `itemCount` 1→2→3, у каждого элемента ключи ровно `['id','text','checked']`, `id` проходит `ULID_PATTERN`, `text instanceof Y.Text`, `checked === false`; тексты и порядок — порядок добавления; `canToggle = true` |
+| Отметка | `checked` в документе `[false, true, false]`; `id` и тексты не изменились; `outbox` — 0 строк (`PATCH_OCCURRENCE` не ставится); хвост вырос на одну строку |
+| Перестановка | порядок `[id2, id1, id3]`; набор `id` тот же; тексты и `checked` каждого пункта совпадают до/после (`toEqual` по `{id,text,checked}`) |
+| Удаление | осталось 2 пункта; удалённого `id` нет; последняя строка — чистый delete set (`carriesOnlyDeleteSet`), `acked = 0`; `outbox` — 0 |
+| Компакция + перезапуск | `compacted = true`, `coveredUpdates = (строк до компакции − 1)`, `deleteSetRowSeq` = seq DS-строки; после — ровно одна строка хвоста (DS, `acked = 0`) и строка `yjs_snapshot`; новая сессия открывает `snapshot + tail` (`snapshotStateBytes > 0`, `tailCount = 1`) и читает те же два пункта; `GET …/content` за прогон ровно один |
+| Офлайн | оба действия `{ok: true, sent: false}`; 3 строки хвоста, все `acked = 0`; `view.pendingSend` и `state.pendingSend` истинны; пункт и его текст на месте |
+| `connected` | 3 кадра в порядке `seq`, `sameBytes` с байтами соответствующих строк, `noteId` тот же; хвост до/после совпадает (`toEqual`, включая `acked`); `pendingSend` снят |
+| Слияние | 4 пункта в порядке «два выживших → офлайн-пункт → чужой»; у локальных тексты и `checked` не переписаны; текст чужого — на месте; 4 строки хвоста, все `acked = 0`; `outbox` — 0; `PARKED`/`RESOLVED` — 0; компакций по-прежнему одна (DV не приходил) |
+| Recurring | `resolveChecklistAuthority('CHECKLIST','RECURRING') = overlay`, `checklistCheckAction` → `mode = overlay`, `canCheck = false`; в режиме документа первый пункт `checked = true`, в режиме overlay — все `false` и `canToggle = false`; `commandId` не null; байты документа до/после равны; строк хвоста у заметки 0 до и после; в `outbox` одна строка `PATCH_OCCURRENCE`/`PENDING` с `entity_id` occurrence и **полной** картой дня (прежняя отметка сервера + новая) |
+
+AC2 отдельным блоком: DS-строка `acked = 0`; снимок таблиц (`outbox` 1, `access_revocations` 0, `notes` 2,
+`schedules` 1, `occurrences` 1, `schema_version` 7); `SESSION_SCOPED_TABLES` — те же восемь; единственная
+строка очереди — `PATCH_OCCURRENCE`; `PARKED`/`RESOLVED` — 0; `POST /sync/push` за прогон — **0**; все
+записанные ответы `200`; число эксклюзивных транзакций pull равно числу страниц; шаги транспорта
+израсходованы (`remaining = 0`).
+
+### Что проверено утверждением, а что — только «не упало»
+
+Проверено утверждением: всё в таблице выше, плюс точные числа строки `[E9]` (4/1/4/1, 4 строки хвоста, 1
+DS-строка, 3 ожидающих, 3 переотправки, 3 сессии, 1 компакция, 4 страницы pull, 2 тикета, 2 чтения
+контента, 0 push) и форма печати (ключи, отсутствие контента и base64).
+
+Только «не упало», без отдельного утверждения: (1) проводка хука `useOpenNote` — фикстура собирает
+`NoteSessionDeps` сама, поэтому доказан контроллер и дверь, а не композиция React; (2) планирование
+пересчёта заголовка из `commitLocalUpdate` (`doc` передаётся) — писатель в прогоне инертный, запись в
+`notes.title` не проверяется (это S4); (3) порт `recordDurableStateVector` — DV в прогоне считает фикстура,
+порт `noteSession` не исполняется; (4) уведомление `onLocalCommit` — не проверяется (в фикстуре его нет);
+(5) условный `GET` с `If-None-Match`/`304` — не исполняется: в прогоне два первых скачивания; (6) пути
+чужого `epoch`, fence и карантина в этом прогоне не повторяются — они доказаны S5 и остались зелёными.
+
+### Гейты и числа (стенд Windows, Node v22.23.4, yjs 13.6.33)
+
+| Гейт | Код | Числа |
+| --- | --- | --- |
+| `npx tsc --noEmit` | 0 | — |
+| `npx oxlint` | 0 | 0 warnings / 0 errors, 582 файла |
+| `npx steiger ./src` | 0 | «No problems found» |
+| `npx vitest run src/test/epic9/endToEnd.test.ts --reporter=verbose` | 0 | 1 файл / 1 тест (5 повторов), строка `[E9]` |
+| `npx vitest run src/test/__tests__/epic9Boundaries.test.ts` | 0 | 1 файл / 16 тестов |
+| `npx vitest run src/test/contract` | 0 | 6 файлов / 50 тестов |
+| `npx vitest run` | 0 | **231 файл / 3135 тестов** (baseline 229 / 3118: +2 файла, +17 тестов) |
+| `npm run ci` | 0 | 231 файл / 3135 тестов |
+
+`git diff --numstat -- _bmad-output/implementation-artifacts/measurements.md` → `101	0	…` (0 удалений).
+`git diff --stat`/`git status --porcelain` по `contracts`, спине (`_bmad-output/planning-artifacts/architecture`),
+`src/shared/api/transport.ts`, `src/protocol`, `package.json`, `editor-web`, `scripts` — пусто. Схема — v7,
+миграций нет, `SESSION_SCOPED_TABLES` — те же восемь таблиц.
+
+### Отклонения (с причинами)
+
+1. **Входящий Yjs-апдейт приходит realtime-портом, а не страницей pull.** Страница несёт проекцию и
+   курсор, документ — кадр `SYNC`; в прогоне кадр отдаётся на шаге `yjs-exchange` той же сессии, поэтому
+   «pull сводит чужой пункт» здесь означает «сессия, в которой pull и exchange идут в объявленном порядке».
+   Это названо в § `[E9]`, а не выдано за свойство pull.
+2. **Первая сессия не зовёт портов `tickets`/`yjs-exchange`.** `readOpenNoteIds()` пуст, пока заметка не
+   открыта: `phases` у неё те же и в том же порядке (это утверждается), но трасса короче на три вызова.
+   Полная трасса проверена двумя сессиями с открытой заметкой.
+3. **Байтовые размеры гуляют между запусками** (`resendBytes` 227…230, `documentBytes` 549…561):
+   `ensureNonReservedClientId` ставит случайный `clientID`, и varint-длина подписи разная. Геометрия при
+   этом совпадает; поэтому в сравнении повторов исключены только время и два байтовых числа, а
+   расхождение названо в § `[E9]`.
+4. **Писатель заголовка в фикстуре инертный.** Живой таймер 300 мс после закрытия тестовой базы писал бы в
+   закрытую строку, а дебаунс — предмет S4. Следствие названо в «только не упало».
+5. **В `outbox` прогона одна строка — `PATCH_OCCURRENCE`.** Это не команда пункта: её ставит существующий
+   движок E7 на overlay-шаге. AC2 («ни одной строки от действий чек-листа») проверяется как «0 строк после
+   всех документных действий» + «единственная строка — occurrence-команда»; `POST /sync/push` — 0.
+6. **Контрактные строки `yjsSchema` исполнимы все четыре** (пустой документ, дубликат `id`, строковый
+   `text`, неизвестное поле) — неисполнимых строк у чек-листа не осталось; это записано данными в страже
+   `epic9Boundaries` и в отчёте.
+7. **`ARCHITECTURE-SPINE.md` в корне нет** — проверка «Проверки» стори исправлена на реальный путь
+   `_bmad-output/planning-artifacts/architecture/architecture-notespaces-app-2026-11-11/ARCHITECTURE-SPINE.md`
+   (как в S1–S5); обе команды границ пусты.
+
+### Саморевью
+
+Субагенты недоступны (глубина делегирования исчерпана), поэтому шаг ревью выполнен саморевью по диффу
+`c17ea26..рабочее дерево`: слои blind-hunter / edge-case-hunter / verification-gap. Найдено 10 замечаний,
+вердикты — в `## Review Triage Log` спеки
+`_bmad-output/implementation-artifacts/spec-e9-s6-end-to-end-checklist-scenario-measurements-and-report.md`.
+Шесть закрыты правками (выдуманная причина недоступности в фикстуре, незакрытая сессия той же заметки,
+`globalThis.fetch` в комментарии, `console.` в скане второго пути, версия схемы в строке `[E9]`, проверка
+невозврата удалённого `id` на итоговом документе), три отклонены с проверкой (стабильность сравнения
+повторов, двойное применение кадра, числа evidence), одна названа свойством формата (байтовые размеры).
+

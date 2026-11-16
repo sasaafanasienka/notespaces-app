@@ -1,0 +1,94 @@
+# E9-S6 — гейты и стражи (2026-11-16, Windows, Node v22.23.4, PowerShell 5.1)
+
+Стенд тот же, что § `[E6]`/`[E7]`/`[E8]` и E9-S1…S5: Node `v22.23.4`, настоящая SQLite
+(`openTestDatabase`), настоящий `Y.Doc`, `FakeTransport`; сети в тестах нет (`src/test/setup.ts` бросает
+`fetch` и `WebSocket`). База сравнения — `c17ea26242b61b4fd2c39908f732cf4d723d9a44` (коммит E9-S5),
+рабочее дерево на старте было чистым. Продуктовый код этой стори не менялся.
+
+## Гейты (все exit 0)
+
+```text
+npx tsc --noEmit
+→ exit 0, без вывода.
+
+npx oxlint
+→ Found 0 warnings and 0 errors. Finished in 33ms on 582 files with 97 rules using 20 threads.
+
+npx steiger ./src
+→ √ No problems found!
+
+npx vitest run src/test/epic9/endToEnd.test.ts --reporter=verbose
+→ 1 файл / 1 тест (5 повторов внутри), exit 0; в stdout одна строка [E9] (см. ниже)
+
+npx vitest run src/test/__tests__/epic9Boundaries.test.ts
+→ 1 файл / 16 тестов, exit 0 (новый страж)
+
+npx vitest run src/test/contract
+→ 6 файлов / 50 тестов, exit 0 (весь conformance, включая yjsSchema на пути записи)
+
+npx vitest run
+→ 231 файл / 3135 тестов, exit 0 (до стори — 229 / 3118)
+
+npm run ci
+→ exit 0 (231 файл / 3135 тестов)
+```
+
+Строка замера (одна, без текста пунктов, карты overlay, payload и base64 — AD-39):
+
+```text
+[E9] {"items":{"added":4,"removed":1,"kept":4,"foreign":1},"yjsUpdates":4,
+"deleteSetRows":1,"pendingAfterOffline":3,"resends":3,"resendBytes":230,
+"documentBytes":561,"sessions":3,"snapshotPages":1,"pushBatches":0,"pullPages":4,
+"tickets":2,"compactions":1,"compacted":1,"occurrences":1,"schedules":1,
+"contentReads":2,"pushRequests":0,"requests":{"GET":6},
+"rows":{"notes":2,"yjs_snapshot":2,"yjs_updates":4,"sync_state":1,"outbox":1,
+"access_revocations":0,"schedules":1,"occurrences":1},"schemaVersion":7,
+"medianRunMs":116.77}
+```
+
+(переносы строк — только для читаемости этого файла; в stdout строка печатается одной строкой.
+`resendBytes` и `documentBytes` в отдельных запусках — 224…230 и 549…561: случайный `clientID`
+документа; геометрия прогона при этом совпадает.)
+
+## Стражи из раздела «Проверка» стори
+
+```text
+Select-String -Path _bmad-output\implementation-artifacts\measurements.md -Pattern "^## E9"
+→ один раздел «## E9 — сквозной сценарий чек-листа (2026-11-16)» перед «## E4 — …».
+
+Select-String -Path _bmad-output\implementation-artifacts\measurements.md -Pattern "\[E9\]"
+→ непусто: раздел ссылается на строку замера и команду прогона.
+
+git diff --numstat -- _bmad-output/implementation-artifacts/measurements.md
+→ <добавлено>	0	_bmad-output/implementation-artifacts/measurements.md
+  Второе число — 0: старые разделы не переписаны, только добавление § [E9].
+
+Get-Content _bmad-output\implementation-artifacts\measurements.md -Encoding UTF8 |
+  Select-String -Pattern "^## "
+→ прежние заголовки на месте: S1.3, S1.6, S2.5…S2.8, S3.1…S3.4, E3H.1/E3H.4/E3H.5, G.1, E4-S1…S5, Q1,
+  E6, E7, E8, E9, E4 — ни один не переименован и не удалён.
+
+Get-ChildItem -Recurse src\test\epic9 -Include *.ts |
+  Select-String -Pattern "POST /sync/push|CREATE_NOTE|yjs_updates.*INSERT"
+→ пусто: сценарий не создаёт команд чек-листа в outbox и не пишет yjs_updates в обход контентного слоя.
+
+Get-ChildItem src\test\epic9 -Recurse -Include *.ts | Select-String -Pattern "console\.log|toString\('base64'\)"
+→ пусто: числа печатаются `process.stdout.write`, base64 в вывод не попадает (AD-39).
+
+git diff --stat -- contracts _bmad-output/planning-artifacts/architecture
+  src/shared/api/transport.ts src/protocol package.json editor-web scripts
+git status --porcelain contracts _bmad-output/planning-artifacts/architecture
+  src/shared/api/transport.ts src/protocol package.json editor-web scripts
+→ пусто: границы эпика без diff, новых зависимостей нет.
+
+Select-String -Path src\shared\lib\storage\migrations\index.ts -Pattern "LATEST_SCHEMA_VERSION"
+→ export const LATEST_SCHEMA_VERSION: number = MIGRATIONS.reduce(…); значение 7 проверено утверждением
+  стража epic9Boundaries и снимком `schema_version: 7` в § [E9].
+```
+
+## Что изменено в этом прогоне
+
+Новые файлы: `src/test/epic9/support.ts`, `src/test/epic9/endToEnd.test.ts`,
+`src/test/__tests__/epic9Boundaries.test.ts`. Документы: § `[E9]` в `measurements.md` (только добавление,
+0 удалений), `epic-9-checklist-final-report.md`, спека и отчёт стори, этот файл. Продуктовый код не
+менялся; переписанных ожиданий в этой стори нет (S1–S5 названы в отчёте эпика § 4).
