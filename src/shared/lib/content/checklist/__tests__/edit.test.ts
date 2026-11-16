@@ -11,10 +11,11 @@
  * - мутация без изменений не пишет строку вовсе.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 
 import { PROTOCOL_LIMITS } from '@/protocol/limits';
+import { TITLE_DEBOUNCE_MS } from '@/shared/config';
 import {
   CHECKLIST_ERROR_CODES,
   ContentError,
@@ -26,8 +27,11 @@ import {
   resetFenceForTests,
   setItemChecked,
   setItemText,
+  setTitleWriter,
   type CommitChecklistMutationResult,
+  type TitleWriter,
 } from '@/shared/lib/content';
+import { createTitleWriter, writeNoteTitle } from '../../title/titleWriter';
 import { openTestDatabase } from '@/test/database';
 import type { Db } from '@/shared/lib/storage';
 
@@ -75,6 +79,44 @@ function documentWithItems(ids: readonly string[]): Y.Doc {
 function documentBytes(doc: Y.Doc): Uint8Array {
   return Y.encodeStateAsUpdate(doc);
 }
+
+/** Документ с заданными текстами пунктов (для заголовка нужен именно текст). */
+function documentWithTexts(texts: readonly string[]): Y.Doc {
+  const doc = checklistDocument();
+  const items = doc.getArray<unknown>('items');
+  const ids = [ITEM_A, ITEM_B, ITEM_C];
+
+  doc.transact(() => {
+    texts.forEach((text, index) => {
+      insertItem(items, { id: ids[index], text });
+    });
+  });
+
+  return doc;
+}
+
+/** Заглушка писателя: планирование без таймера и без записи. */
+function inertTitleWriter(): TitleWriter {
+  return {
+    schedule: () => undefined,
+    flush: async () => undefined,
+    dispose: () => undefined,
+  };
+}
+
+/*
+ * С E9-S4 дверь передаёт документ в `commitLocalUpdate`, а тот планирует
+ * пересчёт заголовка у общего писателя. Живой таймер 300 мс после закрытия
+ * тестовой базы пытался бы писать в уже закрытую строку, поэтому по умолчанию
+ * писатель — заглушка: тесты заголовка подменяют его своим.
+ */
+beforeEach(() => {
+  setTitleWriter(inertTitleWriter());
+});
+
+afterEach(() => {
+  setTitleWriter(null);
+});
 
 describe('commitChecklistMutation: durable-before-send (AC5)', () => {
   let db: Db | undefined;
@@ -784,6 +826,200 @@ describe('commitChecklistMutation: правка и удаление не пер�
       // Пустой `items` — валидный CHECKLIST-документ: читатель отвечает пустым
       // списком, а не отказом (AC6).
       expect(readChecklistItems(doc)).toEqual([]);
+    } finally {
+      doc.destroy();
+    }
+  });
+});
+
+describe('commitChecklistMutation: заголовок чек-листа (E9-S4, AC2, AC3)', () => {
+  let db: Db | undefined;
+
+  beforeEach(() => {
+    resetFenceForTests();
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    resetFenceForTests();
+    await db?.close();
+    db = undefined;
+  });
+
+  async function openDatabase(): Promise<Db> {
+    db = await openTestDatabase();
+    await db.driver.run(
+      `INSERT INTO notes (id, workspace_id, title, type, lifecycle, note_generation, version, raw_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        NOTE_ID,
+        WORKSPACE_ID,
+        null,
+        'CHECKLIST',
+        'READY',
+        GENERATION,
+        1,
+        JSON.stringify({ id: NOTE_ID, type: 'CHECKLIST' }),
+        '2026-11-16T00:00:00.000Z',
+      ],
+    );
+
+    return db;
+  }
+
+  function options(database: Db, titleWriter?: TitleWriter) {
+    return {
+      openDatabase: async () => ({ driver: database.driver }),
+      ...(titleWriter === undefined ? {} : { titleWriter }),
+    };
+  }
+
+  async function storedTitle(database: Db): Promise<string | null> {
+    const rows = await database.driver.getAll<{ title: string | null }>(
+      'SELECT title FROM notes WHERE id = ?',
+      [NOTE_ID],
+    );
+
+    return rows[0]?.title ?? null;
+  }
+
+  it('правка пункта планирует пересчёт заголовка: ровно один вызов с тем же документом', async () => {
+    const database = await openDatabase();
+    const doc = documentWithItems([ITEM_A]);
+    const scheduled: Array<{ noteId: string; doc: Y.Doc }> = [];
+    const writer: TitleWriter = {
+      schedule: (noteId, scheduledDoc) => {
+        scheduled.push({ noteId, doc: scheduledDoc });
+      },
+      flush: async () => undefined,
+      dispose: () => undefined,
+    };
+
+    try {
+      const result = await commitChecklistMutation(
+        {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          doc,
+          mutation: (items) => {
+            setItemText(items.get(0) as Y.Map<unknown>, 'хлеб');
+          },
+          send: () => true,
+        },
+        options(database, writer),
+      );
+
+      expect(result.ok).toBe(true);
+      // Один вызов и тот же документ: второго окна и второго окна дебаунса нет
+      // (заголовок планируется существующим путём `commitLocalUpdate`).
+      expect(scheduled).toHaveLength(1);
+      expect(scheduled[0]?.noteId).toBe(NOTE_ID);
+      expect(scheduled[0]?.doc).toBe(doc);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('«первый непустой пункт» появляется в `notes.title` после окна дебаунса', async () => {
+    const database = await openDatabase();
+    const doc = documentWithTexts(['', 'молоко']);
+    const writer = createTitleWriter({ openDatabase: async () => ({ driver: database.driver }) });
+
+    try {
+      vi.useFakeTimers();
+      const result = await commitChecklistMutation(
+        {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          doc,
+          // Первый пункт становится первым непустым — заголовок меняется вместе
+          // с документом, без второго прохода (AC3).
+          mutation: (items) => {
+            setItemText(items.get(0) as Y.Map<unknown>, '  хлеб  ');
+          },
+          send: () => true,
+        },
+        options(database, writer),
+      );
+
+      expect(result.ok).toBe(true);
+      expect(await storedTitle(database)).toBeNull();
+
+      vi.advanceTimersByTime(TITLE_DEBOUNCE_MS);
+      await writer.flush();
+
+      expect(await storedTitle(database)).toBe('хлеб');
+    } finally {
+      writer.dispose();
+      doc.destroy();
+    }
+  });
+
+  it('удаление всех непустых пунктов возвращает `NULL` (плейсхолдер, AD-47)', async () => {
+    const database = await openDatabase();
+    await writeNoteTitle(database.driver, NOTE_ID, 'хлеб');
+
+    const doc = documentWithTexts(['хлеб']);
+    const writer = createTitleWriter({ openDatabase: async () => ({ driver: database.driver }) });
+
+    try {
+      vi.useFakeTimers();
+      const result = await commitChecklistMutation(
+        {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          doc,
+          mutation: (items) => {
+            removeItemById(items, ITEM_A);
+          },
+          send: () => true,
+        },
+        options(database, writer),
+      );
+
+      expect(result.ok).toBe(true);
+      expect(await storedTitle(database)).toBe('хлеб');
+
+      vi.advanceTimersByTime(TITLE_DEBOUNCE_MS);
+      await writer.flush();
+
+      expect(await storedTitle(database)).toBeNull();
+    } finally {
+      writer.dispose();
+      doc.destroy();
+    }
+  });
+
+  it('правка, не изменившая документ, не планирует пересчёт вовсе', async () => {
+    const database = await openDatabase();
+    const doc = documentWithTexts(['хлеб']);
+    const scheduled: string[] = [];
+    const writer: TitleWriter = {
+      schedule: (noteId) => {
+        scheduled.push(noteId);
+      },
+      flush: async () => undefined,
+      dispose: () => undefined,
+    };
+
+    try {
+      const result = await commitChecklistMutation(
+        {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          doc,
+          mutation: (items) => {
+            setItemText(items.get(0) as Y.Map<unknown>, 'хлеб');
+          },
+          send: () => true,
+        },
+        options(database, writer),
+      );
+
+      // Строки `yjs_updates` нет — значит и пересчитывать нечего: окно дебаунса
+      // не открывается (AC2: одна запись на окно, а окна здесь нет).
+      expect(result).toMatchObject({ ok: true, seq: null });
+      expect(scheduled).toEqual([]);
     } finally {
       doc.destroy();
     }

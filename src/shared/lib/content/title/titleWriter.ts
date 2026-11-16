@@ -30,7 +30,12 @@ import type * as Y from 'yjs';
 
 import { TITLE_DEBOUNCE_MS } from '../../../config';
 import { openAppDatabase, type Db, type SqlDriver } from '../../storage';
-import { readNormalizedNoteTitle } from '../document/title';
+import {
+  DOCUMENT_SCHEMA_VERSION,
+  META_ROOT,
+  readDocumentShape,
+} from '../document/schema';
+import { resolveNoteTitle } from '../document/title';
 
 /**
  * Запись заголовка: единственное место в кодовой базе, где `notes.title`
@@ -77,9 +82,10 @@ export interface TitleWriter {
   /**
    * Планирует пересчёт заголовка из документа через окно дебаунса.
    *
-   * Документ удерживается до записи: заголовок читается из `Y.Text('title')` в
-   * момент срабатывания, а не в момент планирования, поэтому последнее
-   * применение контента выигрывает.
+   * Документ удерживается до записи: заголовок читается в момент срабатывания, а
+   * не в момент планирования (и по правилу `resolveNoteTitle`: у `CHECKLIST` это
+   * первый непустой пункт, E9-S4), поэтому последнее применение контента
+   * выигрывает.
    */
   schedule(noteId: string, doc: Y.Doc): void;
   /** Немедленно применяет отложенную запись и ждёт её завершения. */
@@ -132,6 +138,34 @@ function notifyTitleWrite(noteId: string, title: string | null): void {
 }
 
 /**
+ * Можно ли пересчитывать заголовок из этого документа (AD-35, AD-43, AC4).
+ *
+ * Неизвестная `schemaVersion` и документ вне v1 — «не пересчитывать как
+ * получится»: значение в `notes.title` остаётся последним производным, правка и
+ * так выключена. Проверка живёт здесь, у владельца колонки, а не в чтении: экран
+ * читает документ независимо от схемы (E4), и это не ослабляется.
+ *
+ * Документ **без** `meta` — исторический случай `TEXT` (и документы тестов):
+ * продукт таких не создаёт (`openNoteDocument`/bootstrap всегда пишут `meta`), а
+ * поведение E1–E8 не переписывается.
+ */
+function canRecalculateTitle(doc: Y.Doc): boolean {
+  if (!doc.share.has(META_ROOT)) {
+    return true;
+  }
+
+  try {
+    const shape = readDocumentShape(doc);
+
+    return shape !== null && shape.schemaVersion === DOCUMENT_SCHEMA_VERSION;
+  } catch {
+    // Корни не того типа — документ вне схемы; исключение не имеет права выйти
+    // из дебаунс-цикла (AD-38, AD-43).
+    return false;
+  }
+}
+
+/**
  * Создаёт писателя заголовка.
  *
  * Один экземпляр на приложение (см. `getTitleWriter`): дебаунс — свойство
@@ -176,7 +210,23 @@ export function createTitleWriter(options: TitleWriterOptions = {}): TitleWriter
     pending.clear();
 
     for (const scheduled of batch) {
-      const title = readNormalizedNoteTitle(scheduled.doc);
+      // Документ вне схемы (неизвестная `schemaVersion`, посторонний корень):
+      // заголовок не пересчитывается «как получится» — остаётся последним
+      // производным (AD-35, AD-43, AC4).
+      if (!canRecalculateTitle(scheduled.doc)) {
+        continue;
+      }
+
+      // Единая точка «какой заголовок у этого документа» (E9-S4): правило
+      // чек-листа (ручной заголовок → первый непустой пункт → `NULL`) живёт в
+      // контентном слое, а писатель остаётся один — этот.
+      const title = resolveNoteTitle(scheduled.doc);
+
+      // `undefined` — документ не проходит v1 (пункт без `id`, `text` строкой,
+      // дубликат `id`): значение не выдумывается, строка не пишется (AD-38).
+      if (title === undefined) {
+        continue;
+      }
 
       inflight = inflight
         .then(async () => {

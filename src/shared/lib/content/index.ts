@@ -114,6 +114,23 @@ export {
   type TitleWriteListener,
   type TitleWriter,
 } from './title/titleWriter';
+/*
+ * Заголовок документа: единая точка «какой он» и правило чек-листа (E9-S4;
+ * AD-26, AD-47).
+ *
+ * Наружу уходит ровно две функции. `resolveNoteTitle` — единственный ответ на
+ * вопрос «какой заголовок у этого документа»: её зовут единственный писатель
+ * `notes.title` и модель экрана, поэтому список и открытая заметка не расходятся.
+ * `deriveChecklistTitle` — чистое правило (ручной текст после `trim` → первый
+ * непустой пункт после `trim` → `NULL`); оно не читает и не пишет документ.
+ * Второй такой точки, второго писателя и второй колонки не появляется.
+ */
+export { resolveNoteTitle, type ResolvedNoteTitle } from './document/title';
+export {
+  deriveChecklistTitle,
+  type ChecklistTitleItemText,
+  type DeriveChecklistTitleInput,
+} from './document/checklistTitle';
 export {
   openNoteDocument,
   type OpenNoteDocumentInput,

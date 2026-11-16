@@ -29,6 +29,8 @@ import { writeSnapshot } from '../../snapshot/snapshotRepository';
 import { decodeBase64 } from '../../codec/base64';
 import { TITLE_DEBOUNCE_MS } from '@/shared/config';
 import { EMPTY_DOCUMENTS } from '@/shared/api/__tests__/contractFixtures';
+import { DOCUMENT_SCHEMA_VERSION } from '../../document/schema';
+import { insertItem } from '../../checklist/write';
 import { createTitleWriter, subscribeTitleWrites, writeNoteTitle, type TitleWriter } from '../titleWriter';
 
 let db: Db | undefined;
@@ -49,12 +51,16 @@ async function openDatabase(): Promise<Db> {
 }
 
 /** Строка проекции, к которой пишется заголовок. */
-async function seedNote(database: Db, id = 'note-1'): Promise<void> {
+async function seedNote(
+  database: Db,
+  id = 'note-1',
+  type = 'TEXT',
+): Promise<void> {
   await insertMany(database.driver, [
     {
       id,
       workspaceId: 'ws-test',
-      type: 'TEXT',
+      type,
       lifecycle: 'READY',
       noteGeneration: 3,
       version: 1,
@@ -308,6 +314,263 @@ describe('titleWriter: recovery after a crash in the debounce window (AC6)', () 
     await writer.flush();
 
     expect(await readTitle(database)).toBe('После падения');
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* E9-S4: заголовок чек-листа — то же правило и тот же писатель         */
+/* ------------------------------------------------------------------ */
+
+const ITEM_A = '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
+const ITEM_B = '01K8E9J6DGNQ4X2ZH4T7W3C5YN';
+const ITEM_C = '01K8E9J6DGNQ4X2ZH4T7W3C5YP';
+
+interface ChecklistDocumentOptions {
+  /** Ручной `Y.Text('title')`; `undefined` — корня нет. */
+  readonly manualTitle?: string;
+  /** Тексты пунктов; `undefined` — корня `items` нет. */
+  readonly items?: readonly string[];
+  /** `meta.schemaVersion`; по умолчанию — известная сборке. */
+  readonly schemaVersion?: number;
+}
+
+/** Документ `CHECKLIST` схемы v1 для писателя заголовка (E9-S4). */
+function checklistDocument(options: ChecklistDocumentOptions = {}): Y.Doc {
+  const doc = new Y.Doc();
+  const meta = doc.getMap('meta');
+  meta.set('schemaVersion', options.schemaVersion ?? DOCUMENT_SCHEMA_VERSION);
+  meta.set('noteType', 'CHECKLIST');
+
+  if (options.manualTitle !== undefined) {
+    doc.getText('title').insert(0, options.manualTitle);
+  }
+
+  if (options.items !== undefined) {
+    const items = doc.getArray<unknown>('items');
+    const ids = [ITEM_A, ITEM_B, ITEM_C];
+
+    doc.transact(() => {
+      options.items?.forEach((text, index) => {
+        insertItem(items, { id: ids[index], text });
+      });
+    });
+  }
+
+  return doc;
+}
+
+async function totalChanges(database: Db): Promise<number> {
+  const rows = await database.driver.getAll<{ changes: number }>(
+    'SELECT total_changes() AS changes',
+  );
+
+  return rows[0]?.changes ?? -1;
+}
+
+describe('titleWriter: заголовок чек-листа (E9-S4, AC1–AC3; AD-26, AD-47)', () => {
+  it('пишет первый непустой пункт после окна дебаунса, а не до него', async () => {
+    const database = await openDatabase();
+    await seedNote(database, 'note-1', 'CHECKLIST');
+    writer = createTitleWriter({ openDatabase: openFrom(database) });
+
+    vi.useFakeTimers();
+    writer.schedule('note-1', checklistDocument({ items: ['', '  хлеб  ', 'молоко'] }));
+
+    vi.advanceTimersByTime(TITLE_DEBOUNCE_MS - 1);
+    expect(await readTitle(database)).toBeNull();
+
+    vi.advanceTimersByTime(TITLE_DEBOUNCE_MS);
+    await writer.flush();
+
+    expect(await readTitle(database)).toBe('хлеб');
+  });
+
+  it('ручной `Y.Text("title")` авторитетнее первого пункта', async () => {
+    const database = await openDatabase();
+    await seedNote(database, 'note-1', 'CHECKLIST');
+    writer = createTitleWriter({ openDatabase: openFrom(database) });
+
+    writer.schedule(
+      'note-1',
+      checklistDocument({ manualTitle: '  Покупки  ', items: ['хлеб'] }),
+    );
+    await writer.flush();
+
+    expect(await readTitle(database)).toBe('Покупки');
+  });
+
+  it('склеивает две правки в окне в одну запись — с последним значением', async () => {
+    const database = await openDatabase();
+    await seedNote(database, 'note-1', 'CHECKLIST');
+    const writeTitle = vi.fn(async () => undefined);
+    writer = createTitleWriter({ openDatabase: openFrom(database), writeTitle });
+
+    vi.useFakeTimers();
+    writer.schedule('note-1', checklistDocument({ items: ['хлеб'] }));
+    vi.advanceTimersByTime(TITLE_DEBOUNCE_MS - 100);
+    writer.schedule('note-1', checklistDocument({ items: ['молоко'] }));
+    vi.advanceTimersByTime(TITLE_DEBOUNCE_MS);
+    await writer.flush();
+
+    expect(writeTitle).toHaveBeenCalledTimes(1);
+    expect(writeTitle).toHaveBeenCalledWith('note-1', 'молоко');
+  });
+
+  it('одно окно — одно событие подписки, а не по событию на правку', async () => {
+    const database = await openDatabase();
+    await seedNote(database, 'note-1', 'CHECKLIST');
+    writer = createTitleWriter({ openDatabase: openFrom(database) });
+
+    const seen: string[] = [];
+    const unsubscribe = subscribeTitleWrites((noteId, title) => {
+      seen.push(`${noteId}:${title ?? 'null'}`);
+    });
+
+    vi.useFakeTimers();
+    writer.schedule('note-1', checklistDocument({ items: ['хлеб'] }));
+    vi.advanceTimersByTime(TITLE_DEBOUNCE_MS / 2);
+    writer.schedule('note-1', checklistDocument({ items: ['хлеб', 'молоко'] }));
+    vi.advanceTimersByTime(TITLE_DEBOUNCE_MS);
+    await writer.flush();
+    unsubscribe();
+
+    expect(seen).toEqual(['note-1:хлеб']);
+  });
+
+  it('удаление всех непустых пунктов пишет `NULL` и сообщает о нём одно событие', async () => {
+    const database = await openDatabase();
+    await seedNote(database, 'note-1', 'CHECKLIST');
+    writer = createTitleWriter({ openDatabase: openFrom(database) });
+
+    const seen: string[] = [];
+    const unsubscribe = subscribeTitleWrites((noteId, title) => {
+      seen.push(`${noteId}:${title ?? 'null'}`);
+    });
+
+    writer.schedule('note-1', checklistDocument({ items: ['хлеб'] }));
+    await writer.flush();
+    expect(await readTitle(database)).toBe('хлеб');
+
+    writer.schedule('note-1', checklistDocument({ items: [''] }));
+    await writer.flush();
+    unsubscribe();
+
+    // `NULL` — «заголовка ещё нет»: строку списка это вернёт к плейсхолдеру, а не
+    // к пустой строке (AD-47).
+    expect(await readTitle(database)).toBeNull();
+    expect(seen).toEqual(['note-1:хлеб', 'note-1:null']);
+  });
+
+  it('повторный пересчёт того же значения не меняет строку (`title IS NOT ?`)', async () => {
+    const database = await openDatabase();
+    await seedNote(database, 'note-1', 'CHECKLIST');
+    writer = createTitleWriter({ openDatabase: openFrom(database) });
+    const doc = checklistDocument({ items: ['стабильный'] });
+
+    writer.schedule('note-1', doc);
+    await writer.flush();
+    expect(await readTitle(database)).toBe('стабильный');
+
+    const before = await totalChanges(database);
+    writer.schedule('note-1', doc);
+    await writer.flush();
+
+    expect(await readTitle(database)).toBe('стабильный');
+    expect(await totalChanges(database)).toBe(before);
+  });
+
+  it('документ вне схемы (строковый `text`) не пересчитывается: прежнее значение и ни события', async () => {
+    const database = await openDatabase();
+    await seedNote(database, 'note-1', 'CHECKLIST');
+    await writeNoteTitle(database.driver, 'note-1', 'Прежний');
+    writer = createTitleWriter({ openDatabase: openFrom(database) });
+
+    const doc = checklistDocument();
+    doc.transact(() => {
+      const item = new Y.Map<unknown>();
+      item.set('id', ITEM_A);
+      item.set('text', 'строка вместо Y.Text');
+      doc.getArray<unknown>('items').push([item]);
+    });
+
+    const seen: string[] = [];
+    const unsubscribe = subscribeTitleWrites((noteId) => seen.push(noteId));
+
+    const before = await totalChanges(database);
+    writer.schedule('note-1', doc);
+    await writer.flush();
+    unsubscribe();
+
+    expect(await readTitle(database)).toBe('Прежний');
+    expect(await totalChanges(database)).toBe(before);
+    expect(seen).toEqual([]);
+  });
+
+  it('неизвестная `schemaVersion` не пересчитывает заголовок (AD-35, AD-43)', async () => {
+    const database = await openDatabase();
+    await seedNote(database, 'note-1', 'CHECKLIST');
+    await writeNoteTitle(database.driver, 'note-1', 'Прежний');
+    writer = createTitleWriter({ openDatabase: openFrom(database) });
+
+    writer.schedule(
+      'note-1',
+      checklistDocument({
+        items: ['хлеб'],
+        schemaVersion: DOCUMENT_SCHEMA_VERSION + 1,
+      }),
+    );
+    await writer.flush();
+
+    expect(await readTitle(database)).toBe('Прежний');
+  });
+
+  it('`TEXT` с неизвестной `schemaVersion` тоже не пересчитывается', async () => {
+    const database = await openDatabase();
+    await seedNote(database);
+    await writeNoteTitle(database.driver, 'note-1', 'Прежний');
+    writer = createTitleWriter({ openDatabase: openFrom(database) });
+
+    const doc = new Y.Doc();
+    const meta = doc.getMap('meta');
+    meta.set('schemaVersion', DOCUMENT_SCHEMA_VERSION + 1);
+    meta.set('noteType', 'TEXT');
+    doc.getText('title').insert(0, 'Из чужой схемы');
+
+    writer.schedule('note-1', doc);
+    await writer.flush();
+
+    // Продукт не переписывает производную колонку по документу, которого не
+    // понимает: значение остаётся последним производным (AD-35, AC4).
+    expect(await readTitle(database)).toBe('Прежний');
+  });
+
+  it('документ вне v1 (посторонний корень) не пересчитывается', async () => {
+    const database = await openDatabase();
+    await seedNote(database, 'note-1', 'CHECKLIST');
+    await writeNoteTitle(database.driver, 'note-1', 'Прежний');
+    writer = createTitleWriter({ openDatabase: openFrom(database) });
+
+    const doc = checklistDocument({ items: ['хлеб'] });
+    doc.getMap('extra');
+
+    writer.schedule('note-1', doc);
+    await writer.flush();
+
+    expect(await readTitle(database)).toBe('Прежний');
+  });
+
+  it('документ без `meta` по-прежнему пишется: исторический путь `TEXT` не переписан', async () => {
+    const database = await openDatabase();
+    await seedNote(database);
+    writer = createTitleWriter({ openDatabase: openFrom(database) });
+
+    const doc = new Y.Doc();
+    doc.getText('title').insert(0, 'Без схемы');
+
+    writer.schedule('note-1', doc);
+    await writer.flush();
+
+    expect(await readTitle(database)).toBe('Без схемы');
   });
 });
 

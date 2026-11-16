@@ -51,6 +51,7 @@ import {
   readLocalDocumentLimit,
   resolveChecklistEditability,
   resolveNoteEditability,
+  resolveNoteTitle,
   type ChecklistMutation,
   type ChecklistMutationRefusalCode,
   type CommitChecklistMutationResult,
@@ -78,7 +79,6 @@ import {
   EMPTY_NOTE_BODY,
   NOTE_BODY_ROOT,
   readNoteBody,
-  readNoteTitle,
   type NoteBodyBlock,
   type NoteBodyWarning,
 } from './noteBody';
@@ -808,7 +808,13 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
     }
 
     publishFor(session, {
-      title: readNoteTitle(doc),
+      // Заголовок — по единому правилу контентного слоя (E9-S4): у `TEXT` это
+      // `Y.Text('title')`, у `CHECKLIST` — ручной заголовок или первый непустой
+      // пункт. Экран читает документ, а не колонку `notes.title`, поэтому не
+      // ждёт дебаунса и не «мигает» (AD-26). Пустой ответ (нет заголовка или
+      // документ вне схемы) — пустая строка: решение «показать плейсхолдер»
+      // принимает вид экрана.
+      title: resolveNoteTitle(doc) ?? '',
       blocks: body.blocks,
       warnings: body.warnings,
       editable: editability.editable,
@@ -1121,7 +1127,8 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
         contentState: 'loaded',
         unavailableReason: null,
         error: null,
-        title: session.doc === null ? '' : readNoteTitle(session.doc),
+        // Та же единая точка, что у писателя и у `refreshDocument` (E9-S4).
+        title: session.doc === null ? '' : resolveNoteTitle(session.doc) ?? '',
       });
       refreshDocument(session);
 

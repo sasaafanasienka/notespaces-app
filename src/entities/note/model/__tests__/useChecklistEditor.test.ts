@@ -32,6 +32,8 @@ import {
   insertItem,
   readChecklistItemsWithChecked,
   resetFenceForTests,
+  setTitleWriter,
+  type TitleWriter,
 } from '@/shared/lib/content';
 import type { Db } from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
@@ -53,6 +55,29 @@ const ITEM_B = '01K8E9J6DGNQ4X2ZH4T7W3C5YN';
 const ITEM_C = '01K8E9J6DGNQ4X2ZH4T7W3C5YP';
 
 const NOTE: NoteSessionNote = { noteId: NOTE_ID, noteType: 'CHECKLIST', generation: GENERATION };
+
+/** Заглушка писателя заголовка: планирование без таймера и без записи. */
+function inertTitleWriter(): TitleWriter {
+  return {
+    schedule: () => undefined,
+    flush: async () => undefined,
+    dispose: () => undefined,
+  };
+}
+
+/*
+ * С E9-S4 дверь передаёт документ в `commitLocalUpdate`, и тот планирует пересчёт
+ * заголовка у общего писателя процесса. В этом файле заголовок — не предмет
+ * проверки, а живой таймер 300 мс после закрытия тестовой базы пытался бы писать
+ * в уже закрытую строку, поэтому общий писатель подменяется заглушкой.
+ */
+beforeEach(() => {
+  setTitleWriter(inertTitleWriter());
+});
+
+afterEach(() => {
+  setTitleWriter(null);
+});
 
 /** Документ `CHECKLIST` схемы v1. */
 function checklistDocument(): Y.Doc {

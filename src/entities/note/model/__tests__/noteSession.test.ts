@@ -118,6 +118,35 @@ function makeChecklistDocument(): Y.Doc {
   return doc;
 }
 
+/**
+ * Чек-лист без ручного заголовка: заголовком становится первый непустой пункт
+ * (E9-S4, AC1). `title` не материализуется — экран не пишет в документ.
+ */
+function makeChecklistDocumentWithItems(texts: readonly string[]): Y.Doc {
+  const doc = new Y.Doc();
+  const meta = doc.getMap('meta');
+  meta.set('schemaVersion', DOCUMENT_SCHEMA_VERSION);
+  meta.set('noteType', 'CHECKLIST');
+  const items = doc.getArray<unknown>('items');
+  const ids = [
+    '01K8E9J6DGNQ4X2ZH4T7W3C5YM',
+    '01K8E9J6DGNQ4X2ZH4T7W3C5YN',
+    '01K8E9J6DGNQ4X2ZH4T7W3C5YP',
+  ];
+
+  for (const [index, text] of texts.entries()) {
+    const item = new Y.Map<unknown>();
+    const ytext = new Y.Text();
+    item.set('id', ids[index]);
+    item.set('text', ytext);
+    item.set('checked', false);
+    items.push([item]);
+    ytext.insert(0, text);
+  }
+
+  return doc;
+}
+
 /** `setTimeout(0)` вместо таймеров движка: ждём только микро- и макрозадачи. */
 function flush(): Promise<void> {
   return new Promise((resolve) => {
@@ -1651,6 +1680,24 @@ describe('createNoteSession: схема решает, доступна ли пр
     expect(view.title).toBe('Список дел');
     expect(view.editable).toBe(false);
     expect(view.readOnlyReason).toBe('NOTE_TYPE_UNSUPPORTED');
+  });
+
+  it('чек-лист без ручного заголовка показывает первый непустой пункт (E9-S4, AC1, AC3)', async () => {
+    const doc = makeChecklistDocumentWithItems(['', '  хлеб  ', 'молоко']);
+    const harness = createHarness({
+      doc,
+      note: { noteId: 'n1', noteType: 'CHECKLIST', generation: 1 },
+    });
+
+    await harness.controller.activate(activation());
+
+    const view = harness.controller.getView();
+    expect(view.phase).toBe('ready');
+    // То же правило, что у писателя `notes.title`: экран не ждёт дебаунса и
+    // показывает документ (AD-26), а не пустой корень `title`.
+    expect(view.title).toBe('хлеб');
+    // Чтение заголовка не создало корень `title` в документе (AD-43).
+    expect(doc.share.has('title')).toBe(false);
   });
 });
 
