@@ -21,8 +21,10 @@
  * `text`, `checked`, `position`), поэтому экран не может «случайно» поправить
  * документ через строку списка (AD-27, AD-41).
  *
- * `checked` здесь только отображается: авторитет режима (документ или overlay
- * occurrence) выбирает S3, и второй резолвер в этой стори не появляется.
+ * `checked` приходит с авторитетом (E9-S3): режим — `document`, `overlay` или
+ * `unsupported` — решает одна чистая функция `checklistCheckAction` поверх
+ * `resolveChecklistAuthority`, а модель только переводит режим в доступность
+ * (`canToggle`) и следующее значение. Второго резолвера здесь нет.
  */
 
 import {
@@ -36,7 +38,7 @@ export interface ChecklistEditorItem {
   readonly id: string;
   /** Текст пункта; пустая строка — пустое поле ввода, а не исчезнувшая строка. */
   readonly text: string;
-  /** `checked` из ридера: в S2 только отображается (авторитет — S3). */
+  /** `checked` из ридера: в режиме `overlay` документа не читается вовсе (AD-20). */
   readonly checked: boolean;
 }
 
@@ -59,7 +61,30 @@ export interface ChecklistEditorRow extends ChecklistEditorItem {
    * `id`, ни по тексту — порядок документа и есть порядок списка.
    */
   readonly position: number;
+  /** Можно ли поднять пункт: он не первый и правка разрешена (E9-S3, AC5). */
+  readonly canMoveUp: boolean;
+  /** Можно ли опустить пункт: он не последний и правка разрешена (E9-S3, AC5). */
+  readonly canMoveDown: boolean;
+  /** Значение, которое запишет переключатель: `checked` берётся с авторитетом (AC3). */
+  readonly nextChecked: boolean;
 }
+
+/**
+ * Режим авторитета `checked` (E9-S3, AC3, AC4; AD-20, AD-49).
+ *
+ * Ровно три значения: `document` — авторитетен `checked` документа (нет расписания
+ * или `ONE_TIME`), `overlay` — авторитетен overlay дня (`CHECKLIST` + `RECURRING`),
+ * `unsupported` — значение вне контракта (AD-38). Режим приходит снаружи готовым
+ * решением (`checklistCheckAction`), модель его не выводит: второго резолвера
+ * авторитета не появляется.
+ */
+export const CHECKLIST_CHECK_MODES = ['document', 'overlay', 'unsupported'] as const;
+
+/** Режим авторитета `checked`. */
+export type ChecklistCheckMode = (typeof CHECKLIST_CHECK_MODES)[number];
+
+/** Режим, в котором читаются пункты: тот же словарь (AD-20). */
+export type ChecklistCheckReadMode = ChecklistCheckMode;
 
 /** Вид состояния экрана чек-листа (AC1, AC5). */
 export const CHECKLIST_EDITOR_KINDS = ['items', 'refused', 'unavailable'] as const;
@@ -104,6 +129,16 @@ export interface ChecklistEditorState {
   readonly canEditText: boolean;
   /** Можно ли удалять пункты. */
   readonly canRemove: boolean;
+  /** Режим авторитета `checked`, по которому прочитаны строки (E9-S3, AC3, AC4). */
+  readonly checkMode: ChecklistCheckMode;
+  /**
+   * Можно ли переключать отметку **здесь** (E9-S3, AC3).
+   *
+   * Только в режиме `document`: в режиме `overlay` авторитетен overlay дня, и
+   * экран заметки не имеет выбранной даты, поэтому документ не пишется вовсе
+   * (AD-20, AD-49). `false` — переключатель недоступен, рядом стоит причина.
+   */
+  readonly canToggle: boolean;
 }
 
 /** Вход решения: тип заметки, версия схемы и результат чтения (AC1, AC5). */
@@ -114,6 +149,14 @@ export interface ChecklistEditorStateInput {
   readonly schemaVersion: number | null;
   /** Что вернул порт; `null` — документа ещё нет. */
   readonly read: ChecklistEditorRead | null;
+  /**
+   * Режим авторитета `checked` (E9-S3, AC3, AC4).
+   *
+   * Необязателен и по умолчанию `document` — поведение S2 для вызовов без
+   * контекста расписания (тесты модели, другие экраны). Экран всегда передаёт
+   * настоящее решение `checklistCheckAction`.
+   */
+  readonly checkMode?: ChecklistCheckMode;
 }
 
 /** Счётчики по строкам: число пунктов и число отмеченных. */
@@ -142,11 +185,22 @@ export function resolveChecklistEditorState(
     schemaVersion: input.schemaVersion,
   });
 
+  // Режим авторитета — готовое решение снаружи (E9-S3, AC3, AC4). Модель не
+  // выводит его из типа заметки и вида расписания: это делает одна чистая функция
+  // `checklistCheckAction` поверх `resolveChecklistAuthority` (AD-20, AD-49).
+  const checkMode: ChecklistCheckMode = input.checkMode ?? 'document';
+
+  // Переключатель пишет `checked` только там, где документ авторитетен: в режиме
+  // overlay экран заметки не имеет выбранного дня, и запись в документ была бы
+  // вторым источником правды, который контракт игнорирует (AD-20, AD-49).
+  const canToggle = editability.editable && checkMode === 'document';
+
   const emptyCounts: ChecklistEditorCounts = { items: 0, checked: 0 };
   const noActions = {
     canAdd: false,
     canEditText: false,
     canRemove: false,
+    canToggle: false,
   } as const;
 
   if (input.read === null) {
@@ -159,6 +213,7 @@ export function resolveChecklistEditorState(
       readOnlyReason: editability.reason,
       refusalCode: null,
       refusalText: null,
+      checkMode,
       ...noActions,
     };
   }
@@ -176,15 +231,23 @@ export function resolveChecklistEditorState(
       readOnlyReason: editability.reason,
       refusalCode: input.read.code,
       refusalText: input.read.code,
+      checkMode,
       ...noActions,
     };
   }
+
+  const itemCount = input.read.items.length;
 
   const rows: readonly ChecklistEditorRow[] = input.read.items.map((item, position) => ({
     id: item.id,
     text: item.text,
     checked: item.checked,
     position,
+    // Доступность перестановки — решение модели, а не `disabled`-логика в
+    // разметке (E9-S3, AC5): первый пункт не поднимается, последний не опускается.
+    canMoveUp: editability.editable && position > 0,
+    canMoveDown: editability.editable && position < itemCount - 1,
+    nextChecked: !item.checked,
   }));
 
   return {
@@ -196,8 +259,10 @@ export function resolveChecklistEditorState(
     readOnlyReason: editability.reason,
     refusalCode: null,
     refusalText: null,
+    checkMode,
     canAdd: editability.editable,
     canEditText: editability.editable,
     canRemove: editability.editable,
+    canToggle,
   };
 }

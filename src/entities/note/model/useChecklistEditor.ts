@@ -16,7 +16,9 @@
  * снимка (AD-41).
  *
  * Чего здесь нет: второго владельца документа, локальной копии пунктов, второго
- * пути записи и второго резолвера `checked` (авторитет режима — S3).
+ * пути записи и второго резолвера `checked`. Режим авторитета приходит готовым
+ * решением (E9-S3: `checklistCheckAction` поверх `resolveChecklistAuthority`), а
+ * модель только переводит его в доступность действий и следующее значение.
  */
 
 import { useMemo } from 'react';
@@ -25,11 +27,14 @@ import type { ChecklistMutation } from '@/shared/lib/content';
 
 import {
   addChecklistItemMutation,
+  moveChecklistItemMutation,
   removeChecklistItemMutation,
+  setChecklistItemCheckedMutation,
   setChecklistItemTextMutation,
 } from './checklistMutations';
 import {
   resolveChecklistEditorState,
+  type ChecklistCheckMode,
   type ChecklistEditorState,
 } from './checklistEditorState';
 import type {
@@ -43,9 +48,16 @@ export interface UseChecklistEditorOptions {
   readonly document: NoteSessionChecklistDocument | null;
   /** `notes.type` из снимка: править пункты можно только у `CHECKLIST`. */
   readonly noteType: string;
+  /**
+   * Режим авторитета `checked` (E9-S3, AC3, AC4).
+   *
+   * Необязателен: по умолчанию `document` — поведение S2 для вызовов без контекста
+   * расписания. Экран всегда передаёт настоящее решение `checklistCheckAction`.
+   */
+  readonly checkMode?: ChecklistCheckMode;
 }
 
-/** Результат хука: готовое состояние экрана и три действия (AC2–AC4). */
+/** Результат хука: готовое состояние экрана и действия над пунктами (AC2–AC4). */
 export interface ChecklistEditorResult {
   /** Строки, пустое состояние, доступность и отказы чтения (AC1, AC5). */
   readonly state: ChecklistEditorState;
@@ -55,6 +67,14 @@ export interface ChecklistEditorResult {
   setItemText(itemId: string, text: string): Promise<NoteChecklistMutationResult>;
   /** Удаляет пункт по `id` (AC4). */
   removeItem(itemId: string): Promise<NoteChecklistMutationResult>;
+  /** Ставит отметку в документе — только в документном режиме (E9-S3, AC3). */
+  setItemChecked(itemId: string, checked: boolean): Promise<NoteChecklistMutationResult>;
+  /** Переставляет пункт на позицию `toIndex` (E9-S3, AC1, AC2). */
+  moveItem(itemId: string, toIndex: number): Promise<NoteChecklistMutationResult>;
+  /** Поднимает пункт на одну позицию (E9-S3, AC5). */
+  moveUp(itemId: string): Promise<NoteChecklistMutationResult>;
+  /** Опускает пункт на одну позицию (E9-S3, AC5). */
+  moveDown(itemId: string): Promise<NoteChecklistMutationResult>;
 }
 
 /**
@@ -63,6 +83,17 @@ export interface ChecklistEditorResult {
  */
 function noDocument(): Promise<NoteChecklistMutationResult> {
   return Promise.resolve({ ok: false, code: 'SESSION_CLOSED' });
+}
+
+/**
+ * Отказ «такого пункта в документе нет» (E9-S3, AC1): позиции взять неоткуда.
+ *
+ * Возвращается без обращения к двери записи: пункта нет в прочитанных строках
+ * (удалён, документ отвергнут чтением), и переставлять нечего. Код — из словаря
+ * контентного слоя (AD-38), второй словарь не заводится.
+ */
+function refuseMissingItem(): Promise<NoteChecklistMutationResult> {
+  return Promise.resolve({ ok: false, code: 'CHECKLIST_UNSUPPORTED_ITEM' });
 }
 
 /**
@@ -80,11 +111,15 @@ function noDocument(): Promise<NoteChecklistMutationResult> {
 export function createChecklistEditor(
   document: NoteSessionChecklistDocument | null,
   noteType: string,
+  checkMode: ChecklistCheckMode = 'document',
 ): ChecklistEditorResult {
   const state = resolveChecklistEditorState({
     noteType,
     schemaVersion: document?.schemaVersion ?? null,
-    read: document === null ? null : document.readItems(),
+    // Режим авторитета приходит готовым решением (E9-S3, AC3, AC4): в режиме
+    // overlay документный `checked` не читается вовсе (AD-20).
+    checkMode,
+    read: document === null ? null : document.readItems(checkMode),
   });
 
   const apply = (
@@ -92,12 +127,36 @@ export function createChecklistEditor(
   ): Promise<NoteChecklistMutationResult> =>
     document === null ? noDocument() : document.applyChecklistMutation(build());
 
+  const positionOf = (itemId: string): number | null => {
+    const row = state.rows.find((entry) => entry.id === itemId);
+
+    return row === undefined ? null : row.position;
+  };
+
+  const move = (itemId: string, offset: -1 | 1): Promise<NoteChecklistMutationResult> => {
+    // Порядок проверок тот же, что у остальных действий: без порта действия нет
+    // вовсе (закрытая сессия), и только потом «такого пункта в списке нет».
+    if (document === null) return noDocument();
+
+    const position = positionOf(itemId);
+
+    if (position === null) return refuseMissingItem();
+
+    return apply(() => moveChecklistItemMutation(itemId, position + offset));
+  };
+
   return {
     state,
     addItem: () => apply(addChecklistItemMutation),
     setItemText: (itemId: string, text: string) =>
       apply(() => setChecklistItemTextMutation(itemId, text)),
     removeItem: (itemId: string) => apply(() => removeChecklistItemMutation(itemId)),
+    setItemChecked: (itemId: string, checked: boolean) =>
+      apply(() => setChecklistItemCheckedMutation(itemId, checked)),
+    moveItem: (itemId: string, toIndex: number) =>
+      apply(() => moveChecklistItemMutation(itemId, toIndex)),
+    moveUp: (itemId: string) => move(itemId, -1),
+    moveDown: (itemId: string) => move(itemId, 1),
   };
 }
 
@@ -109,7 +168,10 @@ export function createChecklistEditor(
  * пункты могли измениться, и не читает живой документ в обход снимка (AD-41).
  */
 export function useChecklistEditor(options: UseChecklistEditorOptions): ChecklistEditorResult {
-  const { document, noteType } = options;
+  const { document, noteType, checkMode = 'document' } = options;
 
-  return useMemo(() => createChecklistEditor(document, noteType), [document, noteType]);
+  return useMemo(
+    () => createChecklistEditor(document, noteType, checkMode),
+    [document, noteType, checkMode],
+  );
 }

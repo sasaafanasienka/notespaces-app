@@ -20,6 +20,8 @@ import {
   createItemMap,
   findLiveItemIndex,
   insertItem,
+  moveItem,
+  readChecklistItemsWithChecked,
   removeItemById,
   setItemChecked,
   setItemText,
@@ -370,6 +372,168 @@ describe('setItemChecked и removeItemById (AC4)', () => {
 
       expect(inserted.get('id')).not.toBe(removedId);
       expect(findLiveItemIndex(items, removedId)).toBe(-1);
+    } finally {
+      doc.destroy();
+    }
+  });
+});
+
+/*
+ * Перестановка (E9-S3, AC1, AC2; AD-4). Доказывается то, что Yjs позволяет:
+ * «перенести» интегрированный `Y.Map` нельзя (`delete` + `insert` того же объекта
+ * бросает `TypeError` — проба эпика), поэтому `moveItem` пересоздаёт пункт с тем же
+ * `id`/текстом/`checked`. Проверяются порядок, сохранность полей, раунд-трип, число
+ * транзакций и отказы.
+ */
+describe('moveItem: порядок меняется, идентичность пункта сохраняется (AC1, AC2)', () => {
+  it('moves the second item up in a single transaction, keeping ids, texts and checked', () => {
+    const doc = checklistDocument();
+
+    try {
+      seedItem(doc, ITEM_A, 'a', true);
+      seedItem(doc, ITEM_B, 'b', false);
+      seedItem(doc, ITEM_C, 'c', false);
+
+      const items = doc.getArray<unknown>('items');
+      let transactions = 0;
+      const onUpdate = (): void => {
+        transactions += 1;
+      };
+
+      doc.on('update', onUpdate);
+
+      doc.transact(() => {
+        moveItem(items, ITEM_B, 0);
+      });
+
+      doc.off('update', onUpdate);
+
+      expect(transactions).toBe(1);
+      expect(items.toArray().map((entry) => (entry as Y.Map<unknown>).get('id'))).toEqual([
+        ITEM_B,
+        ITEM_A,
+        ITEM_C,
+      ]);
+      expect(
+        items.toArray().map((entry) => itemText(entry as Y.Map<unknown>)),
+      ).toEqual(['b', 'a', 'c']);
+      expect(
+        items.toArray().map((entry) => (entry as Y.Map<unknown>).get('checked')),
+      ).toEqual([false, true, false]);
+
+      // Живых пунктов столько же, и id не переиспользуются: набор тот же.
+      expect(readChecklistItemsWithChecked(doc)).toHaveLength(3);
+      expect(readChecklistItemsWithChecked(doc).map((item) => item.id)).toEqual([
+        ITEM_B,
+        ITEM_A,
+        ITEM_C,
+      ]);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('moves an item down and survives a round-trip into a new document', () => {
+    const doc = checklistDocument();
+
+    try {
+      seedItem(doc, ITEM_A, 'a', false);
+      seedItem(doc, ITEM_B, 'b', true);
+      seedItem(doc, ITEM_C, 'c', false);
+
+      const items = doc.getArray<unknown>('items');
+
+      doc.transact(() => {
+        moveItem(items, ITEM_A, 2);
+      });
+
+      expect(
+        items.toArray().map((entry) => (entry as Y.Map<unknown>).get('id')),
+      ).toEqual([ITEM_B, ITEM_C, ITEM_A]);
+
+      const copy = new Y.Doc();
+      Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
+
+      expect(readChecklistItemsWithChecked(copy)).toEqual([
+        { id: ITEM_B, text: 'b', checked: true },
+        { id: ITEM_C, text: 'c', checked: false },
+        { id: ITEM_A, text: 'a', checked: false },
+      ]);
+
+      copy.destroy();
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('refuses a position outside the document and leaves the document untouched', () => {
+    const doc = checklistDocument();
+
+    try {
+      seedItem(doc, ITEM_A, 'a');
+      seedItem(doc, ITEM_B, 'b');
+
+      const items = doc.getArray<unknown>('items');
+      const before = Y.encodeStateAsUpdate(doc);
+
+      expect(() => moveItem(items, ITEM_A, -1)).toThrow(ChecklistWriteError);
+      expect(() => moveItem(items, ITEM_B, 2)).toThrow(ChecklistWriteError);
+
+      try {
+        moveItem(items, ITEM_A, -1);
+      } catch (error) {
+        expect((error as ChecklistWriteError).code).toBe(
+          CHECKLIST_ERROR_CODES.moveOutOfBounds,
+        );
+      }
+
+      expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+      expect(
+        items.toArray().map((entry) => (entry as Y.Map<unknown>).get('id')),
+      ).toEqual([ITEM_A, ITEM_B]);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('refuses an unknown item id and does not recreate it', () => {
+    const doc = checklistDocument();
+
+    try {
+      seedItem(doc, ITEM_A, 'a');
+
+      const items = doc.getArray<unknown>('items');
+      const before = Y.encodeStateAsUpdate(doc);
+
+      expect(() => moveItem(items, ITEM_B, 0)).toThrow(ChecklistWriteError);
+
+      try {
+        moveItem(items, ITEM_B, 0);
+      } catch (error) {
+        expect((error as ChecklistWriteError).code).toBe(
+          CHECKLIST_ERROR_CODES.unsupportedItem,
+        );
+      }
+
+      expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+      expect(items.length).toBe(1);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('does not touch the document when the item is already at the target position', () => {
+    const doc = checklistDocument();
+
+    try {
+      seedItem(doc, ITEM_A, 'a');
+      seedItem(doc, ITEM_B, 'b');
+
+      const items = doc.getArray<unknown>('items');
+      const before = Y.encodeStateAsUpdate(doc);
+
+      expect(moveItem(items, ITEM_B, 1)).toBe(false);
+      expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
     } finally {
       doc.destroy();
     }

@@ -96,6 +96,8 @@ interface HarnessOptions {
   readonly noteType?: string;
   /** Что отвечает `sendUpdate`; по умолчанию кадр принят. */
   readonly sendResult?: () => boolean;
+  /** Вид подтверждённого расписания (E9-S3): `null` по умолчанию — его нет. */
+  readonly scheduleKind?: string | null;
 }
 
 async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
@@ -118,7 +120,11 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
 
   const doc = options.doc ?? checklistDocument();
   const sends: Uint8Array[] = [];
-  const note = { ...NOTE, noteType: options.noteType ?? 'CHECKLIST' };
+  const note = {
+    ...NOTE,
+    noteType: options.noteType ?? 'CHECKLIST',
+    scheduleKind: options.scheduleKind ?? null,
+  };
 
   const deps: NoteSessionDeps = {
     readNote: async () => note,
@@ -647,5 +653,263 @@ describe('E9-S2: read-only и отказы (AC5)', () => {
 
     expect(await tailRows(harness.db)).toHaveLength(0);
     expect(harness.sends).toHaveLength(0);
+  });
+});
+
+/*
+ * E9-S3: перестановка и `checked` с одним авторитетом (AC1–AC4; AD-4, AD-20,
+ * AD-49). Проверяется та же композиция, что вызывает экран: модель поверх порта
+ * сессии, настоящая дверь записи, настоящая SQLite.
+ */
+describe('E9-S3: перестановка пунктов (AC1, AC2)', () => {
+  let harness: Harness | undefined;
+
+  beforeEach(() => {
+    resetFenceForTests();
+  });
+
+  afterEach(async () => {
+    resetFenceForTests();
+    harness?.controller.dispose();
+    await harness?.db.close();
+    harness = undefined;
+  });
+
+  it('меняет порядок, сохраняет набор `id`, тексты и `checked`, одну строку хвоста', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([
+        { id: ITEM_A, text: 'хлеб', checked: true },
+        { id: ITEM_B, text: 'молоко' },
+        { id: ITEM_C, text: 'сыр' },
+      ]),
+    });
+
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+
+    expect(editor.state.rows.map((row) => row.id)).toEqual([ITEM_A, ITEM_B, ITEM_C]);
+    // Первый не поднимается, последний не опускается — решение модели (AC5).
+    expect(editor.state.rows[0]?.canMoveUp).toBe(false);
+    expect(editor.state.rows[0]?.canMoveDown).toBe(true);
+    expect(editor.state.rows[2]?.canMoveDown).toBe(false);
+
+    const result = await editor.moveUp(ITEM_B);
+
+    expect(result.ok).toBe(true);
+
+    const items = readChecklistItemsWithChecked(harness.doc);
+
+    expect(items).toEqual([
+      { id: ITEM_B, text: 'молоко', checked: false },
+      { id: ITEM_A, text: 'хлеб', checked: true },
+      { id: ITEM_C, text: 'сыр', checked: false },
+    ]);
+    // Живых пунктов столько же, id не переиспользованы (AC2).
+    expect(new Set(items.map((item) => item.id)).size).toBe(3);
+    expect(await tailRows(harness.db)).toHaveLength(1);
+    expect(harness.sends).toHaveLength(1);
+
+    const after = readChecklistItemsWithChecked(harness.doc);
+
+    expect(after.map((item) => item.id)).toEqual([ITEM_B, ITEM_A, ITEM_C]);
+  });
+
+  it('за границы: типизированный отказ без строки, кадра и изменения документа', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([
+        { id: ITEM_A, text: 'хлеб' },
+        { id: ITEM_B, text: 'молоко' },
+      ]),
+    });
+
+    const before = documentBytes(harness.doc);
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+
+    const up = await editor.moveUp(ITEM_A);
+    const down = await editor.moveDown(ITEM_B);
+
+    for (const result of [up, down]) {
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.code).toBe('CHECKLIST_MOVE_OUT_OF_BOUNDS');
+    }
+
+    expect(await tailRows(harness.db)).toHaveLength(0);
+    expect(harness.sends).toHaveLength(0);
+    expect(documentBytes(harness.doc)).toEqual(before);
+  });
+
+  it('неизвестный `itemId`: за границы не ходим, документ не меняется', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([{ id: ITEM_A, text: 'хлеб' }]),
+    });
+
+    const before = documentBytes(harness.doc);
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+
+    const result = await editor.moveDown(ITEM_C);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe('CHECKLIST_UNSUPPORTED_ITEM');
+
+    expect(documentBytes(harness.doc)).toEqual(before);
+    expect(await tailRows(harness.db)).toHaveLength(0);
+  });
+
+  it('две живые пункта с одним `id` после слияния: отказ чтения и read-only', async () => {
+    // Слияние двух перестановок одного пункта может дать дубликат `id` — документ
+    // отвергается целиком, а не «первый победил» (AC2, Приложение A нарезки).
+    const doc = checklistDocument();
+
+    doc.transact(() => {
+      const first = new Y.Map<unknown>();
+      first.set('id', ITEM_A);
+      first.set('text', new Y.Text());
+      first.set('checked', false);
+      const second = new Y.Map<unknown>();
+      second.set('id', ITEM_A);
+      second.set('text', new Y.Text());
+      second.set('checked', false);
+      doc.getArray('items').push([first, second]);
+    });
+
+    harness = await createHarness({ doc });
+
+    const before = documentBytes(doc);
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+
+    expect(editor.state.kind).toBe('refused');
+    expect(editor.state.refusalCode).toBe('CHECKLIST_DUPLICATE_ITEM_ID');
+    expect(editor.state.canAdd).toBe(false);
+    expect(editor.state.canEditText).toBe(false);
+    expect(editor.state.canRemove).toBe(false);
+    expect(editor.state.canToggle).toBe(false);
+
+    const result = await editor.moveUp(ITEM_A);
+
+    expect(result.ok).toBe(false);
+    // Строк нет — модель отвечает «такого пункта нет», а сам отказ документа
+    // виден экрану кодом чтения выше: `CHECKLIST_DUPLICATE_ITEM_ID`.
+    if (!result.ok) expect(result.code).toBe('CHECKLIST_UNSUPPORTED_ITEM');
+
+    expect(await tailRows(harness.db)).toHaveLength(0);
+    expect(documentBytes(doc)).toEqual(before);
+  });
+});
+
+describe('E9-S3: `checked` с одним авторитетом (AC3, AC4)', () => {
+  let harness: Harness | undefined;
+
+  beforeEach(() => {
+    resetFenceForTests();
+  });
+
+  afterEach(async () => {
+    resetFenceForTests();
+    harness?.controller.dispose();
+    await harness?.db.close();
+    harness = undefined;
+  });
+
+  it('документный режим: `checked` в документе, без строк outbox и occurrences', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([
+        { id: ITEM_A, text: 'хлеб' },
+        { id: ITEM_B, text: 'молоко' },
+      ]),
+    });
+
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST', 'document');
+
+    expect(editor.state.checkMode).toBe('document');
+    expect(editor.state.canToggle).toBe(true);
+    expect(editor.state.rows[0]?.nextChecked).toBe(true);
+
+    const result = await editor.setItemChecked(ITEM_A, true);
+
+    expect(result.ok).toBe(true);
+
+    const items = readChecklistItemsWithChecked(harness.doc);
+
+    expect(items.find((item) => item.id === ITEM_A)?.checked).toBe(true);
+    expect(items.find((item) => item.id === ITEM_A)?.text).toBe('хлеб');
+    expect(await tailRows(harness.db)).toHaveLength(1);
+
+    // Ни команды, ни overlay-строки: отметка — контент, а не `PATCH_OCCURRENCE`.
+    const outbox = await harness.db.driver.getAll<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM outbox',
+    );
+    const occurrences = await harness.db.driver.getAll<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM occurrences',
+    );
+
+    expect(outbox[0]?.total).toBe(0);
+    expect(occurrences[0]?.total).toBe(0);
+  });
+
+  it('overlay-режим: документный `checked` не читается и документ не пишется', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([
+        { id: ITEM_A, text: 'хлеб', checked: true },
+        { id: ITEM_B, text: 'молоко' },
+      ]),
+      scheduleKind: 'RECURRING',
+    });
+
+    const port = harness.port();
+    const before = documentBytes(harness.doc);
+    const editor = createChecklistEditor(port, 'CHECKLIST', 'overlay');
+
+    expect(port.scheduleKind).toBe('RECURRING');
+    expect(editor.state.checkMode).toBe('overlay');
+    // Авторитет — overlay дня: документное `checked` не показывается (AD-20).
+    expect(editor.state.rows.map((row) => row.checked)).toEqual([false, false]);
+    // Переключатель недоступен: экран заметки не имеет выбранного дня.
+    expect(editor.state.canToggle).toBe(false);
+    // Перестановка — правка документа и в overlay-режиме остаётся доступной.
+    expect(editor.state.rows[0]?.canMoveDown).toBe(true);
+
+    const moved = await editor.moveDown(ITEM_A);
+
+    expect(moved.ok).toBe(true);
+    expect(readChecklistItemsWithChecked(harness.doc).map((item) => item.id)).toEqual([
+      ITEM_B,
+      ITEM_A,
+    ]);
+    expect(documentBytes(harness.doc)).not.toEqual(before);
+    // Ни одной команды overlay: `PATCH_OCCURRENCE` ставит экран расписания (E7-S7).
+    const outbox = await harness.db.driver.getAll<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM outbox',
+    );
+
+    expect(outbox[0]?.total).toBe(0);
+  });
+
+  it('вид расписания приходит из подтверждённого ответа проекции', async () => {
+    harness = await createHarness({ scheduleKind: 'ONE_TIME' });
+
+    expect(harness.port().scheduleKind).toBe('ONE_TIME');
+
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST', 'document');
+
+    expect(editor.state.checkMode).toBe('document');
+    expect(editor.state.canToggle).toBe(true);
+  });
+
+  it('режим вне контракта: `checked` документа не читается и переключатель выключен', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([{ id: ITEM_A, text: 'хлеб', checked: true }]),
+      scheduleKind: 'UNKNOWN',
+    });
+
+    const port = harness.port();
+    const before = documentBytes(harness.doc);
+    const editor = createChecklistEditor(port, 'CHECKLIST', 'unsupported');
+
+    expect(port.scheduleKind).toBe('UNKNOWN');
+    expect(editor.state.checkMode).toBe('unsupported');
+    // Документное `checked` в неизвестном режиме — не авторитет (AD-38, AD-20).
+    expect(editor.state.rows.map((row) => row.checked)).toEqual([false]);
+    expect(editor.state.canToggle).toBe(false);
+    expect(documentBytes(harness.doc)).toEqual(before);
+    expect(await tailRows(harness.db)).toHaveLength(0);
   });
 });

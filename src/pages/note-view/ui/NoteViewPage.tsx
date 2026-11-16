@@ -32,10 +32,14 @@ import {
   useOpenNote,
 } from '@/entities/note';
 import { sessionAuth, useSession } from '@/entities/session';
+import { resolveChecklistAuthority } from '@/entities/occurrence';
 import {
   AddItemButton,
   ChecklistItemDeleteButton,
   ChecklistItemTextInput,
+  MoveItemButton,
+  ToggleItemButton,
+  checklistCheckAction,
 } from '@/features/edit-checklist';
 import { Box, Button, Screen, Text } from '@/shared/ui';
 import { EditorHost } from '@/widgets/editor-host';
@@ -47,18 +51,22 @@ import { NoteViewLoading } from './NoteViewLoading';
 import { NoteViewUnavailable } from './NoteViewUnavailable';
 
 /**
- * `testID` действий чек-листа (E9-S2, AC6).
+ * `testID` действий чек-листа (E9-S2, AC6; E9-S3, AC5).
  *
  * Словарь живёт здесь, потому что слова страницы — это действия страницы: она
- * единственная знает, что у строки есть поле текста и кнопка удаления, а у списка —
- * кнопка добавления. Компоненты получают значения пропсами, литералов в их
- * разметке нет. `testID` списка, строки и пустого состояния ведёт словарь
- * `entities/note` (`CHECKLIST_EDITOR_TEST_IDS`) — он и печатается в разметке.
+ * единственная знает, что у строки есть поле текста, кнопки перестановки,
+ * переключатель отметки и кнопка удаления, а у списка — кнопка добавления.
+ * Компоненты получают значения пропсами, литералов в их разметке нет. `testID`
+ * списка, строки и пустого состояния ведёт словарь `entities/note`
+ * (`CHECKLIST_EDITOR_TEST_IDS`) — он и печатается в разметке.
  */
 const CHECKLIST_ACTION_TEST_IDS = {
   add: 'note-checklist-item-add',
   text: 'note-checklist-item-text',
   remove: 'note-checklist-item-remove',
+  moveUp: 'note-checklist-item-move-up',
+  moveDown: 'note-checklist-item-move-down',
+  toggle: 'note-checklist-item-toggle',
 } as const;
 
 export type NoteViewPageProps = {
@@ -85,16 +93,38 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
   });
 
   /**
-   * Экран чек-листа (E9-S2, AC1–AC5).
+   * Куда идёт отметка пункта (E9-S3, AC3, AC4; AD-20, AD-49).
    *
-   * Хук — тонкая композиция порта сессии и модели: строки, пустое состояние и
-   * доступность действий уже посчитаны чистой функцией, а запись идёт портом в
-   * единственную дверь контентного слоя. Страница не держит документ и не
-   * применяет Yjs-апдейты сама (AD-27, AD-50).
+   * Авторитет считает **одна** существующая функция `resolveChecklistAuthority`
+   * (E7-S4, без изменений), а режим действия — чистый перевод её ответа
+   * (`checklistCheckAction`). Вид расписания приходит из подтверждённой проекции
+   * заметки (порт сессии), а не из разметки и не из второго резолвера. Композиция
+   * двух слоёв живёт здесь, потому что только странице разрешено импортировать
+   * несколько срезов (AD-50).
+   */
+  const scheduleKind = note.checklist?.scheduleKind ?? null;
+  const checkAction = checklistCheckAction({
+    scheduleKind,
+    authority:
+      scheduleKind === null
+        ? null
+        : resolveChecklistAuthority(note.noteType, scheduleKind),
+  });
+
+  /**
+   * Экран чек-листа (E9-S2, AC1–AC5; E9-S3, AC1–AC5).
+   *
+   * Хук — тонкая композиция порта сессии и модели: строки, пустое состояние,
+   * доступность действий (в том числе перестановки и отметки) уже посчитаны чистой
+   * функцией, а запись идёт портом в единственную дверь контентного слоя. Страница
+   * не держит документ и не применяет Yjs-апдейты сама (AD-27, AD-50). В режиме
+   * `overlay` документ не пишется вовсе: отметка принадлежит дню, а день
+   * выбирается на экране расписания (E7-S7, без изменений).
    */
   const checklist = useChecklistEditor({
     document: note.checklist,
     noteType: note.noteType,
+    checkMode: checkAction.mode,
   });
 
   const view = resolveNoteView({
@@ -242,6 +272,43 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
                       value={row.text}
                       editor={checklist.state}
                       onCommit={(text) => checklist.setItemText(row.id, text)}
+                    />
+                  }
+                  /*
+                    Перестановка (E9-S3, AC1, AC5): доступность пришла решением
+                    модели (`canMoveUp`/`canMoveDown`), поэтому первый пункт не
+                    поднимается, а последний не опускается — без `disabled`-логики
+                    в разметке. Обе кнопки идут в тот же порт сессии, что и правка
+                    текста: второй путь записи не появляется.
+                  */
+                  move={
+                    <>
+                      <MoveItemButton
+                        testID={CHECKLIST_ACTION_TEST_IDS.moveUp}
+                        direction="up"
+                        enabled={row.canMoveUp}
+                        onMove={() => checklist.moveUp(row.id)}
+                      />
+                      <MoveItemButton
+                        testID={CHECKLIST_ACTION_TEST_IDS.moveDown}
+                        direction="down"
+                        enabled={row.canMoveDown}
+                        onMove={() => checklist.moveDown(row.id)}
+                      />
+                    </>
+                  }
+                  /*
+                    Отметка (E9-S3, AC3, AC4): в документном режиме пишет порт
+                    сессии, в режиме overlay недоступна с причиной, потому что
+                    авторитет `checked` — overlay дня, а день здесь не выбран.
+                  */
+                  toggle={
+                    <ToggleItemButton
+                      testID={CHECKLIST_ACTION_TEST_IDS.toggle}
+                      checked={row.checked}
+                      enabled={checklist.state.canToggle}
+                      reason={checkAction.reason}
+                      onToggle={() => checklist.setItemChecked(row.id, row.nextChecked)}
                     />
                   }
                   actions={

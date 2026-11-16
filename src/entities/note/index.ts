@@ -164,10 +164,13 @@ export type {
   UseChecklistEditorOptions,
 } from './model/useChecklistEditor';
 export {
+  CHECKLIST_CHECK_MODES,
   CHECKLIST_EDITOR_KINDS,
   resolveChecklistEditorState,
 } from './model/checklistEditorState';
 export type {
+  ChecklistCheckMode,
+  ChecklistCheckReadMode,
   ChecklistEditorCounts,
   ChecklistEditorItem,
   ChecklistEditorKind,
@@ -176,6 +179,16 @@ export type {
   ChecklistEditorState,
   ChecklistEditorStateInput,
 } from './model/checklistEditorState';
+/*
+ * Вид подтверждённого расписания (E9-S3, AC3, AC4): данные, а не режим. Режим
+ * авторитета `checked` выводит чистая функция среза действий
+ * (`checklistCheckAction`), и второго резолвера не появляется (AD-20, AD-49).
+ */
+export { readChecklistScheduleKind } from './model/checklistScheduleKind';
+export type {
+  NoteChecklistScheduleKind,
+  NoteChecklistScheduleRead,
+} from './model/checklistScheduleKind';
 export {
   CHECKLIST_EDITOR_TEXTS,
   CHECKLIST_EDITOR_TEST_IDS,

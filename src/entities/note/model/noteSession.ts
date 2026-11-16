@@ -45,6 +45,7 @@ import {
   ChecklistSchemaError,
   ContentError,
   isTerminalUnavailableReason,
+  readChecklistItems,
   readChecklistItemsWithChecked,
   readDocumentSchemaVersion,
   readLocalDocumentLimit,
@@ -72,7 +73,7 @@ import type {
   TicketProvider,
 } from '@/shared/lib/realtime';
 
-import type { ChecklistEditorRead } from './checklistEditorState';
+import type { ChecklistCheckReadMode, ChecklistEditorRead } from './checklistEditorState';
 import {
   EMPTY_NOTE_BODY,
   NOTE_BODY_ROOT,
@@ -260,8 +261,23 @@ export interface NoteSessionChecklistDocument {
   readonly noteType: string;
   /** `meta.schemaVersion`; `null` — документ вне схемы (AD-43). */
   readonly schemaVersion: number | null;
-  /** Пункты в порядке документа или типизированный отказ чтения (AC1, AC5). */
-  readItems(): ChecklistEditorRead;
+  /**
+   * Вид подтверждённого расписания (E9-S3, AC3, AC4; AD-20, AD-49).
+   *
+   * `'ONE_TIME'`/`'RECURRING'` — расписание есть, `null` — его нет, `'UNKNOWN'` —
+   * ответа не поняли. Значение — данные, а не режим: режим авторитета `checked`
+   * выводит чистая функция `checklistCheckAction` (`features/edit-checklist`), и
+   * второго резолвера здесь нет.
+   */
+  readonly scheduleKind: string | null;
+  /**
+   * Пункты в порядке документа или типизированный отказ чтения (AC1, AC5).
+   *
+   * Режим передаётся аргументом, а не выводится здесь: в режиме `overlay` `checked`
+   * документа не читается вовсе (AD-20), и выбор виден в одном месте — у того, кто
+   * решил режим. Без аргумента — режим `document`, поведение S2.
+   */
+  readItems(mode?: ChecklistCheckReadMode): ChecklistEditorRead;
   /**
    * Одна правка пунктов: схема → поколение → предел → `applyUpdate` →
    * `commitLocalUpdate` (AC2–AC4; AD-5, AD-34, AD-43).
@@ -412,6 +428,15 @@ export interface NoteSessionNote {
   readonly noteType: string;
   /** `notes.note_generation` из проекции (AD-35). */
   readonly generation: number;
+  /**
+   * Вид подтверждённого расписания (E9-S3, AC3, AC4; AD-20, AD-49).
+   *
+   * `'ONE_TIME'`/`'RECURRING'` — расписание есть, `null` — его нет, `'UNKNOWN'` —
+   * ответа не поняли (тогда авторитет `checked` не выводится и экран read-only).
+   * Поле необязательно: черновик и старые харнессы его не передают, и отсутствие
+   * означает «расписания нет» — ровно то же, что `null`.
+   */
+  readonly scheduleKind?: string | null;
   /**
    * Документ ещё не подтверждён сервером (E6-S8, AC2; AD-28).
    *
@@ -566,6 +591,14 @@ interface ActiveSession {
   sessionState: NoteSessionState;
   noteType: string;
   generation: number;
+  /**
+   * Вид подтверждённого расписания (E9-S3, AC3, AC4).
+   *
+   * Читается один раз при открытии из `raw_json` строки проекции: `null` —
+   * расписания нет, `'UNKNOWN'` — ответа не поняли. Авторитет `checked` по нему
+   * решает чистая функция `checklistCheckAction`, а не контроллер (AD-20, AD-49).
+   */
+  scheduleKind: string | null;
   /** Счётчик изменений документа у чек-листа (E9-S2, AC1). */
   checklistRevision: number;
   doc: Y.Doc | null;
@@ -646,9 +679,21 @@ function connectionForSession(state: NoteSessionState): RealtimeConnectionStatus
  * `DOCUMENT_SCHEMA_INVALID`, которым отвечает дверь записи (AD-43). Документ не
  * «чинится» ни при каком исходе: функция только читает.
  */
-function readChecklistDocumentItems(doc: Y.Doc): ChecklistEditorRead {
+function readChecklistDocumentItems(
+  doc: Y.Doc,
+  mode: ChecklistCheckReadMode = 'document',
+): ChecklistEditorRead {
   try {
-    return { ok: true, items: readChecklistItemsWithChecked(doc) };
+    // `checked` документа читается **только** в режиме `document` (AD-20, AD-49):
+    // и при `overlay`, и при `unsupported` авторитет у него не тот, и «прочитать,
+    // чтобы выбросить» не появляется даже как привычка.
+    return {
+      ok: true,
+      items:
+        mode === 'document'
+          ? readChecklistItemsWithChecked(doc)
+          : readChecklistItems(doc).map((item) => ({ ...item, checked: false })),
+    };
   } catch (error) {
     if (error instanceof ChecklistSchemaError) {
       return { ok: false, code: error.code };
@@ -980,6 +1025,7 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
 
       session.noteType = note.noteType;
       session.generation = note.generation;
+      session.scheduleKind = note.scheduleKind ?? null;
 
       // Черновик (E6-S8, AC2): локальный документ есть, а строки `notes` нет.
       // Скачивать нечего — серверной заметки ещё не существует, — и сокет до
@@ -1181,6 +1227,7 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
         sessionState: input.sessionState,
         noteType: 'TEXT',
         generation: 0,
+        scheduleKind: null,
         checklistRevision: 0,
         doc: null,
         handle: null,
@@ -1365,7 +1412,8 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
       return {
         noteType: session.noteType,
         schemaVersion: readDocumentSchemaVersion(doc),
-        readItems: () => readChecklistDocumentItems(doc),
+        scheduleKind: session.scheduleKind,
+        readItems: (mode?: ChecklistCheckReadMode) => readChecklistDocumentItems(doc, mode),
         applyChecklistMutation: async (
           mutation: ChecklistMutation,
         ): Promise<NoteChecklistMutationResult> => {

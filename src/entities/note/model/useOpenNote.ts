@@ -48,6 +48,7 @@ import { notifyLocalCommit, readDraftNote } from '@/shared/lib/sync';
 import { listByIds, openAppDatabase, type Db } from '@/shared/lib/storage';
 
 import { deviceAppState } from './deviceAppState';
+import { readChecklistScheduleKind } from './checklistScheduleKind';
 import { createEditorBridge, type EditorBridgePort } from './editorBridge';
 import { withFenceGuard } from './ticketFence';
 import {
@@ -168,7 +169,16 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
           const row = rows[0];
 
           if (row !== undefined) {
-            return { noteId: row.id, noteType: row.type, generation: row.noteGeneration };
+            return {
+              noteId: row.id,
+              noteType: row.type,
+              generation: row.noteGeneration,
+              // Вид подтверждённого расписания — из той же строки проекции, что уже
+              // прочитана (E9-S3, AC3, AC4; AD-20): второго запроса и второго
+              // читателя `schedules` не появляется, а неизвестный ответ остаётся
+              // неизвестным, а не превращается в «наверное, документ» (AD-38).
+              scheduleKind: readChecklistScheduleKind(row.rawJson),
+            };
           }
 
           // Черновика нет в проекции: он живёт в outbox и локальном снапшоте

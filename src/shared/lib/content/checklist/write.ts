@@ -1,11 +1,12 @@
 /**
  * Писатели одного пункта чек-листа (E9-S1; AD-4, AD-27, AD-38, AD-43).
  *
- * Что здесь и чего здесь нет. Модуль умеет ровно четыре вещи над уже открытым
+ * Что здесь и чего здесь нет. Модуль умеет ровно пять вещей над уже открытым
  * `Y.Doc`: создать элемент по контракту, вставить его в `items`, изменить текст
- * минимальным diff и удалить пункт по `id`. Транзакцию, проверку схемы, проверку
- * предела, персист и отправку он не делает: это дверь записи `checklist/edit.ts`,
- * и второй путь записи не появляется.
+ * минимальным diff, удалить пункт по `id` и переставить его (E9-S3: пересозданием,
+ * потому что Yjs не переносит интегрированный `Y.Map`). Транзакцию, проверку схемы,
+ * проверку предела, персист и отправку он не делает: это дверь записи
+ * `checklist/edit.ts`, и второй путь записи не появляется.
  *
  * Почему элемент создаётся здесь, а не в тестах и не в экране. `text` обязан быть
  * `Y.Text`, `id` — ULID из общего генератора, `checked` — boolean, а ключей ровно
@@ -42,6 +43,9 @@ import { ULID_PATTERN, createUlid } from '../../core/ulid';
 import {
   CHECKLIST_ERROR_CODES,
   ChecklistSchemaError,
+  readItemChecked,
+  readItemText,
+  sameItemId,
 } from './item';
 
 /**
@@ -183,9 +187,7 @@ export function findLiveItemIndex(
   const entries = items.toArray();
 
   for (let index = 0; index < entries.length; index += 1) {
-    const entry = entries[index];
-
-    if (entry instanceof Y.Map && entry.get('id') === id) {
+    if (sameItemId(entries[index], id)) {
       return index;
     }
   }
@@ -342,6 +344,95 @@ export function removeItemById(items: Y.Array<unknown>, id: string): boolean {
   }
 
   items.delete(index, 1);
+
+  return true;
+}
+
+/**
+ * Переставляет живой пункт на другую позицию (E9-S3, AC1, AC2; AD-4).
+ *
+ * Почему пересозданием, а не переносом. Yjs не даёт «перенести» интегрированный
+ * `Y.Map`: `delete` + `insert` того же объекта бросает `TypeError` в
+ * `YMap._integrate`, в одной транзакции тоже (проба эпика, Приложение A). Поэтому
+ * порядок меняется единственным исполнимым способом: старый элемент удаляется, а на
+ * его место вставляется **новый** `Y.Map` с тем же `id`, тем же текстом (новый
+ * `Y.Text` с той же строкой) и тем же `checked`. Идентификатор при этом не
+ * переиспользуется и не теряется — он переносится как значение.
+ *
+ * Цена названа, а не спрятана: текст пункта получает новую CRDT-историю. Если два
+ * участника переставят один и тот же пункт одновременно, слияние может дать два
+ * живых пункта с одним `id`, и тогда документ отвергается целиком
+ * (`CHECKLIST_DUPLICATE_ITEM_ID` ≡ `DOCUMENT_SCHEMA_INVALID`), а не «первый
+ * победил» — R7/awareness вне объёма эпика, и это осознанное поведение.
+ *
+ * Почему порядок операций «сначала удалить». Вставляется **другой** объект, поэтому
+ * запрет из шапки модуля здесь не срабатывает, а удаление первым избавляет от
+ * пересчёта индексов: `toIndex` — позиция в списке **после** перестановки.
+ *
+ * Отказы (AD-38): неизвестный `itemId` — `CHECKLIST_UNSUPPORTED_ITEM`, `toIndex` вне
+ * `[0, length)` — `CHECKLIST_MOVE_OUT_OF_BOUNDS`. Оба приходят **до** первой
+ * операции, поэтому вызывающий (дверь записи) видит отказ на клоне и документ
+ * остаётся байт-в-байт прежним: ни строки `yjs_updates`, ни кадра.
+ *
+ * `false` — переставлять некуда: пункт уже на этой позиции. Это не отказ, а
+ * отсутствие правки: строка `yjs_updates` без структур засорила бы хвост.
+ */
+export function moveItem(
+  items: Y.Array<unknown>,
+  itemId: string,
+  toIndex: number,
+): boolean {
+  const fromIndex = findLiveItemIndex(items, itemId);
+
+  if (fromIndex < 0) {
+    throw new ChecklistWriteError(
+      CHECKLIST_ERROR_CODES.unsupportedItem,
+      'Checklist item is not present in the document',
+    );
+  }
+
+  if (!Number.isInteger(toIndex) || toIndex < 0 || toIndex >= items.length) {
+    throw new ChecklistWriteError(
+      CHECKLIST_ERROR_CODES.moveOutOfBounds,
+      'Checklist item position is outside the document order',
+    );
+  }
+
+  if (toIndex === fromIndex) {
+    return false;
+  }
+
+  const source = items.get(fromIndex);
+
+  if (!(source instanceof Y.Map)) {
+    throw new ChecklistWriteError(
+      CHECKLIST_ERROR_CODES.unsupportedItem,
+      'Checklist item at the source position is not a map',
+    );
+  }
+
+  const id = source.get('id') as unknown;
+  const text = readItemText(source);
+  const checked = readItemChecked(source);
+
+  if (typeof id !== 'string' || !ULID_PATTERN.test(id)) {
+    throw new ChecklistWriteError(
+      CHECKLIST_ERROR_CODES.unsupportedItem,
+      'Checklist item id is not a ULID',
+    );
+  }
+
+  // Удаление старого и вставка нового — одна транзакция вызывающего: дверь записи
+  // открывает её на клоне, поэтому здесь своей транзакции нет.
+  items.delete(fromIndex, 1);
+
+  const moved = createItemMap({ id, checked });
+  items.insert(toIndex, [moved]);
+
+  // Текст ставится уже интегрированному `Y.Text` — до вставки операций у типа нет.
+  if (text.length > 0) {
+    setItemText(moved, text);
+  }
 
   return true;
 }

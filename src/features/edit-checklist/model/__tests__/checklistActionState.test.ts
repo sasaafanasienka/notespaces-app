@@ -12,8 +12,10 @@ import {
   CHECKLIST_ACTIONS,
   CHECKLIST_ACTION_STATUSES,
   CHECKLIST_ACTION_TEXTS,
+  CHECKLIST_CHECK_ACTIONS,
   canRunChecklistAction,
   checklistActionStatus,
+  checklistCheckAction,
   resolveChecklistActionState,
 } from '../checklistActionState';
 import type { ChecklistEditorState, NoteChecklistMutationResult } from '@/entities/note';
@@ -37,6 +39,10 @@ function editorState(overrides: Partial<ChecklistEditorState> = {}): ChecklistEd
     canAdd: true,
     canEditText: true,
     canRemove: true,
+    // E9-S3: режим авторитета и доступность отметки появились в состоянии экрана.
+    // Литерал дополнен двумя полями — существующие ожидания не менялись.
+    checkMode: 'document',
+    canToggle: true,
     ...overrides,
   };
 }
@@ -51,6 +57,7 @@ const READ_ONLY = editorState({
   canAdd: false,
   canEditText: false,
   canRemove: false,
+  canToggle: false,
 });
 
 /** Отказ чтения: документ вне v1. */
@@ -63,6 +70,7 @@ const REFUSED = editorState({
   canAdd: false,
   canEditText: false,
   canRemove: false,
+  canToggle: false,
 });
 
 describe('resolveChecklistActionState: три состояния (AD-41)', () => {
@@ -166,5 +174,63 @@ describe('подписи действий (AC2, AC4, AC6)', () => {
     expect(
       resolveChecklistActionState({ action: 'editText', status: 'idle', code: null, editor: EDITABLE }).label,
     ).toBe(CHECKLIST_ACTION_TEXTS.textLabel);
+    expect(
+      resolveChecklistActionState({ action: 'moveUp', status: 'idle', code: null, editor: EDITABLE }).label,
+    ).toBe(CHECKLIST_ACTION_TEXTS.moveUp);
+    expect(
+      resolveChecklistActionState({ action: 'moveDown', status: 'idle', code: null, editor: EDITABLE }).label,
+    ).toBe(CHECKLIST_ACTION_TEXTS.moveDown);
+    expect(
+      resolveChecklistActionState({ action: 'toggle', status: 'idle', code: null, editor: EDITABLE }).label,
+    ).toBe(CHECKLIST_ACTION_TEXTS.toggleOn);
+  });
+});
+
+/*
+ * E9-S3: куда идёт отметка (AC3, AC4; AD-20, AD-38, AD-49). Функция — перевод
+ * ответа `resolveChecklistAuthority` в решение действия; сам ответ приходит
+ * аргументом, поэтому второго резолвера в срезе нет.
+ */
+describe('checklistCheckAction: один авторитет `checked` (AC3, AC4)', () => {
+  it('расписания нет — документ (контракт: no schedule → checked authoritative)', () => {
+    const action = checklistCheckAction({ scheduleKind: null, authority: null });
+
+    expect(action.mode).toBe('document');
+    expect(action.canCheck).toBe(true);
+    expect(action.code).toBeNull();
+    expect(action.reason).toBeNull();
+  });
+
+  it('ONE_TIME — документ', () => {
+    const action = checklistCheckAction({ scheduleKind: 'ONE_TIME', authority: 'document' });
+
+    expect(action.mode).toBe('document');
+    expect(action.canCheck).toBe(true);
+  });
+
+  it('CHECKLIST + RECURRING — overlay и без записи в документ', () => {
+    const action = checklistCheckAction({ scheduleKind: 'RECURRING', authority: 'overlay' });
+
+    expect(action.mode).toBe('overlay');
+    // Экран заметки не имеет выбранного дня: документ здесь не пишется вовсе.
+    expect(action.canCheck).toBe(false);
+    expect(action.code).toBeNull();
+    expect(action.reason).toBe(CHECKLIST_ACTION_TEXTS.overlay);
+    expect(action.reason ?? '').not.toContain('checklistState');
+  });
+
+  it('неизвестная пара — unsupported с кодом, а не «наверное, документ» (AD-38)', () => {
+    for (const scheduleKind of ['FUTURE_KIND', 'UNKNOWN']) {
+      const action = checklistCheckAction({ scheduleKind, authority: null });
+
+      expect(action.mode).toBe('unsupported');
+      expect(action.canCheck).toBe(false);
+      expect(action.code).toBe('CHECKLIST_UNSUPPORTED_MODE');
+      expect(action.reason).toBe(CHECKLIST_ACTION_TEXTS.unsupported);
+    }
+  });
+
+  it('режимов ровно три', () => {
+    expect(CHECKLIST_CHECK_ACTIONS).toEqual(['document', 'overlay', 'unsupported']);
   });
 });

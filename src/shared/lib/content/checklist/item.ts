@@ -57,6 +57,14 @@ export const CHECKLIST_ERROR_CODES = {
    * схемы v1, а не «почти то же самое».
    */
   unsupportedText: 'CHECKLIST_UNSUPPORTED_TEXT',
+  /**
+   * Перестановка за границы списка (E9-S3, AC1): `toIndex` вне `[0, length)`.
+   *
+   * Отдельный код, а не `unsupportedItem`: «пункт не тот» и «позиции такой нет» —
+   * разные причины отказа, и вызывающий обязан различать их по коду, не разбирая
+   * сообщение (AD-38). Документ при этом не меняется ни на байт.
+   */
+  moveOutOfBounds: 'CHECKLIST_MOVE_OUT_OF_BOUNDS',
 } as const;
 
 /** Код типизированного отказа формы чек-листа. */
@@ -213,4 +221,54 @@ export function sameChecklistItem(
   right: ChecklistItemFields,
 ): boolean {
   return left.id === right.id && left.text === right.text && left.checked === right.checked;
+}
+
+/**
+ * Тот ли это пункт: элемент-`Y.Map` с данным `id` (E9-S3, AC2).
+ *
+ * Помощник для перестановки: она обязана сохранить `id` и не пересобирать второй
+ * разбор полей. `false` — элемент не карта, без `id` или с другим `id`.
+ */
+export function sameItemId(entry: unknown, id: string): boolean {
+  return entry instanceof Y.Map && entry.get('id') === id;
+}
+
+/**
+ * Текст пункта из элемента `items` (E9-S3, AC1; AD-38).
+ *
+ * Строгий к форме: не-`Y.Text` — типизированный `CHECKLIST_UNSUPPORTED_TEXT`, а не
+ * пустая строка. Второго разбора здесь нет — это единственный способ прочитать текст
+ * без сборки полной формы элемента (`readChecklistItemFields`), который перестановке
+ * нужен ровно затем, чтобы сохранить те же значения.
+ */
+export function readItemText(item: Y.Map<unknown>): string {
+  const text = item.get('text') as unknown;
+
+  if (!(text instanceof Y.Text)) {
+    throw new ChecklistReadError(
+      CHECKLIST_ERROR_CODES.unsupportedText,
+      'Checklist item has no Y.Text text',
+    );
+  }
+
+  return text.toString();
+}
+
+/**
+ * `checked` пункта из элемента `items` (E9-S3, AC1; AD-38).
+ *
+ * Отсутствие поля — `false` (контракт допускает его отсутствие, новый элемент
+ * читается как `false`), не-boolean — типизированный отказ.
+ */
+export function readItemChecked(item: Y.Map<unknown>): boolean {
+  const checked = item.get('checked') as unknown;
+
+  if (checked !== undefined && typeof checked !== 'boolean') {
+    throw new ChecklistReadError(
+      CHECKLIST_ERROR_CODES.unsupportedItem,
+      'Checklist item has a non-boolean checked',
+    );
+  }
+
+  return checked === true;
 }

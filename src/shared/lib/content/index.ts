@@ -200,6 +200,7 @@ export {
   createItemMap,
   findLiveItemIndex,
   insertItem,
+  moveItem,
   removeItemById,
   setItemChecked,
   setItemText,

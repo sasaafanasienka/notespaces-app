@@ -26,7 +26,9 @@ import * as Y from 'yjs';
 import {
   findLiveItemIndex,
   insertItem,
+  moveItem,
   removeItemById,
+  setItemChecked,
   setItemText,
   type ChecklistMutation,
 } from '@/shared/lib/content';
@@ -86,5 +88,47 @@ export function setChecklistItemTextMutation(itemId: string, text: string): Chec
 export function removeChecklistItemMutation(itemId: string): ChecklistMutation {
   return (items) => {
     removeItemById(items, itemId);
+  };
+}
+
+/**
+ * Перестановка пункта (E9-S3, AC1, AC2; AD-4).
+ *
+ * `moveItem` пересоздаёт пункт с тем же `id`, тем же текстом и тем же `checked` и
+ * удаляет старый — одной транзакцией двери записи. Отказы приходят типизированным
+ * исключением: неизвестный `id` — `CHECKLIST_UNSUPPORTED_ITEM`, позиция вне
+ * документа — `CHECKLIST_MOVE_OUT_OF_BOUNDS`; дверь превращает их в код и не
+ * оставляет ни строки, ни кадра. Выдуманного «пункт не найден» здесь нет: это и
+ * есть неизвестный пункт.
+ */
+export function moveChecklistItemMutation(itemId: string, toIndex: number): ChecklistMutation {
+  return (items) => {
+    moveItem(items, itemId, toIndex);
+  };
+}
+
+/**
+ * Отметка пункта в документе (E9-S3, AC3; AD-20, AD-49).
+ *
+ * Только документный режим: этот построитель зовут там, где `checked` документа
+ * авторитетен (нет расписания или `ONE_TIME`). Для `CHECKLIST` + `RECURRING`
+ * авторитетен overlay дня, и сюда ход не приходит — режим решает
+ * `checklistCheckAction`, а не этот модуль.
+ *
+ * Пункт не найден — не отказ и не создание: удалённый пункт не воскресает, а дверь
+ * увидит пустой апдейт и вернёт `seq: null`.
+ */
+export function setChecklistItemCheckedMutation(
+  itemId: string,
+  checked: boolean,
+): ChecklistMutation {
+  return (items) => {
+    const item = findItemMap(items, itemId);
+
+    if (item === null) {
+      return;
+    }
+
+    setItemChecked(item, checked);
   };
 }

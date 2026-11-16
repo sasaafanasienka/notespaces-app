@@ -63,7 +63,17 @@ describe('resolveChecklistEditorState: строки (AC1)', () => {
     const row = state.rows[0];
 
     expect(row).not.toBe(ITEM_A);
-    expect(row).toEqual({ id: ITEM_A.id, text: ITEM_A.text, checked: ITEM_A.checked, position: 0 });
+    // E9-S3: строка получила доступность перестановки и следующее значение отметки
+    // — это решение модели, а не `disabled`-логика в разметке (AC5).
+    expect(row).toEqual({
+      id: ITEM_A.id,
+      text: ITEM_A.text,
+      checked: ITEM_A.checked,
+      position: 0,
+      canMoveUp: false,
+      canMoveDown: true,
+      nextChecked: true,
+    });
   });
 
   it('действия доступны, когда схема известна и чтение прошло', () => {
@@ -159,6 +169,66 @@ describe('resolveChecklistEditorState: документа ещё нет (AC1)', 
       expect(CHECKLIST_EDITOR_KINDS).toContain(
         resolveChecklistEditorState(input({ read: readValue })).kind,
       );
+    }
+  });
+});
+
+/*
+ * E9-S3: перестановка и отметка (AC1, AC3, AC4, AC5; AD-20, AD-49). Модель решает,
+ * что доступно: первый пункт не поднимается, последний не опускается, переключатель
+ * работает только там, где документ авторитетен.
+ */
+describe('resolveChecklistEditorState: перестановка и режим отметки (AC3–AC5)', () => {
+  it('доступность перестановки — по позиции: первый вверх нельзя, последний вниз нельзя', () => {
+    const state = resolveChecklistEditorState(input());
+
+    expect(state.rows.map((row) => row.canMoveUp)).toEqual([false, true, true]);
+    expect(state.rows.map((row) => row.canMoveDown)).toEqual([true, true, false]);
+  });
+
+  it('перестановка выключается вместе с правкой: read-only не двигает пункты', () => {
+    const state = resolveChecklistEditorState(input({ schemaVersion: 2 }));
+
+    expect(state.rows.every((row) => !row.canMoveUp && !row.canMoveDown)).toBe(true);
+  });
+
+  it('документный режим: переключатель доступен, следующее значение — инверсия', () => {
+    const state = resolveChecklistEditorState(input({ checkMode: 'document' }));
+
+    expect(state.checkMode).toBe('document');
+    expect(state.canToggle).toBe(true);
+    expect(state.rows.map((row) => row.nextChecked)).toEqual([true, false, true]);
+  });
+
+  it('overlay-режим: документ не авторитетен, переключатель недоступен', () => {
+    const state = resolveChecklistEditorState(input({ checkMode: 'overlay' }));
+
+    expect(state.checkMode).toBe('overlay');
+    expect(state.canToggle).toBe(false);
+    // Порядок — свойство документа, поэтому перестановка остаётся доступной.
+    expect(state.canEditText).toBe(true);
+    expect(state.rows[1]?.canMoveUp).toBe(true);
+  });
+
+  it('режим вне контракта: переключатель недоступен, действий отметки нет', () => {
+    const state = resolveChecklistEditorState(input({ checkMode: 'unsupported' }));
+
+    expect(state.checkMode).toBe('unsupported');
+    expect(state.canToggle).toBe(false);
+  });
+
+  it('без явного режима — документный, как в S2 (обратная совместимость модели)', () => {
+    const state = resolveChecklistEditorState(input());
+
+    expect(state.checkMode).toBe('document');
+    expect(state.canToggle).toBe(true);
+  });
+
+  it('отказ чтения и недоступный документ переключатель не включают', () => {
+    for (const readValue of [null, { ok: false as const, code: 'CHECKLIST_DUPLICATE_ITEM_ID' }]) {
+      const state = resolveChecklistEditorState(input({ read: readValue, checkMode: 'document' }));
+
+      expect(state.canToggle).toBe(false);
     }
   });
 });

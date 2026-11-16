@@ -12,7 +12,7 @@
  *
  * Чего здесь нет: записи, порта и движка. Действие вызывает порт через
  * `@/entities/note`, а этот модуль только описывает исход — и потому его можно
- * проверить без `Y.Doc`, без SQLite и без React.
+ * проверить без документа, без SQLite и без React.
  */
 
 import type { ChecklistEditorState, NoteChecklistMutationResult } from '@/entities/note';
@@ -23,8 +23,14 @@ export const CHECKLIST_ACTION_STATUSES = ['idle', 'pending', 'failed'] as const;
 /** Состояние действия. */
 export type ChecklistActionStatus = (typeof CHECKLIST_ACTION_STATUSES)[number];
 
-/** Какое действие описывается. */
-export const CHECKLIST_ACTIONS = ['add', 'editText', 'remove'] as const;
+/**
+ * Какое действие описывается (E9-S3: добавлены перестановка и переключатель).
+ *
+ * `moveUp`/`moveDown` — порядок пунктов; `toggle` — отметка. Доступность первых
+ * двух решает строка модели (`canMoveUp`/`canMoveDown`), отметки — модель
+ * (`canToggle`, то есть режим авторитета).
+ */
+export const CHECKLIST_ACTIONS = ['add', 'editText', 'remove', 'moveUp', 'moveDown', 'toggle'] as const;
 
 /** Действие чек-листа. */
 export type ChecklistActionName = (typeof CHECKLIST_ACTIONS)[number];
@@ -33,8 +39,16 @@ export type ChecklistActionName = (typeof CHECKLIST_ACTIONS)[number];
 export const CHECKLIST_ACTION_TEXTS = {
   add: 'Добавить пункт',
   remove: 'Удалить',
+  moveUp: 'Выше',
+  moveDown: 'Ниже',
+  toggleOn: 'Отметить',
+  toggleOff: 'Снять отметку',
   textLabel: 'Текст пункта',
   failed: 'Не удалось сохранить правку',
+  done: 'Выполнено',
+  notDone: 'Не выполнено',
+  overlay: 'Отметки этого списка живут в днях — откройте расписание заметки',
+  unsupported: 'Режим отметки вне контракта — отметка недоступна',
 } as const;
 
 /** Готовое состояние действия для разметки. */
@@ -80,7 +94,10 @@ export function canRunChecklistAction(
 ): boolean {
   if (action === 'add') return editor.canAdd;
   if (action === 'remove') return editor.canRemove;
+  if (action === 'toggle') return editor.canToggle;
 
+  // Перестановка — правка документа, поэтому общий запрет тот же, что у текста;
+  // доступность конкретной строки решает модель (`canMoveUp`/`canMoveDown`).
   return editor.canEditText;
 }
 
@@ -88,6 +105,9 @@ export function canRunChecklistAction(
 function labelOf(action: ChecklistActionName): string {
   if (action === 'add') return CHECKLIST_ACTION_TEXTS.add;
   if (action === 'remove') return CHECKLIST_ACTION_TEXTS.remove;
+  if (action === 'moveUp') return CHECKLIST_ACTION_TEXTS.moveUp;
+  if (action === 'moveDown') return CHECKLIST_ACTION_TEXTS.moveDown;
+  if (action === 'toggle') return CHECKLIST_ACTION_TEXTS.toggleOn;
 
   return CHECKLIST_ACTION_TEXTS.textLabel;
 }
@@ -124,4 +144,92 @@ export function checklistActionStatus(
   result: NoteChecklistMutationResult,
 ): { readonly status: Exclude<ChecklistActionStatus, 'pending'>; readonly code: string | null } {
   return result.ok ? { status: 'idle', code: null } : { status: 'failed', code: result.code };
+}
+
+/**
+ * Куда идёт отметка пункта: документ, overlay дня или отказ (E9-S3, AC3, AC4).
+ *
+ * Зачем отдельная функция. Правило «recurring → overlay, иначе документ» уже
+ * выражено кодом один раз — `resolveChecklistAuthority` (`entities/occurrence`,
+ * E7-S4), и **второго резолвера не появляется**: срез не импортирует сущность
+ * расписаний, а получает готовый ответ аргументом (композиция — на странице,
+ * AD-50). Функция переводит ответ в решение действия: `document` — можно писать в
+ * документ, `overlay` — отметка живёт в дне и на экране заметки недоступна, `null` —
+ * значение вне контракта (`unsupported`; AD-38, AD-20, AD-49).
+ *
+ * Чего здесь нет: карты overlay и версии дня. Полную карту собирает движок
+ * E7-S4 (`toggleOccurrenceItem`) на экране расписания, где день выбран; собирать её
+ * ещё и здесь значило бы иметь второй источник правды о том, что уже отмечено
+ * (AD-29, AD-49). Поэтому срез действий не знает ни одного поля overlay.
+ */
+export const CHECKLIST_CHECK_ACTIONS = ['document', 'overlay', 'unsupported'] as const;
+
+/** Куда пойдёт отметка. */
+export type ChecklistCheckActionMode = (typeof CHECKLIST_CHECK_ACTIONS)[number];
+
+/** Ответ `resolveChecklistAuthority`; `null` — пара вне контракта (AD-38). */
+export type ChecklistAuthorityValue = 'document' | 'overlay' | null;
+
+/** Готовое решение об отметке для экрана. */
+export interface ChecklistCheckAction {
+  /** Режим авторитета: документ, overlay дня или отказ. */
+  readonly mode: ChecklistCheckActionMode;
+  /** Можно ли переключать отметку **на этом экране**. */
+  readonly canCheck: boolean;
+  /** Код типизированного отказа как есть; `null` — отказа нет (AD-38). */
+  readonly code: string | null;
+  /** Почему переключатель недоступен; `null` — доступен. */
+  readonly reason: string | null;
+}
+
+/** Вход решения об отметке: подтверждённый вид расписания и ответ резолвера. */
+export interface ChecklistCheckActionInput {
+  /**
+   * Вид расписания из подтверждённой проекции; `null` — расписания нет.
+   *
+   * Нужен отдельно от `authority`: резолвер принимает только вид расписания, а у
+   * заметки без расписания авторитет всё равно документный — по контракту
+   * («with no schedule or one-time schedule, checked is authoritative»).
+   */
+  readonly scheduleKind: string | null;
+  /** Ответ `resolveChecklistAuthority` для пары «тип заметки + вид»; иначе `null`. */
+  readonly authority: ChecklistAuthorityValue;
+}
+
+/**
+ * Решает, куда идёт отметка (AC3, AC4).
+ *
+ * «Расписания нет» — не отдельное правило, а случай контракта, поэтому `null` сразу
+ * даёт `document`. Дальше решает готовый ответ резолвера: `overlay` — отметка
+ * принадлежит дню, и на экране заметки (где дня нет) документ не пишется вовсе;
+ * `null` — `unsupported`, а не «наверное, документ».
+ */
+export function checklistCheckAction(
+  input: ChecklistCheckActionInput,
+): ChecklistCheckAction {
+  if (input.scheduleKind === null) {
+    return { mode: 'document', canCheck: true, code: null, reason: null };
+  }
+
+  if (input.authority === 'document') {
+    return { mode: 'document', canCheck: true, code: null, reason: null };
+  }
+
+  if (input.authority === 'overlay') {
+    // Не отказ, а другой авторитет: отметка пишется на экране расписания, где
+    // выбран день (E7-S7), и здесь документ не трогается (AD-20, AD-49).
+    return {
+      mode: 'overlay',
+      canCheck: false,
+      code: null,
+      reason: CHECKLIST_ACTION_TEXTS.overlay,
+    };
+  }
+
+  return {
+    mode: 'unsupported',
+    canCheck: false,
+    code: 'CHECKLIST_UNSUPPORTED_MODE',
+    reason: CHECKLIST_ACTION_TEXTS.unsupported,
+  };
 }
