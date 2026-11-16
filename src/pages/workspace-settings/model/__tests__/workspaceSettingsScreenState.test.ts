@@ -190,7 +190,29 @@ describe('словарь testID (AC9)', () => {
       expect(declared).toContain(testID);
     }
 
-    expect(WORKSPACE_SETTINGS_SCREEN_REQUIRED_TEST_IDS).toHaveLength(13);
+    // Ожидание переписано в E8-S3: было 13, стало 23. Причина — AC8 стори
+    // добавила десять идентификаторов секции участников в тот же обязательный
+    // минимум (`workspace-members-*` и `workspace-member-*`). Второго словаря нет.
+    expect(WORKSPACE_SETTINGS_SCREEN_REQUIRED_TEST_IDS).toHaveLength(23);
+  });
+
+  it('десять идентификаторов участников объявлены и в словаре, и в разметке (E8-S3, AC8)', () => {
+    const declared = Object.values(WORKSPACE_SETTINGS_SCREEN_TEST_IDS);
+
+    for (const testID of [
+      'workspace-members-list',
+      'workspace-member-row',
+      'workspace-member-email',
+      'workspace-member-role',
+      'workspace-member-joined',
+      'workspace-member-remove',
+      'workspace-members-empty',
+      'workspace-members-forbidden',
+      'workspace-members-error',
+      'workspace-member-conflict',
+    ]) {
+      expect(declared).toContain(testID);
+    }
   });
 
   it('идентификаторы не пересекаются с экраном списка', () => {

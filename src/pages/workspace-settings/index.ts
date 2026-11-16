@@ -8,13 +8,18 @@
  */
 
 export {
+  membersSectionState,
   WORKSPACE_SETTINGS_SCREEN_REQUIRED_TEST_IDS,
   WORKSPACE_SETTINGS_SCREEN_TEST_IDS,
   WORKSPACE_SETTINGS_SCREEN_TEXTS,
   workspaceSettingsScreenState,
+  type WorkspaceMembersScreenRow,
+  type WorkspaceMembersSectionInput,
+  type WorkspaceMembersSectionView,
   type WorkspaceSettingsScreenDeleteView,
   type WorkspaceSettingsScreenInput,
   type WorkspaceSettingsScreenKind,
+  type WorkspaceSettingsScreenMembersSection,
   type WorkspaceSettingsScreenRenameView,
   type WorkspaceSettingsScreenRestoreView,
   type WorkspaceSettingsScreenView,

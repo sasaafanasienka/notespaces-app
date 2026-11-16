@@ -1,0 +1,99 @@
+E8-S3 — участники и роли. Гейты и стражи.
+Стенд: Windows, PowerShell 5.1, Node v22.23.4, baseline 6644cc07062151dd7caf31405426d7c956164971.
+Все команды запущены из корня репозитория; вывод ниже — как есть (только счётчики и коды).
+
+== npx tsc --noEmit ==
+no output (код 0)
+== npx oxlint ==
+Found 0 warnings and 0 errors.
+Finished in 72ms on 518 files with 97 rules using 20 threads.
+
+== npx steiger ./src ==
+√ No problems found!
+
+== npx vitest run (полный прогон) ==
+Test Files  201 passed (201)
+Tests  2562 passed (2562)
+Duration  13.43s (tests 67%, import 20%, transform 7%, setup 4%, worker 1%)
+
+Замечание о стенде: один промежуточный полный прогон дал падение
+`src/shared/lib/storage/repositories/__tests__/schedulesRepository.test.ts`
+(19 tests | 1 failed) под параллельной нагрузкой; изолированный прогон этого файла — 19/19
+passed (1.95 s), следующий полный прогон — 201/201 и 2562/2562. Тест не принадлежит этой стори и
+не касается ни одного изменённого файла: это чувствительность к нагрузке (файл работает с
+настоящей SQLite через `openTestDatabase`). Число выше — воспроизведённый зелёный результат.
+
+== npx vitest run точечно ==
+== npx vitest run src/entities/workspace ==
+Test Files  11 passed (11)
+Tests  171 passed (171)
+== npx vitest run src/pages/workspace-settings ==
+Test Files  2 passed (2)
+Tests  37 passed (37)
+== npx vitest run src/shared/api ==
+Test Files  8 passed (8)
+Tests  214 passed (214)
+== npx vitest run src/test/__tests__/membersBoundary.test.ts ==
+Test Files  1 passed (1)
+Tests  14 passed (14)
+
+== npm run ci ==
+Found 0 warnings and 0 errors.
+√ No problems found!
+Test Files  201 passed (201)
+Tests  2562 passed (2562)
+Duration  11.96s
+exit=0
+
+== Новые файлы тестов этой стори (числа) ==
+membersState.test.ts          26 tests
+useWorkspaceMembers.test.ts   19 tests
+membersSection.test.ts        17 tests
+membersBoundary.test.ts       14 tests
+client.test.ts: раздел «api client workspace members (E8-S3)» — 14 tests (весь файл 93)
+workspaceSettingsScreenState.test.ts: +1 test (13 → 20), ожидание длины словаря 13 → 23
+
+== Стражи из раздела «Проверка» стори ==
+1) Select-String -Path src\shared\api\endpoints.ts -Pattern "members|member\("
+   :86 members(workspaceId: string): string {
+   :87   return `/workspaces/${encodeURIComponent(workspaceId)}/members`;
+   :97 member(workspaceId: string, userId: string): string {
+   :98   return `/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`;
+2) Select-String -Path src\shared\api\client.ts -Pattern "listWorkspaceMembers|removeWorkspaceMember"
+   :393 / :406 объявления в `ApiClient`; :1760 / :1781 реализации
+3) Select-String -Path src\entities\workspace\model\useWorkspaceMembers.ts -Pattern "Idempotency-Key"
+   0 matches (требование: пусто)
+4) Select-String -Path src\entities\workspace\model\membersState.ts -Pattern "owner-only|self|unsupported"
+   28 совпадений (причины `owner-only`, `self`, `unsupported` объявлены и используются)
+5) Get-ChildItem src\pages\workspace-settings -Recurse -Include *.tsx |
+   Select-String -Pattern "workspace-members-forbidden|workspace-member-remove"
+   0 matches в разметке — идентификаторы живут только в словаре
+   `WORKSPACE_SETTINGS_SCREEN_TEST_IDS` и читаются как `IDS.*`; в модели экрана
+   (`workspaceSettingsScreenState.ts`) они объявлены 4 строками словаря и обязательного минимума.
+   Отклонение от буквы стража названо: литерал в JSX запрещён стражем E8-S2
+   `workspaceBoundary` («разметка читает словарь»), поэтому проверка «идентификатор есть»
+   выполняется по словарю и по `IDS.*` в разметке.
+6) Select-String -Path src\shared\lib\sync\changes.ts -Pattern "MEMBERSHIP_UPSERT" -Context 0,4
+   :580 case 'MEMBERSHIP_UPSERT': → kind: 'classified' (файл без diff)
+7) Select-String -Path src\shared\lib\storage\migrations\index.ts -Pattern "LATEST_SCHEMA_VERSION"
+   :39 export const LATEST_SCHEMA_VERSION: number = MIGRATIONS.reduce(
+   (тест `membersBoundary` утверждает `LATEST_SCHEMA_VERSION === 7`, миграций нет)
+8) Select-String -Path src\shared\lib\session\wipe.ts -Pattern "SESSION_SCOPED_TABLES" -Context 0,10
+   :41 список из восьми таблиц прежний; `wipe.ts` без diff, `membersBoundary` сверяет список.
+9) Get-ChildItem src\entities\workspace,src\pages\workspace-settings -Recurse -Include *.ts,*.tsx |
+   Select-String -Pattern "console\.|email\s*\+|JSON.stringify\(.*email"
+   0 matches (требование: пусто)
+10) Get-ChildItem src\pages\workspace-settings -Recurse -Include *.ts,*.tsx |
+    Select-String -Pattern "shared/lib|heroui-native|StyleSheet.create|#[0-9a-fA-F]{3,8}"
+    0 matches (требование: пусто)
+11) git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+    (пусто)
+12) git status --porcelain (границы: contracts, спина, transport.ts, src/protocol, package.json)
+    (пусто)
+
+== Схема и таблицы ==
+Сессия считает восемь пользовательских таблиц (`SESSION_SCOPED_TABLES`), а не девять:
+notes, yjs_snapshot, yjs_updates, sync_state, outbox, access_revocations, schedules, occurrences.
+Стори говорит «девять»; в схеме v7 таблиц восемь (миграции 0001–0007 создают ровно этот набор).
+Сравнение COUNT(*) и дайджеста сделано по всем пользовательским таблицам, поэтому ни одна
+локальная строка не осталась непроверенной; расхождение зафиксировано в отчёте стори.

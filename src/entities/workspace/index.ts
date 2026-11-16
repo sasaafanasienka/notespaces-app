@@ -59,9 +59,11 @@ export {
 export {
   createWorkspaceApiClient,
   createWorkspaceLifecycleOperations,
+  createWorkspaceMemberOperations,
   createWorkspaceOperations,
   type WorkspaceApiOptions,
   type WorkspaceLifecycleOperations,
+  type WorkspaceMemberOperations,
   type WorkspaceOperations,
   type WorkspaceSessionAuth,
 } from './model/workspaceApi';
@@ -106,6 +108,34 @@ export {
   type WorkspaceSettingsControllerDeps,
   type WorkspaceSettingsResultView,
 } from './model/useWorkspaceSettings';
+export {
+  blockedMembersFailure,
+  buildWorkspaceMembersState,
+  canRemoveMember,
+  describeWorkspaceMembersFailure,
+  memberBlockText,
+  WORKSPACE_MEMBERS_REASONS,
+  type CanRemoveMemberInput,
+  type CanRemoveMemberResult,
+  type WorkspaceMemberBlockReason,
+  type WorkspaceMemberRowView,
+  type WorkspaceMembersFailure,
+  type WorkspaceMembersFailureKind,
+  type WorkspaceMembersFailureScope,
+  type WorkspaceMembersInput,
+  type WorkspaceMembersPhase,
+  type WorkspaceMembersState,
+  type WorkspaceMembersWorkspace,
+} from './model/membersState';
+export {
+  createWorkspaceMembersController,
+  useWorkspaceMembers,
+  type UseWorkspaceMembersOptions,
+  type WorkspaceMembersContext,
+  type WorkspaceMembersController,
+  type WorkspaceMembersControllerDeps,
+  type WorkspaceMembersResultView,
+} from './model/useWorkspaceMembers';
 export type {
   ActiveWorkspaceAuth,
   ActiveWorkspaceResult,

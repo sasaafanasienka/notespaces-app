@@ -210,6 +210,73 @@ export type WorkspaceResult =
   | { readonly applied: false }
   | { readonly applied: true; readonly workspace: Workspace };
 
+/**
+ * Участник общей области из `GET /workspaces/{id}/members` (E8-S3, AC1).
+ *
+ * Ровно `components['schemas']['WorkspaceMember']` контракта 1.1.0: `workspaceId`,
+ * `userId`, `email`, `role`, `joinedAt` и ничего другого (`additionalProperties:
+ * false`). Локальной копии полей нет — иначе она пережила бы изменение
+ * контракта и разошлась бы с ним молча (AD-15).
+ *
+ * `userId` — идентификатор действия и ключ строки, но не текст: показываются
+ * `email`, `role` и `joinedAt`. `email` не логируется нигде (AD-39).
+ */
+export type WorkspaceMember = components['schemas']['WorkspaceMember'];
+
+/**
+ * Ответ `GET /workspaces/{id}/members` — ровно `{ items }` (E8-S3, AC1).
+ *
+ * Пагинации у операции нет: контракт не объявляет ни `limit`, ни `cursor`, ни
+ * `nextCursor` (`openapi.yaml:351–372`), поэтому «страница участников» — это
+ * весь список, а не первый его кусок. Второй запрос за продолжением не
+ * выполняется: продолжения не существует.
+ */
+export interface WorkspaceMembersPage {
+  readonly items: readonly WorkspaceMember[];
+}
+
+/** Вход `listWorkspaceMembers`: область и отмена (E8-S3, AC1). */
+export interface ListWorkspaceMembersInput {
+  readonly workspaceId: string;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Результат `listWorkspaceMembers` (E8-S3, AC1, AC6; AD-36).
+ *
+ * `applied: false` — ответ пришёл после смены поколения сессии: он не разобран и
+ * не отдан вызывающему ни списком, ни ошибкой (тот же приём, что у workspace-
+ * операций E8-S2).
+ */
+export type WorkspaceMembersResult =
+  | { readonly applied: false }
+  | { readonly applied: true; readonly page: WorkspaceMembersPage };
+
+/**
+ * Вход `removeWorkspaceMember` — `DELETE /workspaces/{id}/members/{userId}`
+ * (E8-S3, AC3; AD-48).
+ *
+ * Ни тела, ни ключа идемпотентности: контракт объявляет только `204` и коды
+ * отказа, а `Idempotency-Key` для этой операции не описан. `version` тоже нет —
+ * удаление участника не двигает метаданные области.
+ */
+export interface RemoveWorkspaceMemberInput {
+  readonly workspaceId: string;
+  /** Кого убираем: `WorkspaceMember.userId`, а не email (AD-39). */
+  readonly userId: string;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Результат `removeWorkspaceMember` (E8-S3, AC3; AD-36).
+ *
+ * `204` не несёт тела, поэтому успех — это факт `applied: true`, а не разобранный
+ * объект: список после успеха перечитывается запросом (AD-51).
+ */
+export type RemoveWorkspaceMemberResult =
+  | { readonly applied: false }
+  | { readonly applied: true };
+
 
 /**
  * Тело `POST /auth/register` и `POST /auth/login` (E2-S2, AD-13).

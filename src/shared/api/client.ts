@@ -60,6 +60,7 @@ import type {
   GetWorkspaceInput,
   ListAllWorkspacesInput,
   ListNotesMetadataInput,
+  ListWorkspaceMembersInput,
   ListWorkspacesInput,
   MetadataConflict,
   NoteContentBody,
@@ -72,6 +73,8 @@ import type {
   PullSyncChangesInput,
   RealtimeTicketBody,
   RefreshTokenInput,
+  RemoveWorkspaceMemberInput,
+  RemoveWorkspaceMemberResult,
   SyncChange,
   SyncCommandResult,
   SyncPullPage,
@@ -80,6 +83,9 @@ import type {
   Workspace,
   WorkspaceDeleteInput,
   WorkspaceListResult,
+  WorkspaceMember,
+  WorkspaceMembersPage,
+  WorkspaceMembersResult,
   WorkspacePage,
   WorkspaceRestoreInput,
   WorkspaceResult,
@@ -371,6 +377,36 @@ export interface ApiClient {
    */
   restoreWorkspace(input: WorkspaceRestoreInput): Promise<WorkspaceResult>;
   /**
+   * `GET /workspaces/{id}/members` — участники общей области (E8-S3, AC1, AC2;
+   * AD-11, AD-36).
+   *
+   * Ровно один `GET` без query-строки: у операции нет ни `limit`, ни `cursor`
+   * (`openapi.yaml:351–372`), поэтому «страница» — весь список. Контракт не
+   * объявляет `403` на эту операцию, и клиент не решает за сервер: запрос уходит
+   * при любой роли, а отказ доезжает типизированным `Problem` и показывается, а
+   * не превращается в пустой список.
+   *
+   * Разбор — по форме `WorkspaceMember`: элемент без обязательного поля — это
+   * `invalid-response` (AD-38), а не строка с дырками. Значения enum не
+   * сверяются: незнакомую роль показывает и называет модель, а не транспорт.
+   */
+  listWorkspaceMembers(
+    input: ListWorkspaceMembersInput,
+  ): Promise<WorkspaceMembersResult>;
+  /**
+   * `DELETE /workspaces/{id}/members/{userId}` — убрать участника
+   * (E8-S3, AC3, AC4; AD-48).
+   *
+   * Ни тела, ни `Idempotency-Key`: контракт их для этой операции не объявляет
+   * (`openapi.yaml:373–393`), поэтому ключ не генерируется и не передаётся.
+   * `204` — успех без тела; список после него перечитывается запросом, а не
+   * патчится локально (AD-51). `403`/`404`/`409`/`503` не ретраятся: `shouldRetry`
+   * разрешает повтор только `GET`.
+   */
+  removeWorkspaceMember(
+    input: RemoveWorkspaceMemberInput,
+  ): Promise<RemoveWorkspaceMemberResult>;
+  /**
    * `GET /workspaces/{id}/notes` — страница метаданных заметок (E2-S3, AC2).
    *
    * Только метаданные: ни контента, ни заголовка в ответе нет (AD-47).
@@ -646,6 +682,58 @@ function parseWorkspace(transport: HttpResponse): Workspace {
   }
 
   return parsed;
+}
+
+/**
+ * Участник по форме `WorkspaceMember` (E8-S3, AC1).
+ *
+ * Проверяются ровно обязательные поля контракта — `workspaceId`, `userId`,
+ * `email`, `role`, `joinedAt` — и только их тип. `role` остаётся строкой:
+ * незнакомое значение обязано доехать до модели, которая ответит `Unsupported`
+ * (AD-38), а не быть отвергнутым разбором. `email` здесь не нормализуется и не
+ * логируется: это данные строки, а не диагностика (AD-39).
+ */
+function isWorkspaceMember(value: unknown): value is WorkspaceMember {
+  if (!isRecord(value)) return false;
+
+  return (
+    typeof value['workspaceId'] === 'string' &&
+    typeof value['userId'] === 'string' &&
+    typeof value['email'] === 'string' &&
+    typeof value['role'] === 'string' &&
+    typeof value['joinedAt'] === 'string'
+  );
+}
+
+/**
+ * Разбирает `200` ответ `GET /workspaces/{id}/members` — ровно `{ items }`
+ * (E8-S3, AC1).
+ *
+ * Курсора у операции нет, поэтому вместо `parsePage` — своя проверка: элемент
+ * без обязательного поля контракта делает недостоверным весь ответ
+ * (`invalid-response`), и половина списка не показывается. `items` обязателен
+ * (`required: [items]`), так что его отсутствие — тоже нарушение контракта, а не
+ * «ноль участников».
+ */
+function parseWorkspaceMembers(transport: HttpResponse): WorkspaceMembersPage {
+  const parsed = parseJsonBody(transport, 'workspace members');
+
+  if (!isRecord(parsed)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'workspace members body is not an object',
+    );
+  }
+
+  const rawItems = parsed['items'];
+  if (!Array.isArray(rawItems) || !rawItems.every(isWorkspaceMember)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'workspace members items do not match the contract',
+    );
+  }
+
+  return { items: rawItems };
 }
 
 function isNoteMetadata(value: unknown): value is NoteMetadata {
@@ -1669,6 +1757,48 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
 
       return { applied: true, workspace: parseWorkspace(response) };
     },
+    async listWorkspaceMembers(
+      input: ListWorkspaceMembersInput,
+    ): Promise<WorkspaceMembersResult> {
+      // Поколение фиксируется до запроса: смена сессии посреди чтения делает
+      // ответ мёртвым (AD-36).
+      const epoch = getEpoch?.();
+
+      // Ровно один GET и ни одного query-параметра: пагинации у операции нет.
+      const response = await send('GET', projectionPaths.members(input.workspaceId), {
+        signal: input.signal,
+      });
+
+      // Сверка **до разбора**: ответ другой сессии не разбираем и не отдаём ни
+      // списком, ни ошибкой (тот же приём, что у остальных workspace-операций).
+      if (getEpoch !== undefined && getEpoch() !== epoch) {
+        return { applied: false };
+      }
+
+      return { applied: true, page: parseWorkspaceMembers(response) };
+    },
+
+    async removeWorkspaceMember(
+      input: RemoveWorkspaceMemberInput,
+    ): Promise<RemoveWorkspaceMemberResult> {
+      const epoch = getEpoch?.();
+
+      // Ни тела, ни заголовка идемпотентности: контракт их не объявляет, а
+      // `shouldRetry('DELETE', …)` ложно при любом отказе — второй запрос был бы
+      // вторым намерением (AD-48, AC3).
+      await send('DELETE', projectionPaths.member(input.workspaceId, input.userId), {
+        signal: input.signal,
+      });
+
+      if (getEpoch !== undefined && getEpoch() !== epoch) {
+        return { applied: false };
+      }
+
+      // `204` без тела: успех — это факт ответа, а не разобранный объект. Тело не
+      // читается, поэтому и разбирать нечего.
+      return { applied: true };
+    },
+
     async listNotes(input: ListNotesMetadataInput): Promise<NoteMetadataPage> {
       const query = pageQuery({
         cursor: input.cursor ?? null,

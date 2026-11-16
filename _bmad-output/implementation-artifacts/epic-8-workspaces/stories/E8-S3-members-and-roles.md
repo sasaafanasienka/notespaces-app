@@ -2,7 +2,7 @@
 story: E8-S3
 epic: E8
 title: "Участники и роли: список, удаление, 403 как состояние, а не спрятанная кнопка"
-status: ready
+status: done
 baseline_commit: e48de553ee1139a72b4546e110c04d556bcfae43
 depends_on: [E8-S2]
 ad: [AD-11, AD-18, AD-36, AD-38, AD-41, AD-48, AD-50, AD-51]
@@ -257,20 +257,77 @@ AD-32 (E6-S5). Приёмка на устройстве.
 
 ## Задачи (чеклист)
 
-- [ ] `projectionPaths.members(id)` и `projectionPaths.member(id, userId)`.
-- [ ] `listWorkspaceMembers`: `{ items }` по форме `WorkspaceMember`, `invalid-response` на нарушении формы.
-- [ ] `removeWorkspaceMember`: `DELETE` без тела и без ключа, `204` как успех.
-- [ ] `membersState`: `loading | ready | empty | forbidden | error`, `canRemoveMember` с причинами
+- [x] `projectionPaths.members(id)` и `projectionPaths.member(id, userId)`.
+- [x] `listWorkspaceMembers`: `{ items }` по форме `WorkspaceMember`, `invalid-response` на нарушении формы.
+- [x] `removeWorkspaceMember`: `DELETE` без тела и без ключа, `204` как успех.
+- [x] `membersState`: `loading | ready | empty | forbidden | error`, `canRemoveMember` с причинами
       (`owner-only`, `self`, `unsupported`).
-- [ ] `useWorkspaceMembers`: чтение/удаление, `idle/pending/error`, перечитывание после `204`, ни одного
+- [x] `useWorkspaceMembers`: чтение/удаление, `idle/pending/error`, перечитывание после `204`, ни одного
       кеша.
-- [ ] Секция участников на экране настроек: `testID` по словарю AC8.
-- [ ] Тесты: чтение любой ролью, `403` как отдельное состояние, `204` и перечитывание, `403`/`404`/`409`/`503`
+- [x] Секция участников на экране настроек: `testID` по словарю AC8.
+- [x] Тесты: чтение любой ролью, `403` как отдельное состояние, `204` и перечитывание, `403`/`404`/`409`/`503`
       на удаление, self-запрет без запроса, `items: []` — пустое состояние, нарушение формы — `invalid-response`,
       count девяти таблиц до/после, отсутствие `email` в логах.
-- [ ] Статический страж `membersBoundary`: разметка, отсутствие `shared/lib`, `heroui-native`,
+- [x] Статический страж `membersBoundary`: разметка, отсутствие `shared/lib`, `heroui-native`,
       `StyleSheet.create`, hex, отсутствие логов с `email`.
-- [ ] `changes.ts`, `wipe.ts`, `migrations/index.ts` — без diff по смыслу.
-- [ ] Гейты 0; границы без diff. Коммит `feat(E8-S3): …` делает разработчик стори.
+- [x] `changes.ts`, `wipe.ts`, `migrations/index.ts` — без diff по смыслу.
+- [x] Гейты 0; границы без diff. Коммит `feat(E8-S3): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+**Что изменено.** Секция участников появилась на экране настроек и читает/убирает участников
+прямым REST по контракту 1.1.0: пути `projectionPaths.members(id)`/`member(id, userId)`,
+`WorkspaceMember`/`WorkspaceMembersPage` и два метода клиента (`listWorkspaceMembers`,
+`removeWorkspaceMember` — `DELETE` без тела и без `Idempotency-Key`, успех строго `204`), чистое
+ядро `membersState` (пять фаз, `canRemoveMember` с причинами `owner-only`/`self`/`unsupported`),
+контроллер и хук `useWorkspaceMembers` (перечитывание после `204`, одна строка за раз, epoch),
+`membersSectionState` в модели экрана и компонент секции. Участники в SQLite не пишутся, схема
+остаётся v7, `changes.ts`/`wipe.ts`/`migrations` без diff.
+
+**Переписанные старые ожидания.** Одно: `workspaceSettingsScreenState.test.ts` —
+`WORKSPACE_SETTINGS_SCREEN_REQUIRED_TEST_IDS` было `toHaveLength(13)`, стало `23`, потому что AC8
+этой стори добавила десять `testID` секции участников в тот же обязательный минимум (второго
+словаря нет). Остальные тесты E1–E7 зелёные без правок.
+
+**Числа гейтов** (`evidence/E8-S3-members-gates.txt`): `npx tsc --noEmit` — 0; `npx oxlint` — 0
+ошибок на 518 файлах; `npx steiger ./src` — «No problems found»; `npx vitest run` — **201 файл /
+2562 теста** (было 197/2471: +4 файла, +91 тест); `npm run ci` — 0. Точечно: `src/entities/workspace`
+— 11 файлов / 171 тест, `src/pages/workspace-settings` — 2 / 37, `src/shared/api` — 8 / 214,
+`src/test/__tests__/membersBoundary.test.ts` — 14. Один промежуточный полный прогон уронил
+`schedulesRepository.test.ts` (не файл этой стори, настоящая SQLite + параллельная нагрузка);
+изолированно 19/19 и на повторном полном прогоне 201/201 — число воспроизведено, флейк назван.
+
+**Отклонения и решения.**
+
+1. **Секция существует только у `SHARED` в `READY`** (решение планирования, принято автономно). В
+   `DELETING`/`TOMBSTONED` её нет вовсе: экран уже показывает строку состояния саги/надгробия, а
+   список, из которого нельзя ничего сделать, был бы приглашением к `409`. Пришедший по гонке
+   `409 WORKSPACE_DELETION_IN_PROGRESS` всё равно показывается кодом и гасит действия.
+2. **«Девять таблиц» из AC7 — в схеме v7 их восемь.** Пользовательские таблицы перечислены в
+   `SESSION_SCOPED_TABLES` (notes, yjs_snapshot, yjs_updates, sync_state, outbox, access_revocations,
+   schedules, occurrences) и созданы миграциями 0001–0007. Сравнение `COUNT(*)` и дайджеста сделано
+   по всем восьми, то есть ни одна локальная таблица не осталась непроверенной; число в стори
+   исправлять не стал (файл плановой нарезки), расхождение зафиксировано здесь.
+3. **Страж из раздела «Проверка» №5 пуст by design.** `Select-String` по `*.tsx` на литералы
+   `workspace-members-forbidden`/`workspace-member-remove` даёт 0 совпадений: литералы живут только
+   в словаре `WORKSPACE_SETTINGS_SCREEN_TEST_IDS`, а разметка читает `IDS.*` — этого требует страж
+   E8-S2 `workspaceBoundary` («разметка читает словарь»). Наличие всех десяти `testID` проверяется
+   словарём и стражем `membersBoundary`, а не литералом в JSX.
+4. **`epic-8-context.md` создан** в `_bmad-output/implementation-artifacts/` (шаг 01 требует файл
+   контекста эпика; у E8-S1/S2 его не было). Собран inline по `compile-epic-context.md`: субагенты
+   недоступны (глубина исчерпана).
+5. **Размер спеки ~3,5k токенов** при рекомендации 900–1600 (не гейт, как и в спеках E8-S1/S2):
+   стори кросс-слойная (клиент + модель + хук + экран + пять файлов тестов), и сжатие до 1600
+   потеряло бы матрицу отказов, которую проверяет `Matrix Test Audit`.
+6. **Косметика отказов переработана на саморевью** (см. `## Review Triage Log` спеки): код сервера
+   больше не печатается дважды, локальный запрет после `409` называет сагу, а не «незнакомую роль»,
+   заголовок отказа действия говорит про удаление, `2xx ≠ 204` на `DELETE` стал `invalid-response`.
+7. **`steiger.config.ts` не правился**: на срез `pages/workspace-settings` (уже существующий) и
+   `entities/workspace` (исключение E2-S3) правило `fsd/insignificant-slice` не жалуется,
+   `local/pages-no-shared-lib` остаётся включённым и зелёным.
+
+**Долги, которые стори не закрывает** (записаны в `deferred-work.md`): проводка «монтирование →
+`open()` → `GET …/members`» и «повторное открытие → новый `GET`» не покрыта поведенческим тестом
+(рендерера в стеке нет); соответствие `testID` ↔ видимый текст (включая единственность строки кода)
+доказано чистой функцией и стражем, но не рендером. Остальное из «Вне объёма» не тронуто:
+приглашения (S4), приём (S5), активный workspace (S6), таблицы/миграции, чистка (барьер AD-32).

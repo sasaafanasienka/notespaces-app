@@ -75,6 +75,28 @@ export const projectionPaths = {
   workspaceRestore(workspaceId: string): string {
     return `/workspaces/${encodeURIComponent(workspaceId)}/restore`;
   },
+  /**
+   * `/workspaces/{id}/members` — участники общей области (E8-S3, AC1).
+   *
+   * Собирается из того же литерала `/workspaces`, что и всё остальное: путь
+   * знает один список. Query-строки у операции нет вовсе — контракт объявляет
+   * ответ `{ items }` без `limit` и `cursor` (`openapi.yaml:351–372`), поэтому
+   * `pageQuery` здесь не зовётся и «страница» участников не изобретается.
+   */
+  members(workspaceId: string): string {
+    return `/workspaces/${encodeURIComponent(workspaceId)}/members`;
+  },
+  /**
+   * `/workspaces/{id}/members/{userId}` — одна строка участия (E8-S3, AC3).
+   *
+   * `userId` кодируется: идентификатор приходит с сервера, и `../` в чужом
+   * значении иначе сменил бы эндпоинт. Параметра `Idempotency-Key` у операции
+   * нет — контракт его не объявляет (`openapi.yaml:373–393`), поэтому ключ не
+   * собирается и не передаётся ни здесь, ни в клиенте.
+   */
+  member(workspaceId: string, userId: string): string {
+    return `/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`;
+  },
   notes(workspaceId: string): string {
     return `/workspaces/${encodeURIComponent(workspaceId)}/notes`;
   },

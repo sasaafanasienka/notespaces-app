@@ -1578,3 +1578,195 @@ describe('api client workspace lifecycle (E8-S2)', () => {
     expect(transport.requests[0]?.headers['Content-Type']).toBe('application/json');
   });
 });
+
+describe('api client workspace members (E8-S3)', () => {
+  const OWNER_ID = '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
+  const MEMBER_ID = '01KMEMBER0000000000000001';
+  const WORKSPACE_ID = '01JWORKSPACE000000000000001';
+  const MEMBERS_URL = `https://api.test/v1/workspaces/${WORKSPACE_ID}/members`;
+  const MEMBER_URL = `${MEMBERS_URL}/${MEMBER_ID}`;
+
+  const MEMBER = {
+    workspaceId: WORKSPACE_ID,
+    userId: MEMBER_ID,
+    email: 'member@example.test',
+    role: 'MEMBER',
+    joinedAt: '2026-11-16T09:00:00Z',
+  };
+
+  function membersBody(items: readonly unknown[]): string {
+    return JSON.stringify({ items });
+  }
+
+  function membersClient(
+    steps: ConstructorParameters<typeof FakeTransport>[0],
+    options: Partial<ApiClientOptions> = {},
+  ) {
+    return makeHarness(steps, { getAccessToken: () => 'access-1', ...options });
+  }
+
+  it('lists members with one GET and no query at all (AC1)', async () => {
+    const { transport, client } = membersClient([
+      { status: 200, body: membersBody([MEMBER, { ...MEMBER, userId: OWNER_ID, role: 'OWNER' }]) },
+    ]);
+
+    const result = await client.listWorkspaceMembers({ workspaceId: WORKSPACE_ID });
+
+    expect(result).toEqual({
+      applied: true,
+      page: { items: [MEMBER, { ...MEMBER, userId: OWNER_ID, role: 'OWNER' }] },
+    });
+    expect(transport.requests).toHaveLength(1);
+
+    const request = transport.requests[0];
+    expect(request?.method).toBe('GET');
+    // Пагинации у операции нет: ни limit, ни cursor, ни второго запроса.
+    expect(request?.url).toBe(MEMBERS_URL);
+    expect(request?.headers['Content-Type']).toBeUndefined();
+    expect(request?.headers['Authorization']).toBe('Bearer access-1');
+    expect(request?.body).toBeUndefined();
+  });
+
+  it('keeps an unknown role for the model instead of rejecting the page (AD-38)', async () => {
+    const guest = { ...MEMBER, role: 'GUEST' };
+    const { client } = membersClient([{ status: 200, body: membersBody([guest]) }]);
+
+    const result = await client.listWorkspaceMembers({ workspaceId: WORKSPACE_ID });
+
+    expect(result).toEqual({ applied: true, page: { items: [guest] } });
+  });
+
+  it('rejects an item without a required contract field (AC1)', async () => {
+    const { client } = membersClient([
+      { status: 200, body: membersBody([{ userId: MEMBER_ID }]) },
+    ]);
+
+    await expect(
+      client.listWorkspaceMembers({ workspaceId: WORKSPACE_ID }),
+    ).rejects.toMatchObject({ kind: 'invalid-response', retryable: false });
+  });
+
+  it('rejects a body without items: {items} is required (AC1)', async () => {
+    const { client } = membersClient([
+      { status: 200, body: JSON.stringify({ items: null }) },
+    ]);
+
+    await expect(
+      client.listWorkspaceMembers({ workspaceId: WORKSPACE_ID }),
+    ).rejects.toMatchObject({ kind: 'invalid-response' });
+  });
+
+  it('passes 403 on read through instead of turning it into an empty list (AC2)', async () => {
+    const { transport, client } = membersClient([
+      { status: 403, body: JSON.stringify({ code: 'FORBIDDEN', traceId: 't-403', status: 403 }) },
+    ]);
+
+    await expect(
+      client.listWorkspaceMembers({ workspaceId: WORKSPACE_ID }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', retryable: false });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('does not retry the members GET on 404 and reports the typed problem', async () => {
+    const { transport, client } = membersClient([
+      { status: 404, body: JSON.stringify({ code: 'NOT_FOUND', traceId: 't-404', status: 404 }) },
+    ]);
+
+    await expect(
+      client.listWorkspaceMembers({ workspaceId: WORKSPACE_ID }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('removes a member with one DELETE, no body and no Idempotency-Key (AC3)', async () => {
+    const { transport, client } = membersClient([{ status: 204, body: '' }]);
+
+    const result = await client.removeWorkspaceMember({
+      workspaceId: WORKSPACE_ID,
+      userId: MEMBER_ID,
+    });
+
+    expect(result).toEqual({ applied: true });
+    expect(transport.requests).toHaveLength(1);
+
+    const request = transport.requests[0];
+    expect(request?.method).toBe('DELETE');
+    expect(request?.url).toBe(MEMBER_URL);
+    // Ни тела, ни ключа, ни типа содержимого: контракт их не объявляет.
+    expect(request?.body).toBeUndefined();
+    expect(request?.headers['Idempotency-Key']).toBeUndefined();
+    expect(request?.headers['Content-Type']).toBeUndefined();
+  });
+
+  it('encodes the userId so a slash cannot change the endpoint (AC3)', async () => {
+    const { transport, client } = membersClient([{ status: 204, body: '' }]);
+
+    await client.removeWorkspaceMember({
+      workspaceId: WORKSPACE_ID,
+      userId: '../invitations',
+    });
+
+    expect(transport.requests[0]?.url).toBe(
+      `${MEMBERS_URL}/${encodeURIComponent('../invitations')}`,
+    );
+  });
+
+  it('does not retry DELETE on 503: one request and the typed problem (AC4)', async () => {
+    const { transport, client } = membersClient([
+      {
+        status: 503,
+        headers: { 'Retry-After': '2' },
+        body: JSON.stringify({ code: 'SERVICE_UNAVAILABLE', traceId: 't-503', status: 503 }),
+      },
+    ]);
+
+    await expect(
+      client.removeWorkspaceMember({ workspaceId: WORKSPACE_ID, userId: MEMBER_ID }),
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', retryable: true });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it.each([
+    ['FORBIDDEN', 403],
+    ['NOT_FOUND', 404],
+    ['CONFLICT', 409],
+    ['WORKSPACE_DELETION_IN_PROGRESS', 409],
+  ] as const)('does not retry DELETE on %s (%s)', async (code, status) => {
+    const { transport, client } = membersClient([
+      { status, body: JSON.stringify({ code, traceId: `t-${status}`, status }) },
+    ]);
+
+    await expect(
+      client.removeWorkspaceMember({ workspaceId: WORKSPACE_ID, userId: MEMBER_ID }),
+    ).rejects.toMatchObject({ code });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('discards both responses of a dead generation before parsing (AD-36)', async () => {
+    let reads = 0;
+    const { client } = membersClient(
+      [
+        { status: 200, body: JSON.stringify({ items: 'not-an-array' }) },
+        { status: 204, body: '' },
+      ],
+      {
+        getEpoch: () => {
+          reads += 1;
+
+          return reads % 2 === 1 ? 7 : 8;
+        },
+      },
+    );
+
+    await expect(
+      client.listWorkspaceMembers({ workspaceId: WORKSPACE_ID }),
+    ).resolves.toEqual({ applied: false });
+    await expect(
+      client.removeWorkspaceMember({ workspaceId: WORKSPACE_ID, userId: MEMBER_ID }),
+    ).resolves.toEqual({ applied: false });
+  });
+});

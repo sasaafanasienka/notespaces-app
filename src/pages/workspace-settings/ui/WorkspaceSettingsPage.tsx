@@ -28,10 +28,16 @@ import { useCallback, useState } from 'react';
 import { ScrollView } from 'react-native';
 
 import { sessionAuth, useSession } from '@/entities/session';
-import { deviceAppState, useWorkspaceSettings } from '@/entities/workspace';
+import {
+  deviceAppState,
+  useWorkspaceMembers,
+  useWorkspaceSettings,
+  type WorkspaceMembersWorkspace,
+} from '@/entities/workspace';
 import { Box, Button, Input, Screen, Skeleton, Text } from '@/shared/ui';
 
 import {
+  membersSectionState,
   WORKSPACE_SETTINGS_SCREEN_TEST_IDS as IDS,
   WORKSPACE_SETTINGS_SCREEN_TEXTS as TEXTS,
   workspaceSettingsScreenState,
@@ -40,6 +46,187 @@ import {
 /** Параметры страницы: идентификатор области приходит из маршрута. */
 export interface WorkspaceSettingsPageProps {
   readonly workspaceId: string;
+}
+
+/** Параметры секции участников. */
+interface WorkspaceMembersSectionProps {
+  readonly workspaceId: string;
+  /** Роль и владелец области — вход решения `canRemoveMember` (AC5). */
+  readonly workspace: WorkspaceMembersWorkspace;
+  /** Принципал сессии; `null` — ещё не известен. */
+  readonly currentUserId: string | null;
+  readonly sessionState: string;
+}
+
+/**
+ * Секция участников (E8-S3, AC1–AC5; AD-11, AD-18, AD-51).
+ *
+ * Отдельный компонент, а не часть разметки экрана: хук нельзя вызывать условно, а
+ * у личной области секции нет и запроса `GET …/members` быть не должно (AC6).
+ * Видимость решает `workspaceSettingsScreenState`, поэтому «нет запроса» следует
+ * из того, что компонент не смонтирован, а не из флага внутри хука.
+ *
+ * В JSX нет ни одного сравнения `role`/`kind`: что видно, что можно и каким
+ * `testID` — приходит из `membersSectionState`.
+ */
+function WorkspaceMembersSection({
+  workspaceId,
+  workspace,
+  currentUserId,
+  sessionState,
+}: WorkspaceMembersSectionProps) {
+  const members = useWorkspaceMembers({
+    workspaceId,
+    auth: sessionAuth,
+    sessionState,
+    workspace,
+    currentUserId,
+  });
+  // `online` берётся у самого хука: второго источника «сессия позволяет
+  // мутацию» на экране нет.
+  const view = membersSectionState({ members, online: members.online });
+
+  return (
+    <Box gap="sm" padding="sm" radius="md" border="subtle" background="surface">
+      <Text variant="label">{view.title}</Text>
+
+      {view.loading ? (
+        <Text variant="caption" tone="muted">
+          {view.loadingText}
+        </Text>
+      ) : null}
+
+      {view.rows.length === 0 ? null : (
+        <Box gap="sm" testID={IDS.membersList}>
+          {view.rows.map((row) => (
+            <Box
+              key={row.userId}
+              gap="sm"
+              padding="sm"
+              radius="md"
+              border="subtle"
+              testID={IDS.memberRow}
+            >
+              <Text variant="body" testID={IDS.memberEmail}>
+                {row.email}
+              </Text>
+              <Text variant="caption" tone="muted" testID={IDS.memberRole}>
+                {row.roleLabel}
+              </Text>
+              <Text variant="caption" tone="muted" testID={IDS.memberJoined}>
+                {`${TEXTS.memberJoinedLabel} ${row.joinedAt}`}
+              </Text>
+              {row.removable ? (
+                <Box className="flex-row" justify="end">
+                  {/* Один `DELETE` без тела и без ключа; занятость строки гасит
+                      второе нажатие (AC3). */}
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onPress={() => {
+                      members.remove(row.userId);
+                    }}
+                    isDisabled={row.pending || !members.online}
+                    testID={IDS.memberRemove}
+                    accessibilityLabel="Убрать участника из рабочей области"
+                  >
+                    {row.removeLabel}
+                  </Button>
+                </Box>
+              ) : null}
+              {row.blockedText === null ? null : (
+                <Text variant="caption" tone="muted">
+                  {row.blockedText}
+                </Text>
+              )}
+            </Box>
+          ))}
+        </Box>
+      )}
+
+      {/* `items: []` — «никого нет», а не отказ (AC1). */}
+      {view.emptyText === null ? null : (
+        <Text variant="caption" tone="muted" testID={IDS.membersEmpty}>
+          {view.emptyText}
+        </Text>
+      )}
+
+      {/* `403` на чтении: состояние с объяснением, а не пустой список (AC2).
+          Код — отдельной строкой, а не склейкой с объяснением (AD-38). */}
+      {view.forbiddenText === null ? null : (
+        <Box gap="sm" testID={IDS.membersForbidden}>
+          <Text variant="label">{TEXTS.forbiddenTitle}</Text>
+          <Text variant="caption" tone="muted">
+            {view.forbiddenText}
+          </Text>
+          {view.forbiddenCode === null ? null : (
+            <Text variant="caption" tone="muted">
+              {`${TEXTS.errorCodeLabel}: ${view.forbiddenCode}`}
+            </Text>
+          )}
+        </Box>
+      )}
+
+      {/* Отказ чтения/действия, кроме `409`: объяснение, код отдельной строкой и
+          ручной повтор там, где он осмыслен (AC4). */}
+      {view.errorText === null ? null : (
+        <Box gap="sm" testID={IDS.membersError}>
+          <Text variant="label">{view.errorTitle}</Text>
+          <Text variant="caption" tone="muted">
+            {view.errorText}
+          </Text>
+          {view.errorCode === null ? null : (
+            <Text variant="caption" tone="muted">
+              {`${TEXTS.errorCodeLabel}: ${view.errorCode}`}
+            </Text>
+          )}
+          {view.showRetry ? (
+            <Button
+              size="sm"
+              onPress={members.refresh}
+              testID={IDS.errorRetry}
+              accessibilityLabel="Перечитать участников"
+            >
+              {TEXTS.membersRetry}
+            </Button>
+          ) : null}
+        </Box>
+      )}
+
+      {/* `409`: конфликт или идущая сага — список остаётся, код показывается
+          дословно (AC4). */}
+      {view.conflictText === null ? null : (
+        <Box gap="sm" testID={IDS.memberConflict}>
+          <Text variant="caption" tone="danger">
+            {view.conflictText}
+          </Text>
+          {view.conflictCode === null ? null : (
+            <Text variant="caption" tone="muted">
+              {`${TEXTS.errorCodeLabel}: ${view.conflictCode}`}
+            </Text>
+          )}
+        </Box>
+      )}
+
+      {view.roleNote === null ? null : (
+        <Text variant="caption" tone="muted">
+          {view.roleNote}
+        </Text>
+      )}
+
+      {view.unsupportedRoleNote === null ? null : (
+        <Text variant="caption" tone="muted">
+          {view.unsupportedRoleNote}
+        </Text>
+      )}
+
+      {view.needsNetworkText === null ? null : (
+        <Text variant="caption" tone="muted">
+          {view.needsNetworkText}
+        </Text>
+      )}
+    </Box>
+  );
 }
 
 /**
@@ -51,7 +238,7 @@ export interface WorkspaceSettingsPageProps {
  */
 export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProps) {
   const router = useRouter();
-  const { state } = useSession();
+  const { state, userId } = useSession();
 
   const settings = useWorkspaceSettings({
     workspaceId,
@@ -395,6 +582,22 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
                 </Text>
               )}
             </Box>
+          ) : null}
+
+          {/* Участники: секция существует только у общей области в `READY`
+              (AC6). У `PERSONAL` её нет вовсе, поэтому и запроса
+              `GET …/members` не бывает — компонент не смонтирован. */}
+          {view.members.visible && settings.workspace !== null ? (
+            <WorkspaceMembersSection
+              workspaceId={workspaceId}
+              workspace={{
+                kind: settings.workspace.kind,
+                role: settings.workspace.role,
+                ownerId: settings.workspace.ownerId,
+              }}
+              currentUserId={userId}
+              sessionState={state}
+            />
           ) : null}
         </Box>
       </ScrollView>

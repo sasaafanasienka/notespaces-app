@@ -25,8 +25,11 @@ import {
   type CreateWorkspaceInput,
   type CreateWorkspaceResult,
   type HttpTransport,
+  type RemoveWorkspaceMemberInput,
+  type RemoveWorkspaceMemberResult,
   type WorkspaceDeleteInput,
   type WorkspaceListResult,
+  type WorkspaceMembersResult,
   type WorkspaceRestoreInput,
   type WorkspaceResult,
   type WorkspaceUpdateInput,
@@ -85,6 +88,22 @@ export interface WorkspaceLifecycleOperations {
 }
 
 /**
+ * Операции с участниками общей области (E8-S3, AC1, AC3; AD-18, AD-48).
+ *
+ * Отдельная группа по той же причине, что и жизненный цикл: другой вход
+ * (область и `userId` строки) и другой потребитель — секция участников на экране
+ * настроек. Ни одна из двух не ставится в очередь, не повторяется автоматически
+ * и не получает ключ идемпотентности: контракт объявляет его только там, где он
+ * есть, а у `GET`/`DELETE` участников его нет.
+ */
+export interface WorkspaceMemberOperations {
+  /** `GET /workspaces/{id}/members` — ровно `{ items }`, без пагинации (AC1). */
+  listMembers(workspaceId: string): Promise<WorkspaceMembersResult>;
+  /** `DELETE /workspaces/{id}/members/{userId}` без тела и без ключа (AC3). */
+  removeMember(input: RemoveWorkspaceMemberInput): Promise<RemoveWorkspaceMemberResult>;
+}
+
+/**
  * Клиент `shared/api` с поколением сессии (AC6).
  *
  * `getEpoch` передаётся функцией, а не значением: поколение читается в момент
@@ -135,5 +154,24 @@ export function createWorkspaceLifecycleOperations(
     renameWorkspace: (input) => client.updateWorkspace(input),
     deleteWorkspace: (input) => client.deleteWorkspace(input),
     restoreWorkspace: (input) => client.restoreWorkspace(input),
+  };
+}
+
+/**
+ * Операции участников: тот же клиент, третья дверь (E8-S3, AC1, AC3).
+ *
+ * Клиент собирается здесь, а не в хуке: только срез знает, что поколение сессии
+ * обязательно, а `shared/api` не знает про сессию вовсе (AD-50). Своего повтора
+ * здесь нет: `DELETE` пользователь повторяет жестом, а `GET` повторяет клиент по
+ * своей политике, и только он.
+ */
+export function createWorkspaceMemberOperations(
+  options: WorkspaceApiOptions,
+): WorkspaceMemberOperations {
+  const client = createWorkspaceApiClient(options);
+
+  return {
+    listMembers: (workspaceId) => client.listWorkspaceMembers({ workspaceId }),
+    removeMember: (input) => client.removeWorkspaceMember(input),
   };
 }

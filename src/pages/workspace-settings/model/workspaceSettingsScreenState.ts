@@ -1,6 +1,6 @@
 /**
- * Состояние экрана настроек рабочей области (E8-S2, AC9; AD-10, AD-11, AD-38,
- * AD-46, AD-50).
+ * Состояние экрана настроек рабочей области (E8-S2, AC9; E8-S3, AC1–AC6;
+ * AD-10, AD-11, AD-38, AD-46, AD-50).
  *
  * Рендерера в стеке нет, поэтому экран проверяется этой чистой функцией и
  * словарём `testID`: ни одно решение о виде, доступности кнопки или тексте
@@ -16,9 +16,15 @@
  * - **`forbidden` — состояние, а не скрытая кнопка.** `403` показывается
  *   отдельным `testID`, потому что роль в UI и авторитет сервера — разные вещи
  *   (AD-11): «MEMBER не видит кнопки» и «сервер отказал» — разные сообщения.
+ * - **Секция участников живёт отдельной функцией** (E8-S3): она монтируется
+ *   только там, где её разрешает экран, поэтому «у `PERSONAL` нет запроса»
+ *   следует из архитектуры, а не из флага внутри хука.
  */
 
-import type { WorkspaceSettingsState } from '@/entities/workspace';
+import type {
+  WorkspaceMembersState,
+  WorkspaceSettingsState,
+} from '@/entities/workspace';
 
 /**
  * `testID`-контракт разметки (AC9).
@@ -82,6 +88,31 @@ export const WORKSPACE_SETTINGS_SCREEN_TEST_IDS = {
   deletionInProgress: 'workspace-deletion-in-progress',
   /** `403`: роль в UI и авторитет сервера — разные вещи (AD-11). */
   forbidden: 'workspace-forbidden',
+  /** Список участников общей области (E8-S3, AC1). */
+  membersList: 'workspace-members-list',
+  /** Одна строка участия (E8-S3, AC1). */
+  memberRow: 'workspace-member-row',
+  /** Почта участника как есть; в логи не попадает (E8-S3, AC1, AC9). */
+  memberEmail: 'workspace-member-email',
+  /** Роль участника: UX-подпись, авторитет у сервера (E8-S3, AC2). */
+  memberRole: 'workspace-member-role',
+  /** `joinedAt` строкой контракта (E8-S3, AC1). */
+  memberJoined: 'workspace-member-joined',
+  /** Действие «убрать»: есть только у владельца и только для чужой строки. */
+  memberRemove: 'workspace-member-remove',
+  /** `items: []` — участников нет; это не ошибка (E8-S3, AC1). */
+  membersEmpty: 'workspace-members-empty',
+  /**
+   * `403` на чтении участников (E8-S3, AC2).
+   *
+   * Тот же идентификатор несёт и отказ действия: контракт не объявляет `403` на
+   * чтение, поэтому серверный отказ в доступе — одно состояние, а не два.
+   */
+  membersForbidden: 'workspace-members-forbidden',
+  /** Отказ чтения/действия, кроме `409` (сеть, `503`, форма ответа). */
+  membersError: 'workspace-members-error',
+  /** `409` при удалении участника: конфликт и сага удаления (E8-S3, AC4). */
+  memberConflict: 'workspace-member-conflict',
 } as const;
 
 /**
@@ -104,6 +135,19 @@ export const WORKSPACE_SETTINGS_SCREEN_REQUIRED_TEST_IDS = [
   'workspace-deletion-in-progress',
   'workspace-forbidden',
   'workspace-settings-error',
+  // E8-S3, AC8: секция участников добавила десять идентификаторов к тому же
+  // обязательному минимуму экрана. Отдельного словаря нет — иначе страж и
+  // страница читали бы два списка.
+  'workspace-members-list',
+  'workspace-member-row',
+  'workspace-member-email',
+  'workspace-member-role',
+  'workspace-member-joined',
+  'workspace-member-remove',
+  'workspace-members-empty',
+  'workspace-members-forbidden',
+  'workspace-members-error',
+  'workspace-member-conflict',
 ] as const;
 
 /**
@@ -157,6 +201,28 @@ export const WORKSPACE_SETTINGS_SCREEN_TEXTS = {
   restoreLabel: 'Восстановить',
   restorePending: 'Восстанавливаем…',
   needsNetwork: 'Нужно соединение с сервером — действия недоступны.',
+  /** Заголовок секции участников (E8-S3, AC1). */
+  membersTitle: 'Участники',
+  membersLoading: 'Читаем участников…',
+  /** AC1: `items: []` — это «никого нет», а не отказ. */
+  membersEmpty: 'В этой рабочей области пока нет участников.',
+  /** AC2: `403` показывается, а не превращается в пустой список. */
+  membersForbidden: 'Сервер отказал в доступе к участникам (403 FORBIDDEN).',
+  membersErrorTitle: 'Не удалось прочитать участников',
+  /** Отказ действия: заголовок про удаление, а не про чтение (E8-S3, AC4). */
+  memberRemoveErrorTitle: 'Не удалось убрать участника',
+  membersRetry: 'Повторить',
+  /** AC3: подпись действия удаления участника. */
+  memberRemove: 'Убрать',
+  memberRemovePending: 'Убираем…',
+  /** AC1: `joinedAt` подписан, но не переформатирован. */
+  memberJoinedLabel: 'в области с',
+  /** AC2: роль без права действия объяснена словами, а не пустотой. */
+  membersRoleNote:
+    'Убирать участников может только владелец рабочей области — остальным доступен только список.',
+  /** AD-38: незнакомая роль названа, а не спрятана. */
+  membersUnsupportedRole:
+    'Роль одного из участников не распознана этой сборкой — действие для него недоступно.',
 } as const;
 
 /** Что именно показывает экран: ровно семь фаз AC9. */
@@ -200,6 +266,19 @@ export interface WorkspaceSettingsScreenRestoreView {
   readonly blockedText: string | null;
 }
 
+/**
+ * Секция участников на уровне экрана (E8-S3, AC6).
+ *
+ * Здесь только один вопрос — «есть ли секция». Сама секция решается отдельной
+ * чистой функцией (`membersSectionState`), потому что она монтируется вместе с
+ * хуком: у `PERSONAL` запроса `GET …/members` не бывает вовсе, и это следует из
+ * отсутствия секции, а не из флага внутри хука.
+ */
+export interface WorkspaceSettingsScreenMembersSection {
+  /** `SHARED` + `READY`: список участников имеет смысл. */
+  readonly visible: boolean;
+}
+
 /** Всё, что решает экран. */
 export interface WorkspaceSettingsScreenView {
   readonly kind: WorkspaceSettingsScreenKind;
@@ -237,6 +316,8 @@ export interface WorkspaceSettingsScreenView {
   readonly rename: WorkspaceSettingsScreenRenameView;
   readonly remove: WorkspaceSettingsScreenDeleteView;
   readonly restore: WorkspaceSettingsScreenRestoreView;
+  /** Секция участников: есть или нет (E8-S3, AC6). */
+  readonly members: WorkspaceSettingsScreenMembersSection;
 }
 
 /** Вход решения: модель, сессия и эфемерное состояние экрана (AD-41). */
@@ -414,5 +495,188 @@ export function workspaceSettingsScreenState(
           : WORKSPACE_SETTINGS_SCREEN_TEXTS.restoreLabel,
       blockedText: actions.restoreBlockedReason,
     },
+    members: {
+      // E8-S3, AC6: у личной области участников нет вовсе, а во время саги и
+      // после надгробия список, из которого нельзя ничего сделать, был бы
+      // приглашением к `409`. Секция — только `SHARED` + `READY`.
+      visible:
+        state.capabilities.kind === 'shared' && state.phase === 'ready',
+    },
+  };
+}
+
+/** Одна строка списка участников в терминах разметки (E8-S3, AC1, AC5). */
+export interface WorkspaceMembersScreenRow {
+  /** Ключ и идентификатор действия: текстом не выводится (AC1). */
+  readonly userId: string;
+  /** Почта участника — данные строки, не диагностика (AC9). */
+  readonly email: string;
+  /** Подпись роли; у незнакомой — её собственное значение (AD-38). */
+  readonly roleLabel: string;
+  /** `joinedAt` строкой контракта: даты сервера клиент не пересчитывает. */
+  readonly joinedAt: string;
+  /** Действие есть у этой строки. */
+  readonly removable: boolean;
+  /** Запрос по строке идёт: кнопка не отправляет второй (AC3). */
+  readonly pending: boolean;
+  /** Подпись действия: «Убрать» или «Убираем…». */
+  readonly removeLabel: string;
+  /** Почему действия нет; `null` — действие есть. */
+  readonly blockedText: string | null;
+}
+
+/** Вход секции: состояние модели и разрешение сессии (AC1–AC5). */
+export interface WorkspaceMembersSectionInput {
+  readonly members: WorkspaceMembersState;
+  /** Сессия `AUTHENTICATED`: только она разрешает онлайн-мутацию. */
+  readonly online: boolean;
+}
+
+/**
+ * Вид секции участников (E8-S3, AC1, AC2, AC4, AC8).
+ *
+ * Чистая функция, как и состояние экрана: разметка не решает, что показать, —
+ * она рисует `rows`, `emptyText`, `forbiddenText`, `errorText` и `conflictText` с
+ * `testID`, которые выбраны здесь.
+ *
+ * Почему отказы разделены на три строки:
+ * - **отказ чтения** (`forbidden`/`error`) заменяет список: показывать строки,
+ *   которых сервер не отдал, нечем;
+ * - **`409`** (`conflict`/сага) показывается своей строкой с кодом: список
+ *   прочитан и остаётся на экране (AC4);
+ * - **остальной отказ действия** показывается строкой `members-error`, и только
+ *   он предлагает ручной повтор: сеть и `503` — единственные повторяемые коды.
+ */
+export interface WorkspaceMembersSectionView {
+  readonly title: string;
+  /** Список читается: строк ещё нет, пустого экрана не показываем. */
+  readonly loading: boolean;
+  readonly loadingText: string;
+  readonly rows: readonly WorkspaceMembersScreenRow[];
+  readonly emptyText: string | null;
+  readonly forbiddenText: string | null;
+  /** Код серверного отказа в доступе; показывается отдельной строкой. */
+  readonly forbiddenCode: string | null;
+  readonly errorTitle: string;
+  readonly errorText: string | null;
+  readonly errorCode: string | null;
+  readonly showRetry: boolean;
+  readonly conflictText: string | null;
+  readonly conflictCode: string | null;
+  /** Роль без права действия объяснена словами, а не пустотой (AC2). */
+  readonly roleNote: string | null;
+  /** Незнакомая роль названа (AD-38). */
+  readonly unsupportedRoleNote: string | null;
+  /** Сессия не позволяет онлайн-мутацию: сказано, почему кнопки не работают. */
+  readonly needsNetworkText: string | null;
+}
+
+/** Подпись действия по занятости строки (AC3). */
+function removeLabelOf(pending: boolean): string {
+  return pending
+    ? WORKSPACE_SETTINGS_SCREEN_TEXTS.memberRemovePending
+    : WORKSPACE_SETTINGS_SCREEN_TEXTS.memberRemove;
+}
+
+/**
+ * Собирает вид секции участников (AC1, AC2, AC4, AC8).
+ *
+ * Порядок проверок: отказ чтения → загрузка → пусто → строки. Отказ действия
+ * никогда не убирает уже прочитанные строки: сервер их отдал, и решение «что
+ * показать» не имеет права стирать подтверждённые данные из-за одного `403` на
+ * удалении.
+ */
+export function membersSectionState(
+  input: WorkspaceMembersSectionInput,
+): WorkspaceMembersSectionView {
+  const { members, online } = input;
+  const failure = members.failure;
+  const readFailure = members.failureScope === 'read' ? failure : null;
+  const actionFailure = members.failureScope === 'action' ? failure : null;
+  const rows = members.rows;
+
+  const isConflict =
+    actionFailure !== null &&
+    (actionFailure.kind === 'conflict' ||
+      actionFailure.kind === 'deletion-in-progress');
+
+  const isForbiddenAction =
+    actionFailure !== null && actionFailure.kind === 'forbidden';
+
+  const isOtherAction =
+    actionFailure !== null && !isConflict && !isForbiddenAction;
+
+  const roleNote =
+    rows.length > 0 && rows.every((row) => row.blockedReason === 'owner-only')
+      ? WORKSPACE_SETTINGS_SCREEN_TEXTS.membersRoleNote
+      : null;
+
+  return {
+    title: WORKSPACE_SETTINGS_SCREEN_TEXTS.membersTitle,
+    loading: members.phase === 'loading',
+    loadingText: WORKSPACE_SETTINGS_SCREEN_TEXTS.membersLoading,
+    rows: rows.map((row) => ({
+      userId: row.userId,
+      email: row.email,
+      roleLabel: row.roleLabel,
+      joinedAt: row.joinedAt,
+      removable: row.canRemove,
+      pending: row.pending,
+      removeLabel: removeLabelOf(row.pending),
+      // Текст запрета приходит из модели строки: страница не импортирует срез
+      // entities/workspace во время исполнения (её состояние проверяется в
+      // node), поэтому формулировка живёт в модели, а не в разметке.
+      blockedText: row.blockedText,
+    })),
+    emptyText:
+      members.phase === 'empty'
+        ? WORKSPACE_SETTINGS_SCREEN_TEXTS.membersEmpty
+        : null,
+    forbiddenText:
+      members.phase === 'forbidden'
+        ? // `403` показывается тем же текстом, что назван в модели, — экран не
+          // придумывает второй формулировки (AC2).
+          (readFailure?.text ?? WORKSPACE_SETTINGS_SCREEN_TEXTS.membersForbidden)
+        : isForbiddenAction
+          ? (actionFailure?.text ?? null)
+          : null,
+    // Код — отдельной строкой, а не склейкой с объяснением: одно и то же
+    // значение не печатается дважды (AD-38).
+    forbiddenCode:
+      members.phase === 'forbidden'
+        ? (readFailure?.code ?? null)
+        : isForbiddenAction
+          ? (actionFailure?.code ?? null)
+          : null,
+    errorTitle: isOtherAction
+      ? WORKSPACE_SETTINGS_SCREEN_TEXTS.memberRemoveErrorTitle
+      : WORKSPACE_SETTINGS_SCREEN_TEXTS.membersErrorTitle,
+    errorText:
+      members.phase === 'error'
+        ? (readFailure?.text ?? WORKSPACE_SETTINGS_SCREEN_TEXTS.membersErrorTitle)
+        : isOtherAction
+          ? (actionFailure?.text ?? null)
+          : null,
+    errorCode:
+      members.phase === 'error'
+        ? (readFailure?.code ?? null)
+        : isOtherAction
+          ? (actionFailure?.code ?? null)
+          : null,
+    showRetry:
+      members.phase === 'error'
+        ? (readFailure?.repeatable ?? false)
+        : isOtherAction
+          ? (actionFailure?.repeatable ?? false)
+          : false,
+    conflictText: isConflict ? (actionFailure?.text ?? null) : null,
+    conflictCode: isConflict ? (actionFailure?.code ?? null) : null,
+    roleNote,
+    unsupportedRoleNote: members.unsupportedRole
+      ? WORKSPACE_SETTINGS_SCREEN_TEXTS.membersUnsupportedRole
+      : null,
+    // AD-48: в `DEGRADED`/`REJECTED` мутация не начинается, и экран говорит это
+    // прямо, а не оставляет нажатие без ответа.
+    needsNetworkText: online ? null : WORKSPACE_SETTINGS_SCREEN_TEXTS.needsNetwork,
   };
 }
