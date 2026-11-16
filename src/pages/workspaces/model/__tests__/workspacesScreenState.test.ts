@@ -33,16 +33,22 @@ import {
 function capabilities(
   kind: 'personal' | 'shared',
   role: 'owner' | 'member',
+  lifecycle: WorkspaceRow['lifecycle'] = 'READY',
 ): WorkspaceCapabilities {
-  const owner = kind === 'shared' && role === 'owner';
+  const ready = lifecycle === 'READY';
+  const owner = kind === 'shared' && role === 'owner' && ready;
 
   return {
     kind,
     role,
-    canCreateNotes: true,
+    // Та же зависимость от жизненного цикла, что в `workspaceCapabilities`
+    // (E8-S2): действие «сделать активным» (E8-S6) показывается ровно по
+    // `canCreateNotes`, поэтому тест обязан передавать состояние, а не «всё
+    // разрешено».
+    canCreateNotes: ready,
     canRename: owner,
     canDelete: owner,
-    canRestore: owner,
+    canRestore: kind === 'shared' && role === 'owner' && lifecycle === 'TOMBSTONED',
     canManageMembers: owner,
     canInvite: owner,
     unsupportedField: null,
@@ -54,8 +60,16 @@ function row(
   name: string,
   kind: 'personal' | 'shared',
   role: 'owner' | 'member',
+  lifecycle: WorkspaceRow['lifecycle'] = 'READY',
 ): WorkspaceRow {
-  return { id, name, kind, role, capabilities: capabilities(kind, role) };
+  return {
+    id,
+    name,
+    kind,
+    role,
+    lifecycle,
+    capabilities: capabilities(kind, role, lifecycle),
+  };
 }
 
 function state(overrides: Partial<WorkspaceListState> = {}): WorkspaceListState {
@@ -131,6 +145,7 @@ describe('виды экрана (AC8, AD-38)', () => {
       list: state({ phase: 'loading', rows: [] }),
       form: form(),
       formOpen: false,
+      active: null,
     });
 
     expect(view.kind).toBe('loading');
@@ -148,6 +163,7 @@ describe('виды экрана (AC8, AD-38)', () => {
       }),
       form: form(),
       formOpen: false,
+      active: null,
     });
 
     expect(view.kind).toBe('ready');
@@ -167,6 +183,7 @@ describe('виды экрана (AC8, AD-38)', () => {
       list: state({ phase: 'empty', rows: [] }),
       form: form(),
       formOpen: false,
+      active: null,
     });
 
     expect(view.kind).toBe('empty');
@@ -179,6 +196,7 @@ describe('виды экрана (AC8, AD-38)', () => {
       list: state({ phase: 'error', rows: [], error: failure() }),
       form: form(),
       formOpen: false,
+      active: null,
     });
 
     expect(view.kind).toBe('error');
@@ -201,6 +219,7 @@ describe('виды экрана (AC8, AD-38)', () => {
       }),
       form: form(),
       formOpen: false,
+      active: null,
     });
 
     expect(view.kind).toBe('error');
@@ -224,6 +243,7 @@ describe('виды экрана (AC8, AD-38)', () => {
         }),
         form: form(),
         formOpen: false,
+        active: null,
       });
 
       expect(view.kind).toBe('unsupported');
@@ -239,6 +259,7 @@ describe('форма создания (AC3, AC4, AC5)', () => {
       list: state({ phase: 'empty', rows: [] }),
       form: form({ name: 'Дача' }),
       formOpen: false,
+      active: null,
     });
 
     expect(view.create.open).toBe(false);
@@ -256,6 +277,7 @@ describe('форма создания (AC3, AC4, AC5)', () => {
         repeatable: true,
       }),
       formOpen: true,
+      active: null,
     });
 
     expect(view.create.open).toBe(true);
@@ -275,6 +297,7 @@ describe('форма создания (AC3, AC4, AC5)', () => {
         repeatable: false,
       }),
       formOpen: true,
+      active: null,
     });
 
     expect(view.create.errorCode).toBe('IDEMPOTENCY_KEY_REUSED');
@@ -286,6 +309,7 @@ describe('форма создания (AC3, AC4, AC5)', () => {
       list: state({ phase: 'empty', rows: [] }),
       form: form({ name: 'Дача', needsNetwork: true, canSubmit: false }),
       formOpen: true,
+      active: null,
     });
 
     expect(view.create.needsNetworkText).toBe(WORKSPACES_SCREEN_TEXTS.needsNetwork);
@@ -297,9 +321,106 @@ describe('форма создания (AC3, AC4, AC5)', () => {
       list: state({ phase: 'empty', rows: [] }),
       form: form({ name: 'Дача', phase: 'pending', canSubmit: false }),
       formOpen: true,
+      active: null,
     });
 
     expect(view.create.submitLabel).toBe(WORKSPACES_SCREEN_TEXTS.createPending);
     expect(view.create.canSubmit).toBe(false);
+  });
+});
+
+describe('активный workspace и действие «сделать активным» (E8-S6, AC1, AC6, AC7)', () => {
+  const PERSONAL = row('01JPERSONAL', 'Личная', 'personal', 'owner');
+  const SHARED = row('01JSHARED1', 'Дача', 'shared', 'member');
+  const rows = [PERSONAL, SHARED];
+
+  it('бейдж — ровно у активной области, выбор предлагается у остальной', () => {
+    const view = workspacesScreenState({
+      list: state({ rows }),
+      form: form(),
+      formOpen: false,
+      active: { id: SHARED.id, name: SHARED.name, kind: 'SHARED', source: 'selection' },
+    });
+
+    const personal = view.rows[0];
+    const shared = view.rows[1];
+
+    expect(shared?.isActive).toBe(true);
+    expect(shared?.activeBadgeTestID).toBe(WORKSPACES_SCREEN_TEST_IDS.activeBadge);
+    // У активной области действия нет: «выбрать уже выбранное» — не действие.
+    expect(shared?.activate).toBeNull();
+    expect(shared?.activateTestID).toBeNull();
+
+    expect(personal?.isActive).toBe(false);
+    expect(personal?.activeBadgeTestID).toBeNull();
+    // PERSONAL не теряется сменой выбора: он в списке и остаётся доступным (AC3).
+    expect(personal?.activateTestID).toBe(WORKSPACES_SCREEN_TEST_IDS.activate);
+    expect(personal?.activate).toEqual({
+      workspaceId: PERSONAL.id,
+      name: PERSONAL.name,
+      kind: 'PERSONAL',
+    });
+    expect(personal?.activateLabel).toBe(WORKSPACES_SCREEN_TEXTS.activate);
+  });
+
+  it('пока выбора нет, активна PERSONAL', () => {
+    const view = workspacesScreenState({
+      list: state({ rows }),
+      form: form(),
+      formOpen: false,
+      active: { id: PERSONAL.id, name: PERSONAL.name, kind: 'PERSONAL', source: 'personal' },
+    });
+
+    expect(view.rows[0]?.activeBadgeTestID).toBe(WORKSPACES_SCREEN_TEST_IDS.activeBadge);
+    expect(view.rows[1]?.activateTestID).toBe(WORKSPACES_SCREEN_TEST_IDS.activate);
+  });
+
+  it('DELETING и TOMBSTONED не предлагаются как активные (AC6)', () => {
+    for (const lifecycle of ['DELETING', 'TOMBSTONED'] as const) {
+      const view = workspacesScreenState({
+        list: state({
+          rows: [PERSONAL, row('01JSHARED2', 'Отпуск', 'shared', 'owner', lifecycle)],
+        }),
+        form: form(),
+        formOpen: false,
+        active: { id: PERSONAL.id, name: PERSONAL.name, kind: 'PERSONAL', source: 'personal' },
+      });
+
+      const shared = view.rows[1];
+
+      expect(shared?.activate).toBeNull();
+      expect(shared?.activateTestID).toBeNull();
+      expect(shared?.activateLabel).toBeNull();
+      // Бейджа у неё тоже нет: активна другая область.
+      expect(shared?.activeBadgeTestID).toBeNull();
+    }
+  });
+
+  it('участник общей области выбирает её: роль на выбор не влияет (AD-11)', () => {
+    const member = row('01JSHARED3', 'Офис', 'shared', 'member');
+
+    const view = workspacesScreenState({
+      list: state({ rows: [PERSONAL, member] }),
+      form: form(),
+      formOpen: false,
+      active: { id: PERSONAL.id, name: PERSONAL.name, kind: 'PERSONAL', source: 'personal' },
+    });
+
+    expect(view.rows[1]?.activateTestID).toBe(WORKSPACES_SCREEN_TEST_IDS.activate);
+  });
+
+  it('без активного workspace бейджа нет ни у одной строки', () => {
+    const view = workspacesScreenState({
+      list: state({ rows }),
+      form: form(),
+      formOpen: false,
+      active: null,
+    });
+
+    expect(view.rows.map((entry) => entry.activeBadgeTestID)).toEqual([null, null]);
+    expect(view.rows.map((entry) => entry.activateTestID)).toEqual([
+      WORKSPACES_SCREEN_TEST_IDS.activate,
+      WORKSPACES_SCREEN_TEST_IDS.activate,
+    ]);
   });
 });

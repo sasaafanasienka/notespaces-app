@@ -316,6 +316,34 @@ describe('NOTE_UPSERT (E6-S4, AC4)', () => {
     expect(result.applied).toBe(1);
     expect((await readNoteRow(db, NOTE_ID))?.lifecycle).toBe('READY');
   });
+
+  it('применяет строку общего workspace тем же путём: фильтра по workspace нет (E8-S6, AC5)', async () => {
+    const SHARED_WORKSPACE_ID = '01JSHARED00000000000000001';
+    const SHARED_NOTE_ID = '01JNOTE000000000000SH01';
+
+    const result = await applyPage([
+      noteUpsertChange({ changeId: 'change-personal', noteId: NOTE_ID, version: 1 }),
+      noteUpsertChange({
+        changeId: 'change-shared',
+        noteId: SHARED_NOTE_ID,
+        version: 1,
+        workspaceId: SHARED_WORKSPACE_ID,
+      }),
+    ]);
+
+    // Обе строки применены: выбор активного workspace — фильтр чтения, а не
+    // фильтр записи, и второй путь данных для общих областей не появляется.
+    expect(result.applied).toBe(2);
+
+    const rows = await db.driver.getAll<{ id: string; workspace_id: string; lifecycle: string }>(
+      'SELECT id, workspace_id, lifecycle FROM notes ORDER BY id',
+    );
+
+    expect(rows).toEqual([
+      { id: NOTE_ID, workspace_id: TEST_WORKSPACE_ID, lifecycle: 'READY' },
+      { id: SHARED_NOTE_ID, workspace_id: SHARED_WORKSPACE_ID, lifecycle: 'READY' },
+    ]);
+  });
 });
 
 describe('TOMBSTONE (E6-S4, AC4, AC5)', () => {

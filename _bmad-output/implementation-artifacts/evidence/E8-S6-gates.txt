@@ -1,0 +1,103 @@
+# E8-S6 — гейты и стражи (2026-11-16, Windows, Node v22.23.4, PowerShell 5.1)
+
+Стенд тот же, что § `[E6]`/`[E7]`/E8-S1…S5: Node `v22.23.4`, настоящая SQLite
+(`openTestDatabase`), `FakeTransport`; сети в тестах нет (`src/test/setup.ts` бросает `fetch` и
+`WebSocket`). База сравнения — `eac6d1963832c176c14cdbf0f2264e6f7eb32458`.
+
+## Гейты (все exit 0)
+
+```text
+npx tsc --noEmit
+→ exit 0, без вывода.
+
+npx oxlint
+→ Found 0 warnings and 0 errors. Finished in 33ms on 545 files with 97 rules using 20 threads.
+
+npx steiger ./src
+→ √ No problems found!  (исключений в steiger.config.ts не потребовалось)
+
+npx vitest run src/entities/workspace
+→ 19 файлов / 349 тестов, exit 0 (до стори — 17 / 320)
+
+npx vitest run src/entities/note
+→ 18 файлов / 224 теста, exit 0 (до стори — 17 / 221)
+
+npx vitest run src/pages/notes-list
+→ 1 файл / 45 тестов, exit 0 (до стори — 1 / 41)
+
+npx vitest run src/pages/workspaces
+→ 1 файл / 18 тестов, exit 0 (до стори — 1 / 13)
+
+npx vitest run src/shared/lib/sync/__tests__/changes.test.ts
+→ 1 файл / 51 тест, exit 0 (до стори — 50: добавлен один тест про NOTE_UPSERT общего workspace)
+
+npx vitest run src/test/__tests__/workspaceSwitchBoundary.test.ts
+→ 1 файл / 15 тестов, exit 0 (новый страж)
+
+npx vitest run
+→ 215 файлов / 2891 тест, exit 0 (до стори — 211 / 2834)
+
+npm run ci
+→ exit 0 (215 файлов / 2891 тест), с первого прогона, без таймаутов E7-репозиториев
+```
+
+## Стражи из раздела «Проверка» стори
+
+```text
+Select-String -Path src\entities\workspace\model\activeWorkspaceSelection.ts -Pattern "wipe|reset|session"
+→ 2 строки: упоминание `ProjectionSessionScope` (комментарий) и объявление
+  `export function resetWorkspaceSelection(): void {`. Вызовов `wipe` и `resetProjectionRefresher`
+  внутри выбора нет: модуль не имеет ни одного импорта (проверено стражем
+  `workspaceSwitchBoundary`: `importsOf(activeWorkspaceSelection) === []`).
+
+Get-ChildItem src\entities\workspace,src\pages\workspaces,src\pages\notes-list -Recurse -Include *.ts,*.tsx |
+  Select-String -Pattern "wipeSessionData|resetProjectionRefresher"   (без __tests__)
+→ 2 строки, обе — прежние и не вызовы:
+  src\entities\workspace\model\projection.ts:49  export function resetProjectionRefresher(): void {
+  src\entities\workspace\index.ts:54             export { getProjectionRefresher, resetProjectionRefresher } ...
+  Продуктовый вызов `resetProjectionRefresher();` ровно один — app/_layout.tsx:92 (там же появился
+  `resetWorkspaceSelection();`). Проверено стражем «единственный продуктовый вызов».
+
+Select-String -Path src\shared\lib\storage\migrations\index.ts -Pattern "LATEST_SCHEMA_VERSION"
+→ src\shared\lib\storage\migrations\index.ts:39: export const LATEST_SCHEMA_VERSION: number = MIGRATIONS.reduce(
+
+Get-ChildItem src\shared\lib\storage\migrations -Filter *.ts
+→ 0001_init.ts 0002_yjs_snapshot.ts 0003_yjs_updates.ts 0004_outbox.ts 0005_access_revocations.ts
+  0006_schedules.ts 0007_occurrences.ts index.ts migrate.ts
+  (тот же набор, что после E7; новых миграций нет)
+
+Select-String -Path src\shared\lib\session\wipe.ts -Pattern "SESSION_SCOPED_TABLES" -Context 0,10
+→ notes, yjs_snapshot, yjs_updates, sync_state, outbox, access_revocations, schedules, occurrences
+  (восемь таблиц; стори говорит «девять» — расхождение названо в отчёте)
+
+Select-String -Path src\entities\workspace\model\activeWorkspaceResolve.ts -Pattern "personalWorkspaceId|READY|null"
+→ 40 совпадений (правило «выбор → PERSONAL → null» и проверка `lifecycle === 'READY'` на месте)
+
+Get-ChildItem src\pages\notes-list,src\pages\workspaces -Recurse -Include *.tsx |
+  Select-String -Pattern "workspaces\[0\]|list\[0\]"
+→ пусто («взять первый» нет ни в одном экране; страж проверяет ещё и `rows[0]`/`candidates[0]`)
+
+Get-ChildItem src\pages\notes-list,src\pages\workspaces -Recurse -Include *.ts,*.tsx |
+  Select-String -Pattern "shared/lib|heroui-native|StyleSheet.create|#[0-9a-fA-F]{3,8}"
+→ 2 строки, обе — прежние комментарии, объясняющие запрет импорта `shared/lib`
+  (src\pages\notes-list\model\screenState.ts:315, src\pages\notes-list\ui\NotesListPage.tsx:202);
+  ни одного импорта, ни `heroui-native`, ни `StyleSheet.create`, ни hex в новых частях нет
+  (это же проверяет страж `workspaceSwitchBoundary` по разбору импортов).
+
+git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+→ пусто
+```
+
+## Что доказано тестами стори
+
+| AC | Чем доказано |
+| --- | --- |
+| AC1 | `notesListWorkspaceSwitch.test.ts` (строки двух областей на настоящей SQLite: фильтр по `workspace_id`, возврат к личной, соседняя общая не подмешивается), `workspaceSwitchBoundary.test.ts` (полная цепочка «выбор → резолв → id → чтение SQLite»), `screenState.test.ts` (заголовок = имя выбранной области) |
+| AC2 | `workspaceSwitchBoundary.test.ts` (`COUNT(*)` + дайджест всех таблиц `SESSION_SCOPED_TABLES` до/после, `sync_state.cursor`/`watermark`/`authorization_generation`, строка `outbox`), статический страж «нет вызовов `wipeSessionData`/`resetProjectionRefresher`», «хранилище выбора без импортов» |
+| AC3 | `activeWorkspaceResolve.test.ts` (20 тестов: выбор → PERSONAL → `null`, «никогда не первый», `DELETING`/`TOMBSTONED`, исчезнувший выбор, `PERSONAL` не теряется, снятие мёртвого выбора, обновление имени) |
+| AC4 | `activeWorkspaceSelection.test.ts` (9 тестов: одно состояние на процесс, подписка, стабильный снимок, повторный выбор без уведомления, `reset`) + `app/_layout.tsx` (страж) |
+| AC5 | `changes.test.ts` (NOTE_UPSERT общего workspace применяется тем же путём, 51 тест), `activeWorkspaceResolve.test.ts` (`DEGRADED`: выбор остаётся активным по известным кандидатам), `notesListWorkspaceSwitch.test.ts` (чтение без сети) |
+| AC6 | `workspacesScreenState.test.ts` (18 тестов: бейдж только у активной, `DELETING`/`TOMBSTONED` без действия, `MEMBER` с действием, `PERSONAL` всегда доступна) |
+| AC7 | `workspaceSwitchBoundary.test.ts` (словарь `testID` в разметке и модели, «решения — в чистых функциях», слои/hex) |
+| AC8 | `screenState.test.ts` (45 тестов, прежние комбинации не переупорядочены), `projection.test.ts`/`activeWorkspaceState.test.ts` без изменений, `selectPersonalWorkspace` не тронут |
+| AC9 | гейты выше, пустой `git diff` по запрещённым путям |

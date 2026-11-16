@@ -2,7 +2,7 @@
 story: E8-S6
 epic: E8
 title: "Активный workspace и фильтр списка заметок: выбор пользователя, а не сброс состояния"
-status: ready
+status: done
 baseline_commit: e48de553ee1139a72b4546e110c04d556bcfae43
 depends_on: [E8-S1]
 ad: [AD-24, AD-25, AD-30, AD-37, AD-41, AD-48, AD-50, AD-51]
@@ -257,19 +257,91 @@ delete set, контракт 1.2.0); checklist-редактор (R6); awareness;
 
 ## Задачи (чеклист)
 
-- [ ] `activeWorkspaceSelection`: process-scoped хранилище (`getSnapshot`/`subscribe`/`select`/`reset`), без
+- [x] `activeWorkspaceSelection`: process-scoped хранилище (`getSnapshot`/`subscribe`/`select`/`reset`), без
       персиста и без БД.
-- [ ] `useWorkspaceSelection`: `useSyncExternalStore`.
-- [ ] `resolveActiveWorkspace`: выбор → PERSONAL → `null`; никогда «первый»; не-`READY` не выбирается.
-- [ ] Экран списка workspace'ов: действие «сделать активным» + бейдж активного.
-- [ ] Экран списка заметок: заголовок активного workspace, вход в список workspace'ов, чтение по выбранному
+- [x] `useWorkspaceSelection`: `useSyncExternalStore`.
+- [x] `resolveActiveWorkspace`: выбор → PERSONAL → `null`; никогда «первый»; не-`READY` не выбирается.
+- [x] Экран списка workspace'ов: действие «сделать активным» + бейдж активного.
+- [x] Экран списка заметок: заголовок активного workspace, вход в список workspace'ов, чтение по выбранному
       id, существующий жест синхронизации.
-- [ ] `_layout.tsx`: забывание выбора в `ProjectionSessionScope` (только на выходе).
-- [ ] Тесты: переключение и фильтр на настоящей SQLite (строки двух workspace'ов), count/дайджест девяти
+- [x] `_layout.tsx`: забывание выбора в `ProjectionSessionScope` (только на выходе).
+- [x] Тесты: переключение и фильтр на настоящей SQLite (строки двух workspace'ов), count/дайджест девяти
       таблиц до/после, `wipe`/`reset` не вызваны, fallback на PERSONAL, исчезнувший выбор, `null` при
       отсутствии personal, `DELETING`/`TOMBSTONED` не выбираются, `DEGRADED` без сети.
-- [ ] Статический страж `workspaceSwitchBoundary`: словарь `testID`, отсутствие «взять первый», `shared/lib`,
+- [x] Статический страж `workspaceSwitchBoundary`: словарь `testID`, отсутствие «взять первый», `shared/lib`,
       `heroui-native`, `StyleSheet.create`, hex.
-- [ ] Гейты 0; границы без diff. Коммит `feat(E8-S6): …` делает разработчик стори.
+- [x] Гейты 0; границы без diff. Коммит `feat(E8-S6): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+**Что сделано.** Активный workspace стал выбором пользователя, а не следствием резолва. В
+`entities/workspace` появились три модуля: process-scoped хранилище выбора (`activeWorkspaceSelection`,
+`{workspaceId, name, kind}`, без персиста), подписка `useWorkspaceSelection` (`useSyncExternalStore`) и
+чистый `resolveActiveWorkspace` («выбор, если он в списке и `READY` → `PERSONAL`, если он в списке →
+`null`»; «взять первый» нет ни в одной ветке) вместе с переводами `workspaceCandidates`,
+`personalWorkspaceCandidateId`, `knownWorkspaceCandidates` и снятием мёртвого выбора
+`reconcileWorkspaceSelection`. Экран списка областей получил бейдж `workspace-active-badge` и действие
+`workspace-activate` (ровно там, где `canCreateNotes`, — то есть у `READY`-области, включая `PERSONAL` и
+`SHARED` с ролью `MEMBER`), экран заметок — заголовок `notes-active-workspace` /
+`notes-active-workspace-label` и чтение `useNotesList`, prefetch и создания заметки по выбранному
+`workspace_id`. `ProjectionSessionScope` забывает выбор на выходе и смене поколения — и только там.
+
+Файлы: `src/entities/workspace/model/{activeWorkspaceSelection,activeWorkspaceResolve,useWorkspaceSelection}.ts`
+(новые), `model/workspaceListState.ts` (`WorkspaceRow.lifecycle`), `src/entities/workspace/index.ts`;
+`src/pages/workspaces/{model/workspacesScreenState,ui/WorkspacesPage}.ts(x)`;
+`src/pages/notes-list/{model/screenState,ui/NotesListPage}.ts(x)`; `app/_layout.tsx`. Тесты:
+`activeWorkspaceSelection.test.ts` (9), `activeWorkspaceResolve.test.ts` (20),
+`notesListWorkspaceSwitch.test.ts` (3, настоящая SQLite), `workspaceSwitchBoundary.test.ts` (15, страж +
+`COUNT(*)`/дайджест восьми таблиц), дополнения `screenState.test.ts` (+4, всего 45),
+`workspacesScreenState.test.ts` (+5, всего 18), `changes.test.ts` (+1, всего 51). Схема v7,
+`SESSION_SCOPED_TABLES`, `contracts/`, спина, `transport.ts`, `src/protocol/`, `package.json` — без
+изменений; новых зависимостей нет; `steiger.config.ts` не понадобился.
+
+**Переписанные старые ожидания — два файла, одна причина.** `WorkspacesScreenInput` получил `active`
+(иначе экран не может решить, чей бейдж и у кого действие), а `WorkspaceRow` — `lifecycle` (резолвер обязан
+проверять `READY` состоянием, а не правом). Поэтому в `src/pages/workspaces/model/__tests__/
+workspacesScreenState.test.ts` во все 11 вызовов добавлено `active: null`, а хелперы `row`/`capabilities`
+получили `lifecycle` с зависимостью `canCreateNotes` от него: иначе тест «не-`READY` не выбирается»
+доказывал бы поведение выдуманных прав, а не контракта. Больше ни одно существующее ожидание не менялось;
+`screenState.ts` не переупорядочен, `selectPersonalWorkspace` и коды `WORKSPACE_MISSING`/
+`WORKSPACE_AMBIGUOUS` не тронуты (AC8).
+
+**Числа гейтов (2026-11-16, Node v22.23.4, baseline `eac6d196`).** `npx tsc --noEmit` — 0, без вывода;
+`npx oxlint` — 0 предупреждений и 0 ошибок (545 файлов, 97 правил); `npx steiger ./src` — «No problems
+found»; `npx vitest run src/entities/workspace` — 19/349 (было 17/320); `src/entities/note` — 18/224 (было
+17/221); `src/pages/notes-list` — 1/45 (было 1/41); `src/pages/workspaces` — 1/18 (было 1/13);
+`src/shared/lib/sync/__tests__/changes.test.ts` — 1/51 (было 50);
+`src/test/__tests__/workspaceSwitchBoundary.test.ts` — 1/15 (новый); `npx vitest run` — 215 файлов /
+2891 тест (было 211/2834); `npm run ci` — код 0 с первого прогона (215/2891), таймаутов E7-репозиториев не
+было. Стражи из раздела «Проверка» прогнаны дословно и разобраны в
+`evidence/E8-S6-gates.txt`; промпты саморевью — `evidence/E8-S6-review-prompts.md`.
+
+**Отклонения и названные следствия.**
+
+1. **Имя личной области на холодном старте не показывается.** Заголовок называет вид («Личная»), потому что
+   имени в SQLite нет (AD-25: ни таблицы, ни колонки), а второй онлайн-запрос имён на экране заметок был бы
+   второй поверхностью чтения и сетевым проходом в `DEGRADED` (AD-36). Сценарий AC1 («выбрал `SHARED-A`,
+   вернулся на `PERSONAL`») имя показывает: оно приходит с выбором. Записано в `deferred-work.md`.
+2. **Экран заметок не читает `GET /workspaces`.** Его кандидаты — личная область из проекции и сделанный
+   выбор. Следствие: мёртвый выбор (область удалена/отозвана) снимается на экране списка областей —
+   единственном, у кого список авторитетный. Это цена отказа от второй онлайн-поверхности, а не забытая ветка.
+3. **«Девять таблиц» — в схеме v7 их восемь** (то же, что в E8-S2/S3/S4/S5). Страж сравнивает `COUNT(*)` и
+   дайджест по всем восьми из `SESSION_SCOPED_TABLES`; ни одна локальная таблица не осталась непроверенной.
+4. **`workspaceStatus` принудительно `'ready'`, когда активный workspace определён.** Иначе явно выбранная
+   общая область при `WORKSPACE_AMBIGUOUS` личной показывала бы «workspace не найден». AC8 сохранён:
+   `workspace-missing` по-прежнему означает «workspace не определён».
+5. **Имя выбора обновляется авторитетным списком.** Переименование (E8-S2) не оставляет старую подпись на
+   экране заметок; значения не кешируются — заменяются прочитанным. Найдено саморевью, тест есть.
+6. **`reconcileWorkspaceSelection` сверяет вход с хранилищем.** Иначе устаревший вход (рендер до нажатия)
+   мог вернуть снятый выбор поверх нового. Найдено саморевью, тест есть.
+7. **Статический страж уточнён по смыслу.** `Select-String -Pattern "wipe|reset|session"` по
+   `activeWorkspaceSelection.ts` находит объявление `resetWorkspaceSelection` и упоминание
+   `ProjectionSessionScope`; вызовов чистки внутри выбора нет — это доказано тем, что у модуля нет ни одного
+   импорта, и стражем «`resetProjectionRefresher()` ровно один вызов, в `app/_layout.tsx`».
+
+**Что осталось вне доказательств.** Проводки переключения не исполняются ни одним тестом: «`activeWorkspaceId`
+→ `useNotesList`», нажатие `workspace-activate`, эффект снятия мёртвого выбора и забывание выбора на
+`signOut` проверены чистыми функциями и статическим стражем, но не рендером (в стеке нет
+`react-test-renderer`, а публичный API среза тянет React Native). Это записано в `deferred-work.md` вместе
+с именем личной области. Саморевью трёх линз (субагенты недоступны, глубина делегирования исчерпана): 12
+находок — 3 `patch` (внесены), 4 `defer` (записаны), 3 `false`, 2 `low/reject`; loopback не потребовался.

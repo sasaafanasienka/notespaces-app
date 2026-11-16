@@ -1,18 +1,22 @@
 /**
- * Экран рабочых областей: список, создание общей области, роль (E8-S1, AC7, AC8;
- * AD-10, AD-11, AD-38, AD-48, AD-50, AD-51).
+ * Экран рабочых областей: список, создание общей области, роль, активный
+ * workspace (E8-S1, E8-S6; AC7, AC8; AD-10, AD-11, AD-37, AD-38, AD-48, AD-50,
+ * AD-51).
  *
  * Композиция срезов живёт здесь, потому что только странице разрешено
  * импортировать несколько срезов (AD-50):
  * - `entities/session` даёт состояние сессии и доступ к токену;
  * - `entities/workspace` — список (`useWorkspaceList`), форму создания
- *   (`useCreateWorkspace`) и чистую модель ролей (`workspaceCapabilities`);
+ *   (`useCreateWorkspace`), чистую модель ролей (`workspaceCapabilities`), выбор
+ *   активной области (`useWorkspaceSelection`) и его резолв
+ *   (`resolveActiveWorkspace`);
  * - `shared/ui` — единственная дверь к разметке (AD-52).
  *
  * Что решает страница, а что — модель: видимость строк, пустота, отказ,
- * нераспознанное значение и доступность кнопки «Создать» приходят из
- * `workspacesScreenState`. В JSX не остаётся ни одного сравнения `kind`, `role`
- * или `lifecycle` — иначе `PERSONAL` защищался бы в разметке, а не в модели.
+ * нераспознанное значение, доступность кнопки «Создать», бейдж активной области и
+ * действие «сделать активным» приходят из `workspacesScreenState`. В JSX не
+ * остаётся ни одного сравнения `kind`, `role`, `lifecycle` или «активна ли» —
+ * иначе `PERSONAL` и `READY` защищались бы в разметке, а не в модели.
  *
  * Чего здесь нет:
  * - сети при открытии **списка заметок**: список областей — отдельное
@@ -22,14 +26,26 @@
  *   приглашения — S2–S5. Для `PERSONAL` их не будет вовсе (AD-10), а здесь нет
  *   ни одного такого `testID` ни для одной области;
  * - кэша: закрыл экран — список забыт, следующий вход спрашивает сервер (AD-51).
+ *   Выбор активной области — исключение по природе: это не список, а состояние
+ *   процесса, и оно живёт до выхода из сессии (AD-41).
  */
 
 import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ScrollView } from 'react-native';
 
 import { sessionAuth, useSession } from '@/entities/session';
-import { useCreateWorkspace, useWorkspaceList } from '@/entities/workspace';
+import {
+  personalWorkspaceCandidateId,
+  reconcileWorkspaceSelection,
+  resolveActiveWorkspace,
+  selectWorkspace,
+  useCreateWorkspace,
+  useWorkspaceList,
+  useWorkspaceSelection,
+  workspaceCandidates,
+  type WorkspaceSelection,
+} from '@/entities/workspace';
 import { Box, Button, Input, Screen, Skeleton, Text } from '@/shared/ui';
 
 import {
@@ -54,10 +70,61 @@ export function WorkspacesPage() {
 
   const list = useWorkspaceList({ auth: sessionAuth });
   const create = useCreateWorkspace({ auth: sessionAuth, sessionState: state });
+  const selection = useWorkspaceSelection();
 
   const [formOpen, setFormOpen] = useState(false);
 
-  const view = workspacesScreenState({ list, form: create, formOpen });
+  /**
+   * Активный workspace (E8-S6, AC1, AC3).
+   *
+   * Личный id берётся из уже прочитанного списка: `useActiveWorkspace` здесь не
+   * монтируется, потому что он запустил бы полный проход проекции при открытии
+   * списка областей. Правило «ровно одна `PERSONAL` с `READY`» живёт в
+   * `personalWorkspaceCandidateId`, а сам резолв — в чистых функциях среза.
+   */
+  const candidates = useMemo(() => workspaceCandidates(list.rows), [list.rows]);
+  const personalWorkspaceId = useMemo(
+    () => personalWorkspaceCandidateId(candidates),
+    [candidates],
+  );
+  const selectedId = selection === null ? null : selection.workspaceId;
+  const active = useMemo(
+    () =>
+      resolveActiveWorkspace({
+        selection: selectedId,
+        personalWorkspaceId,
+        workspaces: candidates,
+      }),
+    [selectedId, personalWorkspaceId, candidates],
+  );
+
+  const view = workspacesScreenState({ list, form: create, formOpen, active });
+
+  /**
+   * Снятие мёртвого выбора (E8-S6, AC3).
+   *
+   * Решает тот же резолвер, применяет хранилище, а условие — авторитетность
+   * списка: после `loading`/`error`/`unsupported` о доступности области не
+   * известно ничего, и стирать по ним выбор значило бы терять его при каждом
+   * открытии экрана. `ready`/`empty` — полный прочитанный ответ сервера.
+   */
+  const listPhase = list.phase;
+  useEffect(() => {
+    if (listPhase !== 'ready' && listPhase !== 'empty') {
+      return;
+    }
+
+    reconcileWorkspaceSelection({
+      selection: selectedId,
+      personalWorkspaceId,
+      workspaces: candidates,
+    });
+  }, [listPhase, selectedId, personalWorkspaceId, candidates]);
+
+  /** Выбор активной области — единственное действие строки (E8-S6, AC1). */
+  const activate = useCallback((target: WorkspaceSelection) => {
+    selectWorkspace(target);
+  }, []);
 
   // Успешное создание перечитывает список **запросом** (AC2): локальной
   // вставки строки нет, иначе роль и `lifecycle` пришли бы из догадки.
@@ -238,47 +305,83 @@ export function WorkspacesPage() {
               <Text variant="caption" tone="muted">
                 {`${TEXTS.personalCountLabel}: ${view.personalCount} · ${TEXTS.sharedCountLabel}: ${view.sharedCount}`}
               </Text>
-              {view.rows.map((row) => (
-                <Box
-                  key={row.id}
-                  padding="sm"
-                  radius="md"
-                  border="subtle"
-                  background="surface"
-                  gap="sm"
-                  testID={row.testID}
-                >
-                  <Box className="flex-row justify-between items-center" gap="sm" testID={IDS.row}>
-                    <Text variant="label">{row.name}</Text>
-                    <Box className="flex-row items-center" gap="sm">
-                      <Text variant="caption" tone="muted">
-                        {row.kindLabel}
-                      </Text>
-                      <Text variant="caption" tone="accent" testID={IDS.roleBadge}>
-                        {row.roleLabel}
-                      </Text>
+              {view.rows.map((row) => {
+                // Локальная константа, а не свойство в замыкании: разметка не
+                // должна получать `null` там, где действие показано.
+                const target = row.activate;
+
+                return (
+                  <Box
+                    key={row.id}
+                    padding="sm"
+                    radius="md"
+                    border="subtle"
+                    background="surface"
+                    gap="sm"
+                    testID={row.testID}
+                  >
+                    <Box className="flex-row justify-between items-center" gap="sm" testID={IDS.row}>
+                      <Text variant="label">{row.name}</Text>
+                      <Box className="flex-row items-center" gap="sm">
+                        <Text variant="caption" tone="muted">
+                          {row.kindLabel}
+                        </Text>
+                        {/* Активная область помечена словом (E8-S6, AC7): видно,
+                            чьи строки читает список заметок. */}
+                        {row.activeBadgeTestID === null ? null : (
+                          <Text
+                            variant="caption"
+                            tone="accent"
+                            testID={row.activeBadgeTestID}
+                          >
+                            {TEXTS.activeBadge}
+                          </Text>
+                        )}
+                        <Text variant="caption" tone="accent" testID={IDS.roleBadge}>
+                          {row.roleLabel}
+                        </Text>
+                      </Box>
                     </Box>
+                    {/* Действие строки (E8-S6, AC6): «сделать активным» — не
+                        действие над областью, а фильтр чтения, поэтому оно есть и
+                        у личной, и у общей области с ролью участника. У
+                        `DELETING`/`TOMBSTONED` его нет: модель не даёт
+                        `canCreateNotes`, и выбирать там нечего. */}
+                    {target === null ? null : (
+                      <Box className="flex-row justify-end">
+                        <Button
+                          size="sm"
+                          onPress={() => {
+                            activate(target);
+                          }}
+                          testID={row.activateTestID ?? undefined}
+                          accessibilityLabel="Сделать область активной"
+                        >
+                          {row.activateLabel ?? TEXTS.activate}
+                        </Button>
+                      </Box>
+                    )}
+                    {/* Вход в настройки области (E8-S2, AC9): переименование,
+                        удаление и восстановление живут на отдельном экране. У
+                        личной области входа нет — действия для неё не существует,
+                        а не «спрятано» (AD-10). */}
+                    {row.settingsTestID === null ? null : (
+                      <Box className="flex-row justify-end">
+                        <Button
+                          size="sm"
+                          onPress={() => {
+                            router.push(`/workspace/${row.id}`);
+                          }}
+                          testID={row.settingsTestID}
+                          accessibilityLabel="Настройки рабочей области"
+                        >
+                          {row.settingsLabel}
+                        </Button>
+                      </Box>
+                    )}
                   </Box>
-                  {/* Вход в настройки области (E8-S2, AC9): переименование,
-                      удаление и восстановление живут на отдельном экране. У
-                      личной области входа нет — действия для неё не существует,
-                      а не «спрятано» (AD-10). */}
-                  {row.settingsTestID === null ? null : (
-                    <Box className="flex-row justify-end">
-                      <Button
-                        size="sm"
-                        onPress={() => {
-                          router.push(`/workspace/${row.id}`);
-                        }}
-                        testID={row.settingsTestID}
-                        accessibilityLabel="Настройки рабочей области"
-                      >
-                        {row.settingsLabel}
-                      </Button>
-                    </Box>
-                  )}
-                </Box>
-              ))}
+                );
+              })}
             </Box>
           )}
         </Box>

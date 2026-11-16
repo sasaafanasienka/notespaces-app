@@ -4,11 +4,13 @@ import type { NoteSyncState, NotesListFailureKind, NotesListStatus } from '@/ent
 import type { SessionState } from '@/entities/session';
 import type { ActiveWorkspaceStatus } from '@/entities/workspace';
 import {
+  NOTES_LIST_ACTIVE_WORKSPACE_TEXTS,
   NOTES_LIST_MIN_SKELETONS,
   NOTES_LIST_RESTART_MESSAGE,
   NOTES_LIST_RESTART_TITLE,
   formatNotesSyncStatus,
   resolveConflictSheet,
+  resolveNotesActiveWorkspace,
   resolveNotesListScreen,
   resolveRowPress,
   toConflictSheetConflict,
@@ -600,5 +602,56 @@ describe('корзина: режим экрана (E6-S8, AC6; AD-46)', () => {
   it('обычный режим остался READY-списком', () => {
     expect(resolveNotesListScreen({ ...base, listStatus: 'empty' }).kind).toBe('empty');
     expect(resolveNotesListScreen({ ...base, listStatus: 'ready' }).kind).toBe('list');
+  });
+});
+describe('заголовок активного workspace (E8-S6, AC1, AC7)', () => {
+  it('без активного workspace строки нет: экран покажет своё состояние', () => {
+    expect(resolveNotesActiveWorkspace(null)).toEqual({
+      visible: false,
+      caption: null,
+      label: null,
+    });
+  });
+
+  it('выбранная общая область подписывается своим именем (AC1)', () => {
+    const view = resolveNotesActiveWorkspace({
+      id: '01JSHAREDA0000000000000001',
+      name: 'Дача',
+      kind: 'SHARED',
+      source: 'selection',
+    });
+
+    expect(view.visible).toBe(true);
+    expect(view.caption).toBe(NOTES_LIST_ACTIVE_WORKSPACE_TEXTS.caption);
+    expect(view.label).toBe('Дача');
+  });
+
+  it('имя личной области, выбранной пользователем, тоже показывается', () => {
+    const view = resolveNotesActiveWorkspace({
+      id: '01JPERSONAL000000000000001',
+      name: 'Мои заметки',
+      kind: 'PERSONAL',
+      source: 'selection',
+    });
+
+    expect(view.label).toBe('Мои заметки');
+  });
+
+  it('неизвестное имя не выдумывается: подпись называет вид (AC7)', () => {
+    const personal = resolveNotesActiveWorkspace({
+      id: '01JPERSONAL000000000000001',
+      name: null,
+      kind: 'PERSONAL',
+      source: 'personal',
+    });
+    const shared = resolveNotesActiveWorkspace({
+      id: '01JSHAREDA0000000000000001',
+      name: null,
+      kind: 'SHARED',
+      source: 'personal',
+    });
+
+    expect(personal.label).toBe(NOTES_LIST_ACTIVE_WORKSPACE_TEXTS.personal);
+    expect(shared.label).toBe(NOTES_LIST_ACTIVE_WORKSPACE_TEXTS.shared);
   });
 });

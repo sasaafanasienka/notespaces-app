@@ -2,12 +2,18 @@
  * Публичный API среза `entities/workspace` (E2-S3, E8-S1; AD-10, AD-11, AD-38,
  * AD-50, AD-51).
  *
- * Срез отвечает на два вопроса и не смешивает их:
+ * Срез отвечает на три вопроса и не смешивает их:
  * - «в каком workspace живут заметки этого пользователя и можно ли их читать» —
  *   `useActiveWorkspace` и движок проекции (E2-S3);
  * - «какие workspace'и вообще доступны, что в них можно делать и как создать
  *   общую область» — `useWorkspaceList`, `useCreateWorkspace`,
- *   `workspaceCapabilities` (E8-S1).
+ *   `workspaceCapabilities` (E8-S1);
+ * - «какой workspace выбрал пользователь» — `useWorkspaceSelection` и
+ *   `resolveActiveWorkspace` (E8-S6).
+ *
+ * Выбор — эфемерное состояние процесса (AD-41), а не серверные данные: его нет
+ * ни в SQLite, ни в `ProjectionSnapshot`, и переключение ничего не сбрасывает
+ * (AD-24, AD-37).
  *
  * Движки (`shared/lib/sync`, `shared/api`) остаются внутренними: страница не
  * имеет права импортировать `shared/lib` (Steiger `local/pages-no-shared-lib`), а
@@ -26,6 +32,26 @@ export {
   toActiveWorkspaceView,
 } from './model/activeWorkspaceState';
 export type { ToActiveWorkspaceViewInput } from './model/activeWorkspaceState';
+export {
+  getWorkspaceSelection,
+  resetWorkspaceSelection,
+  selectWorkspace,
+  subscribeWorkspaceSelection,
+  type WorkspaceSelection,
+} from './model/activeWorkspaceSelection';
+export {
+  knownWorkspaceCandidates,
+  personalWorkspaceCandidateId,
+  reconcileWorkspaceSelection,
+  resolveActiveWorkspace,
+  workspaceCandidates,
+  type ActiveWorkspace,
+  type ActiveWorkspaceCandidate,
+  type ActiveWorkspaceKind,
+  type ActiveWorkspaceLifecycle,
+  type ResolveActiveWorkspaceInput,
+} from './model/activeWorkspaceResolve';
+export { useWorkspaceSelection } from './model/useWorkspaceSelection';
 export { getProjectionRefresher, resetProjectionRefresher } from './model/projection';
 export { deviceAppState } from './model/deviceAppState';
 export { useActiveWorkspace } from './model/useActiveWorkspace';

@@ -62,6 +62,15 @@ export interface WorkspaceRow {
   readonly name: string;
   readonly kind: 'personal' | 'shared';
   readonly role: 'owner' | 'member';
+  /**
+   * Жизненный цикл области из контракта (E8-S6, AC3, AC6).
+   *
+   * Нужен выбору активного workspace: правило «выбранный должен быть `READY`»
+   * проверяется состоянием, а не правом. Значение сюда доходит только
+   * провалидированным: незнакомый `lifecycle` превращает весь список в
+   * `Unsupported` и строк не создаёт (AD-38).
+   */
+  readonly lifecycle: 'READY' | 'DELETING' | 'TOMBSTONED';
   readonly capabilities: WorkspaceCapabilities;
 }
 
@@ -244,6 +253,9 @@ export function buildWorkspaceListState(input: WorkspaceListInput): WorkspaceLis
       name: item.name,
       kind: capabilities.kind,
       role: capabilities.role,
+      // Значение уже провалидировано `workspaceCapabilities` выше: незнакомый
+      // `lifecycle` вернул бы `Unsupported` и до строки не дошёл (AD-38).
+      lifecycle: item.lifecycle,
       capabilities,
     });
   }

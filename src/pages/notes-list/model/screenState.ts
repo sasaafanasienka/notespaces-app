@@ -30,7 +30,7 @@ import type {
   NotesListStatus,
 } from '@/entities/note';
 import type { SessionState } from '@/entities/session';
-import type { ActiveWorkspaceStatus } from '@/entities/workspace';
+import type { ActiveWorkspace, ActiveWorkspaceStatus } from '@/entities/workspace';
 import type { ConflictSheetConflict } from '@/widgets/conflict-sheet';
 
 /**
@@ -237,6 +237,73 @@ export function resolveNotesListScreen(input: NotesListScreenInput): NotesListSc
   }
 
   return { ...base, kind: 'list', canRetry: false };
+}
+
+/*
+ * Активный workspace на экране списка (E8-S6, AC1, AC7; AD-24, AD-41, AD-50).
+ *
+ * Решения принимаются здесь, а не в JSX: рендерера в стеке нет, поэтому «что
+ * подписать» и «показывать ли строку заголовка» обязаны проверяться без экрана.
+ * Порядок состояний `resolveNotesListScreen` этой секцией не трогается: активный
+ * workspace — не новое состояние экрана, а данные, которые он показывает поверх
+ * уже существующих.
+ */
+
+/**
+ * Подписи заголовка активного workspace (AC1, AC7).
+ *
+ * «Активная область» — название строки, «Личная»/«Общая» — подпись вида, пока имя
+ * неизвестно. Имя личной области в SQLite не хранится (AD-25), а отдельного
+ * чтения ради подписи на экране заметок нет: пока пользователь не выбрал область
+ * в списке, заголовок называет вид, а не выдуманное имя.
+ */
+export const NOTES_LIST_ACTIVE_WORKSPACE_TEXTS = {
+  caption: 'Активная область',
+  personal: 'Личная',
+  shared: 'Общая',
+} as const;
+
+/**
+ * Что показывает заголовок активного workspace (AC1, AC7).
+ *
+ * Размеченное объединение, а не три `null`-поля: `visible: false` означает, что
+ * рисовать нечего, и в этой ветке подписей нет вовсе — разметка не решает, что
+ * подставить вместо пустой строки.
+ */
+export type NotesActiveWorkspaceView =
+  | {
+      readonly visible: false;
+      readonly caption: null;
+      readonly label: null;
+    }
+  | {
+      readonly visible: true;
+      readonly caption: string;
+      readonly label: string;
+    };
+
+/**
+ * Решает, что подписать в заголовке (AC1, AC7).
+ *
+ * `active === null` — workspace не определён: строку не рисуем, экран покажет своё
+ * существующее состояние (`notes-list-workspace-missing`, AC8).
+ */
+export function resolveNotesActiveWorkspace(
+  active: ActiveWorkspace | null,
+): NotesActiveWorkspaceView {
+  if (active === null) {
+    return { visible: false, caption: null, label: null };
+  }
+
+  return {
+    visible: true,
+    caption: NOTES_LIST_ACTIVE_WORKSPACE_TEXTS.caption,
+    label:
+      active.name ??
+      (active.kind === 'PERSONAL'
+        ? NOTES_LIST_ACTIVE_WORKSPACE_TEXTS.personal
+        : NOTES_LIST_ACTIVE_WORKSPACE_TEXTS.shared),
+  };
 }
 
 /*

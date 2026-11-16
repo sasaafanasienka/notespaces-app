@@ -15,7 +15,12 @@ import {
   type NotesListMode,
 } from '@/entities/note';
 import { SessionNotice, sessionAuth, useSession } from '@/entities/session';
-import { useActiveWorkspace } from '@/entities/workspace';
+import {
+  knownWorkspaceCandidates,
+  resolveActiveWorkspace,
+  useActiveWorkspace,
+  useWorkspaceSelection,
+} from '@/entities/workspace';
 import { SignOutButton } from '@/features/auth';
 import { CreateNoteButton } from '@/features/create-note';
 import { DeleteNoteButton, RestoreNoteButton, trashItemView } from '@/features/delete-note';
@@ -27,6 +32,7 @@ import {
   NOTES_LIST_RESTART_TITLE,
   formatNotesSyncStatus,
   resolveConflictSheet,
+  resolveNotesActiveWorkspace,
   resolveNotesListScreen,
   resolveRowPress,
   toConflictSheetConflict,
@@ -52,6 +58,12 @@ import { NotesListError } from './NotesListError';
  * сессии. Экран рисуется из SQLite (AD-24), поэтому корзина в `DEGRADED` — не
  * ошибка, а данные с баннером.
  *
+ * Активный workspace (E8-S6) — фильтр этого чтения: страница получает его из
+ * `resolveActiveWorkspace` и передаёт его `workspace_id` в `useNotesList`,
+ * `useNoteContentPrefetch` и создание заметки. Переключение не сбрасывает ни
+ * курсор, ни очередь, ни строки: чистка сессии и сброс движка проекции здесь не
+ * вызываются вовсе (AD-24, AD-37).
+ *
  * Состояния (E6-S8, AC6) решает чистое ядро `model/screenState.ts`, а не JSX:
  * `trash-empty` — состояние, а не ошибка, а `testID`-контракт
  * (`notes-trash-open`, `notes-trash-list`, `note-restore`, `notes-trash-empty`)
@@ -70,6 +82,8 @@ const LOAD_MORE_SKELETON_COUNT = 3;
  */
 const NOTES_TRASH_OPEN_TEST_ID = 'notes-trash-open';
 const NOTES_WORKSPACES_OPEN_TEST_ID = 'notes-workspaces-open';
+const NOTES_ACTIVE_WORKSPACE_TEST_ID = 'notes-active-workspace';
+const NOTES_ACTIVE_WORKSPACE_LABEL_TEST_ID = 'notes-active-workspace-label';
 const NOTES_TRASH_LIST_TEST_ID = 'notes-trash-list';
 const NOTES_TRASH_EMPTY_TEST_ID = 'notes-trash-empty';
 const NOTE_RESTORE_TEST_ID = 'note-restore';
@@ -143,6 +157,45 @@ export function NotesListPage() {
   });
 
   /**
+   * Активный workspace — выбор пользователя, а не следствие резолва (E8-S6, AC1,
+   * AC3, AC5).
+   *
+   * Кандидаты — то, что экран действительно знает без второго онлайн-чтения:
+   * личная область из проекции и сделанный в этом процессе выбор. Правило
+   * «выбор → PERSONAL → `null`» живёт в `resolveActiveWorkspace`; страница не
+   * решает его повторно и никогда не берёт «первую из списка».
+   *
+   * Переключение — фильтр чтения: здесь меняется только `workspaceId`, который
+   * получает `useNotesList`, поэтому ни курсор, ни очередь, ни строки не трогаются
+   * (AD-24, AD-37).
+   */
+  const selection = useWorkspaceSelection();
+  const active = useMemo(
+    () =>
+      resolveActiveWorkspace({
+        selection: selection === null ? null : selection.workspaceId,
+        personalWorkspaceId: workspace.workspaceId,
+        workspaces: knownWorkspaceCandidates({
+          personalWorkspaceId: workspace.workspaceId,
+          selection,
+        }),
+      }),
+    [selection, workspace.workspaceId],
+  );
+  const activeWorkspaceId = active === null ? null : active.id;
+  const activeHeader = useMemo(() => resolveNotesActiveWorkspace(active), [active]);
+
+  /**
+   * Состояние резолва workspace для экрана (E8-S6, AC8).
+   *
+   * `workspace-missing` означает «workspace не определён», а не «ничего не
+   * выбрано»: если активный workspace известен, он определён, даже когда личный
+   * не резолвится (например, `WORKSPACE_AMBIGUOUS` при явно выбранной общей
+   * области — выбирать тогда есть что).
+   */
+  const workspaceStatus = active === null ? workspace.status : 'ready';
+
+  /**
    * Снимок синхронизации и открытый лист конфликта (E6-S6, AC5–AC7; E6-S7, AC3).
    *
    * Снимок приходит из публичного API `entities/note`, а не из движка: страница не
@@ -190,12 +243,13 @@ export function NotesListPage() {
   }, [bumpLocalRevision]);
 
   /**
-   * Вход в список рабочих областей (E8-S1, AC8).
+   * Вход в список рабочих областей (E8-S1, AC8; E8-S6, AC1).
    *
    * Отдельный маршрут, а не режим этого экрана: список областей — второе
    * онлайн-чтение, и смешивать его с read-моделью SQLite значило бы завести
-   * второй путь данных. Активный workspace при возврате не меняется — выбор
-   * области в нём — E8-S6.
+   * второй путь данных. Выбор активной области живёт на том экране, но это не
+   * lifecycle: возврат с него не перечитывает и не чистит ничего — меняется
+   * только фильтр списка (E8-S6, AC2).
    */
   const openWorkspaces = useCallback(() => {
     router.push('/workspaces');
@@ -203,7 +257,7 @@ export function NotesListPage() {
 
   const { rows, drafts, status, hasMore, loadingMore, error, failureKind, total, loadMore, retry } =
     useNotesList({
-      workspaceId: workspace.workspaceId,
+      workspaceId: activeWorkspaceId,
       mode,
       // Рост версии проекции перезапускает чтение: после входа и после pull
       // строки появляются уже после того, как список прочитал пустую базу, а
@@ -289,7 +343,7 @@ export function NotesListPage() {
   // корзине префетча нет вовсе: `TOMBSTONED` не показывается в обычном списке и
   // не попадает в его окно (E6-S8, AC7).
   const prefetch = useNoteContentPrefetch(mode === 'list' ? visibleIds : [], {
-    workspaceId: workspace.workspaceId,
+    workspaceId: activeWorkspaceId,
     auth: sessionAuth,
     enabled: session.state === 'AUTHENTICATED',
     revision: workspace.revision,
@@ -301,13 +355,13 @@ export function NotesListPage() {
       resolveNotesListScreen({
         restoring: session.restoring,
         sessionState: session.state,
-        workspaceStatus: workspace.status,
+        workspaceStatus,
         listStatus: status,
         // Вид отказа решает, есть ли у экрана повтор (E3H-S4, AC2).
         listFailureKind: failureKind,
         mode,
       }),
-    [session.restoring, session.state, workspace.status, status, failureKind, mode],
+    [session.restoring, session.state, workspaceStatus, status, failureKind, mode],
   );
 
   /**
@@ -489,6 +543,24 @@ export function NotesListPage() {
             {totalLabel}
           </Text>
         </Box>
+        {/* Активный workspace (E8-S6, AC1, AC7): видно, чьи строки читает
+            список. Подпись и её наличие решает `resolveNotesActiveWorkspace`;
+            когда workspace не определён, строки нет — экран покажет своё
+            существующее состояние `notes-list-workspace-missing`. */}
+        {activeHeader.visible ? (
+          <Box
+            className="flex-row items-center"
+            gap="sm"
+            testID={NOTES_ACTIVE_WORKSPACE_TEST_ID}
+          >
+            <Text variant="caption" tone="muted">
+              {activeHeader.caption}
+            </Text>
+            <Text variant="label" testID={NOTES_ACTIVE_WORKSPACE_LABEL_TEST_ID}>
+              {activeHeader.label}
+            </Text>
+          </Box>
+        ) : null}
         {/* Явный выход живёт в `features/auth` (AC4): только `AUTHENTICATED`/
             `DEGRADED`, потому что в `REJECTED`/`LOGGED_OUT` экран уже на входе.
             Отдельная строка — чтобы подтверждение не сжимало заголовок. */}
@@ -517,7 +589,7 @@ export function NotesListPage() {
             </Text>
           ) : (
             <CreateNoteButton
-              workspaceId={workspace.workspaceId}
+              workspaceId={activeWorkspaceId}
               onCreated={bumpLocalRevision}
             />
           )}

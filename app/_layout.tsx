@@ -9,6 +9,7 @@ import { useNotesSync } from '@/entities/note';
 import { sessionAuth, useSession, useSessionBootstrap } from '@/entities/session';
 import {
   resetProjectionRefresher,
+  resetWorkspaceSelection,
   shouldResetProjection,
 } from '@/entities/workspace';
 import { Box, Screen, Skeleton, Text } from '@/shared/ui';
@@ -67,6 +68,12 @@ function SessionRestoringScreen() {
  * Сброс идемпотентен и не касается строк: данные чистит `signOut` отдельным
  * wipe (E2-S2). Здесь забываются только `workspaceId`, снимок и поколение.
  *
+ * С E8-S6 здесь же забывается выбор активного workspace. Именно здесь, а не на
+ * переключении: выбор — состояние процесса, и пережить смену пользователя он не
+ * может (AD-37), но и теряться при смене области не должен (AC2, AC4). Проекция
+ * и выбор забываются вместе ровно потому, что оба отвечают на один вопрос «в
+ * каком workspace живут заметки этого пользователя».
+ *
  * Движок страхует себя сам: смена `epoch` в `refresh()` забывает состояние даже
  * если этот наблюдатель почему-то не сработал (см.
  * `shared/lib/sync/projection.ts`).
@@ -83,6 +90,7 @@ function ProjectionSessionScope() {
     // аккаунтом: поэтому сбрасываем и по состоянию, в котором сессии нет.
     if (epochChanged || shouldResetProjection(state)) {
       resetProjectionRefresher();
+      resetWorkspaceSelection();
     }
   }, [state, epoch]);
 
