@@ -22,7 +22,14 @@
  *   read-only (FR11, UX-DR4): полоски нет, потому что «схема не поддерживается»
  *   здесь было бы неправдой.
  *
- * Функция тотальна (AD-38): неизвестный тип заметки — отказ, а не «попробуем».
+ * С E9-S2 здесь живёт **второй** предикат — `resolveChecklistEditability`. Он
+ * отвечает на другой вопрос («можно ли править пункты чек-листа») и не меняет
+ * ответ первого: `TEXT`-редактор на чек-листе по-прежнему не включается, а
+ * чек-лист получает свои действия без WebView (AD-27). Две функции с одним
+ * словарём причин — не второй источник правды, а два разных гейта одного правила
+ * «схема известна».
+ *
+ * Функции тотальны (AD-38): неизвестный тип заметки — отказ, а не «попробуем».
  */
 
 import { DOCUMENT_SCHEMA_VERSION } from './schema';
@@ -61,6 +68,44 @@ export type NoteEditability =
  */
 export function resolveNoteEditability(input: NoteEditabilityInput): NoteEditability {
   if (input.noteType !== 'TEXT') {
+    return { editable: false, reason: 'NOTE_TYPE_UNSUPPORTED' };
+  }
+
+  if (input.schemaVersion !== DOCUMENT_SCHEMA_VERSION) {
+    return { editable: false, reason: 'SCHEMA_UNSUPPORTED' };
+  }
+
+  return { editable: true, reason: null };
+}
+
+/** Вход второго предиката: тот же состав, что у `TEXT`-редактора (AD-43). */
+export interface ChecklistEditabilityInput {
+  /** `notes.type`; править пункты можно только у `CHECKLIST`. */
+  readonly noteType: string;
+  /** `meta.schemaVersion` открытого документа или `null` (документ вне схемы). */
+  readonly schemaVersion: number | null;
+}
+
+/** Решение для чек-листа: дискриминировано по `editable`, как у `TEXT`. */
+export type ChecklistEditability = NoteEditability;
+
+/**
+ * Второй предикат — для чек-листа (E9-S2, AC1, AC5; AD-43, AD-50).
+ *
+ * Почему не ослаблен первый. `resolveNoteEditability` отвечает на вопрос «включать
+ * ли `TEXT`-редактор», и для чек-листа верный ответ — «нет» (`NOTE_TYPE_UNSUPPORTED`):
+ * редактор чек-листа нативный, WebView в нём не участвует (AD-27). Если бы предикат
+ * начал пускать чек-лист, страница получила бы WebView с `TEXT`-схемой и потеряла
+ * бы пункты. Поэтому вопрос «можно ли править пункты» задаётся отдельно, тем же
+ * составом входа и тем же словарём причин: неизвестная схема — `SCHEMA_UNSUPPORTED`
+ * (существующая полоска read-only), не чек-лист — `NOTE_TYPE_UNSUPPORTED`.
+ *
+ * Функция тотальна (AD-38): `null` вместо версии — отказ, а не «попробуем».
+ */
+export function resolveChecklistEditability(
+  input: ChecklistEditabilityInput,
+): ChecklistEditability {
+  if (input.noteType !== 'CHECKLIST') {
     return { editable: false, reason: 'NOTE_TYPE_UNSUPPORTED' };
   }
 

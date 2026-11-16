@@ -22,6 +22,8 @@
  *    (`canRetry`). Это не тот же экран, что `unavailable`;
  * 5. `loading` — контента ещё нет и он читается;
  * 6. документ открыт — контент; пустой заголовок скрывается, тело остаётся (AC3).
+ *    У `CHECKLIST` — вид `checklist`: строки пунктов, своё пустое состояние и те же
+ *    полоски предела/read-only (E9-S2, AC1, AC5).
  *
  * `unavailable` сильнее `error` и сильнее наличия документа: причина
  * терминальна, и показывать её как «повторите» значило бы обещать то, чего не
@@ -79,6 +81,14 @@ export type NoteViewKind =
   | 'loading'
   /** Документ открыт: заголовок и тело. */
   | 'content'
+  /**
+   * Документ открыт, но это чек-лист: строки пунктов вместо тела (E9-S2, AC1).
+   *
+   * Отдельный вид, а не «read-only `content`»: у чек-листа нет блоков тела, зато
+   * есть строки, пустое состояние и свои действия. Полоска предела и полоска
+   * read-only при этом те же самые (не второй текст и не второй экран).
+   */
+  | 'checklist'
   /** Отказ с повтором: сеть, `429`/`503`, офлайн без контента. */
   | 'error'
   /** Терминально: контент не загружен, повтора нет. */
@@ -125,6 +135,22 @@ export interface NoteViewInput {
    * нативный read-only чек-листа — штатное состояние, а не поломка.
    */
   readonly readOnlyReason: NoteEditabilityReason | null;
+  /**
+   * `notes.type` открытой заметки (E9-S2, AC1).
+   *
+   * По нему видно, что документ — чек-лист: тогда экран рисует строки пунктов, а
+   * не тело (`body`). Чек-лист не становится «недоделанным `TEXT`»: у него свой
+   * вид и свой предикат правки, а `TEXT`-редактор на нём не включается.
+   */
+  readonly noteType: string;
+  /**
+   * Почему правка пунктов чек-листа выключена (E9-S2, AC5).
+   *
+   * `SCHEMA_UNSUPPORTED` даёт ту же полоску read-only, что и `TEXT`-редактор:
+   * словарь причин один, второй текст не заводится. Читается только у вида
+   * `checklist`.
+   */
+  readonly checklistReadOnlyReason: NoteEditabilityReason | null;
   /**
    * В теле есть хотя бы один блок.
    *
@@ -284,6 +310,30 @@ export function resolveNoteView(input: NoteViewInput): NoteView {
   }
 
   if (input.phase === 'ready' && input.hasDocument) {
+    // Чек-лист — свой вид (E9-S2, AC1, AC5). Проверка стоит до вида `content`:
+    // иначе документ чек-листа попал бы в ветку нативного read-only с пустым
+    // телом («Заметка пуста») вместо строк пунктов.
+    if (input.noteType === 'CHECKLIST') {
+      return {
+        ...base,
+        kind: 'checklist',
+        // Заголовок показывает то же, что и раньше: пустой скрывается (AC3).
+        // Правило заголовка чек-листа и его единственный писатель — S4.
+        showTitle: input.hasTitle,
+        // Предел и read-only — те же полоски, что у `TEXT`: второй не заводится
+        // (E3H-S3, AC2; E4-S4, AC1; UX-DR3).
+        documentLimitText:
+          input.documentLimit === null ? null : describeDocumentLimit(input.documentLimit),
+        readOnlyText:
+          input.checklistReadOnlyReason === 'SCHEMA_UNSUPPORTED'
+            ? describeUnavailableReason('SCHEMA_UNSUPPORTED')
+            : null,
+        // «Заметка пуста» — текст тела, а у чек-листа своё состояние
+        // «Пунктов пока нет» с действием (AC1): второй пустой экран не нужен.
+        showEmptyNote: false,
+      };
+    }
+
     return {
       ...base,
       kind: 'content',

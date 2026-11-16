@@ -1,0 +1,651 @@
+/**
+ * Порт сессии и действия чек-листа на настоящем `Y.Doc` и настоящей SQLite
+ * (E9-S2, AC1–AC5; AD-5, AD-27, AD-34, AD-38, AD-43, AD-50).
+ *
+ * Почему так, а не через рендер. Рендерера в закреплённом стеке нет
+ * (`react-test-renderer`/`@testing-library/react-native` отсутствуют), поэтому
+ * доказательство — та же композиция, что вызывает хук: `createChecklistEditor`
+ * поверх порта `readChecklistDocument()` контроллера открытой заметки. Хук —
+ * `useMemo` над этой функцией, поэтому проверено ровно то, что работает.
+ *
+ * Что доказывается:
+ * - строки в порядке документа, пустой текст остаётся строкой, `checked` — из ридера;
+ * - добавление: один пункт (новый ULID, пустой `Y.Text`, `checked = false`) и одна
+ *   строка `yjs_updates`;
+ * - правка текста: тот же `Y.Map`/`Y.Text`, `id`/`checked`/порядок прежние, diff
+ *   без удаления (префикс и суффикс не переписываются), `notes.title` не пишется;
+ * - удаление: ровно один пункт, порядок сохранён, `acked = 0`, удалённый `id` не
+ *   возвращается на документе, собранном `snapshot + tail`;
+ * - `schemaVersion = 2`: правка выключена, ноль строк, ноль кадров, документ
+ *   байт-в-байт прежний;
+ * - документ вне v1: типизированный отказ чтения кодом как есть и read-only;
+ * - закрытая сессия: отказ до записи.
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
+
+import { PROTOCOL_LIMITS } from '@/protocol/limits';
+import {
+  DOCUMENT_SCHEMA_VERSION,
+  commitChecklistMutation,
+  insertItem,
+  readChecklistItemsWithChecked,
+  resetFenceForTests,
+} from '@/shared/lib/content';
+import type { Db } from '@/shared/lib/storage';
+import { openTestDatabase } from '@/test/database';
+
+import {
+  createNoteSession,
+  type NoteSessionChecklistDocument,
+  type NoteSessionController,
+  type NoteSessionDeps,
+  type NoteSessionNote,
+} from '../noteSession';
+import { createChecklistEditor } from '../useChecklistEditor';
+
+const NOTE_ID = 'note-e9-s2';
+const WORKSPACE_ID = 'workspace-e9-s2';
+const GENERATION = 3;
+const ITEM_A = '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
+const ITEM_B = '01K8E9J6DGNQ4X2ZH4T7W3C5YN';
+const ITEM_C = '01K8E9J6DGNQ4X2ZH4T7W3C5YP';
+
+const NOTE: NoteSessionNote = { noteId: NOTE_ID, noteType: 'CHECKLIST', generation: GENERATION };
+
+/** Документ `CHECKLIST` схемы v1. */
+function checklistDocument(): Y.Doc {
+  const doc = new Y.Doc();
+  const meta = doc.getMap('meta');
+  meta.set('schemaVersion', DOCUMENT_SCHEMA_VERSION);
+  meta.set('noteType', 'CHECKLIST');
+  doc.getText('title');
+  doc.getArray('items');
+
+  return doc;
+}
+
+/** Документ с пунктами, записанными писателем S1. */
+function documentWithItems(items: readonly { id: string; text: string; checked?: boolean }[]): Y.Doc {
+  const doc = checklistDocument();
+
+  doc.transact(() => {
+    for (const item of items) {
+      insertItem(doc.getArray<unknown>('items'), item);
+    }
+  });
+
+  return doc;
+}
+
+function documentBytes(doc: Y.Doc): Uint8Array {
+  return Y.encodeStateAsUpdate(doc);
+}
+
+interface Harness {
+  readonly controller: NoteSessionController;
+  readonly db: Db;
+  readonly doc: Y.Doc;
+  readonly sends: Uint8Array[];
+  readonly port: () => NoteSessionChecklistDocument;
+}
+
+interface HarnessOptions {
+  readonly doc?: Y.Doc;
+  readonly noteType?: string;
+  /** Что отвечает `sendUpdate`; по умолчанию кадр принят. */
+  readonly sendResult?: () => boolean;
+}
+
+async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
+  const db = await openTestDatabase();
+  await db.driver.run(
+    `INSERT INTO notes (id, workspace_id, title, type, lifecycle, note_generation, version, raw_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      NOTE_ID,
+      WORKSPACE_ID,
+      null,
+      'CHECKLIST',
+      'READY',
+      GENERATION,
+      1,
+      JSON.stringify({ id: NOTE_ID, type: 'CHECKLIST' }),
+      '2026-11-16T00:00:00.000Z',
+    ],
+  );
+
+  const doc = options.doc ?? checklistDocument();
+  const sends: Uint8Array[] = [];
+  const note = { ...NOTE, noteType: options.noteType ?? 'CHECKLIST' };
+
+  const deps: NoteSessionDeps = {
+    readNote: async () => note,
+    readAvailability: async () => ({ state: 'loaded', reason: null }),
+    openDocument: async () => doc,
+    receiveUpdate: async () => undefined,
+    recordDurableStateVector: () => undefined,
+    commitLocalUpdate: async () => ({ seq: 1, sent: false }),
+    // Настоящая дверь записи: та же, что в приложении, с тестовой базой.
+    commitChecklistMutation: (input) =>
+      commitChecklistMutation(input, { openDatabase: async () => ({ driver: db.driver }) }),
+    realtime: {
+      open: (input) => ({
+        userId: input.userId,
+        noteId: input.noteId,
+        epoch: input.getEpoch(),
+        generation: GENERATION,
+        getStatus: () => ({ status: 'connected', attempt: 0, nextDelayMs: null, lastError: null }),
+        subscribeStatus: () => () => undefined,
+        statusListenerCount: 0,
+        getAwareness: () => new Map(),
+        sendUpdate: (update: Uint8Array) => {
+          sends.push(update);
+
+          return options.sendResult?.() ?? true;
+        },
+      }),
+      close: () => undefined,
+    },
+    ticketProvider: {
+      request: async () => ({
+        socketUrl: 'wss://realtime.test/v1/realtime?ticket=test',
+        noteGeneration: GENERATION,
+      }),
+    },
+    getEpoch: () => 1,
+    setOpenNoteId: () => undefined,
+  };
+
+  const controller = createNoteSession(deps);
+
+  await controller.activate({
+    userId: 'u1',
+    noteId: NOTE_ID,
+    epoch: 1,
+    sessionState: 'AUTHENTICATED',
+  });
+
+  return {
+    controller,
+    db,
+    doc,
+    sends,
+    port: () => {
+      const port = controller.readChecklistDocument();
+
+      if (port === null) throw new Error('checklist port is missing');
+
+      return port;
+    },
+  };
+}
+
+/** Метаданные строк хвоста: без байтов, поэтому достаточно одного `SELECT`. */
+interface TailMeta {
+  readonly seq: number;
+  readonly acked: number;
+  readonly quarantined: number;
+}
+
+async function tailRows(db: Db): Promise<readonly TailMeta[]> {
+  return db.driver.getAll<TailMeta>(
+    'SELECT seq, acked, quarantined FROM yjs_updates ORDER BY seq ASC',
+  );
+}
+
+function liveIds(doc: Y.Doc): readonly string[] {
+  return readChecklistItemsWithChecked(doc).map((item) => item.id);
+}
+
+describe('E9-S2: порт чек-листа (AC1)', () => {
+  let harness: Harness | undefined;
+
+  beforeEach(() => {
+    resetFenceForTests();
+  });
+
+  afterEach(async () => {
+    resetFenceForTests();
+    harness?.controller.dispose();
+    await harness?.db.close();
+    harness = undefined;
+  });
+
+  it('отдаёт строки в порядке документа, включая пустой текст и `checked`', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([
+        { id: ITEM_A, text: 'хлеб' },
+        { id: ITEM_B, text: '', checked: true },
+        { id: ITEM_C, text: 'молоко' },
+      ]),
+    });
+
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+
+    expect(editor.state.kind).toBe('items');
+    expect(editor.state.rows.map((row) => row.id)).toEqual([ITEM_A, ITEM_B, ITEM_C]);
+    expect(editor.state.rows[1]?.text).toBe('');
+    expect(editor.state.rows[1]?.checked).toBe(true);
+    expect(editor.state.counts).toEqual({ items: 3, checked: 1 });
+  });
+
+  it('пустой документ — состояние «добавить», а не отказ', async () => {
+    harness = await createHarness();
+
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+
+    expect(editor.state.kind).toBe('items');
+    expect(editor.state.empty).toBe(true);
+    expect(editor.state.canAdd).toBe(true);
+  });
+
+  it('для TEXT-заметки порта нет, а модель — unavailable, а не пустой список', async () => {
+    harness = await createHarness({ noteType: 'TEXT' });
+
+    expect(harness.controller.readChecklistDocument()).toBeNull();
+
+    const editor = createChecklistEditor(null, 'TEXT');
+
+    expect(editor.state.kind).toBe('unavailable');
+    expect(editor.state.canAdd).toBe(false);
+  });
+});
+
+describe('E9-S2: добавление пункта (AC2)', () => {
+  let harness: Harness | undefined;
+
+  beforeEach(() => {
+    resetFenceForTests();
+  });
+
+  afterEach(async () => {
+    resetFenceForTests();
+    harness?.controller.dispose();
+    await harness?.db.close();
+    harness = undefined;
+  });
+
+  it('одно действие — один пункт в конце и одна строка `yjs_updates`', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([{ id: ITEM_A, text: 'хлеб' }]),
+    });
+
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+    const result = await editor.addItem();
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.itemCount).toBe(2);
+    expect(result.seq).not.toBeNull();
+    expect(result.sent).toBe(true);
+    expect(harness.sends).toHaveLength(1);
+
+    const rows = await tailRows(harness.db);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.acked).toBe(0);
+
+    const items = readChecklistItemsWithChecked(harness.doc);
+    const added = items.at(-1);
+
+    expect(items.map((item) => item.id)).toEqual([ITEM_A, added?.id]);
+    // Новый ULID, пустой `Y.Text`, `checked = false`: контрактная форма пункта.
+    expect(added?.id).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+    expect(added?.id).not.toBe(ITEM_A);
+    expect(added?.text).toBe('');
+    expect(added?.checked).toBe(false);
+  });
+
+  it('два нажатия дают два пункта с разными `id` и две строки', async () => {
+    harness = await createHarness();
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+
+    const first = await editor.addItem();
+    const second = await editor.addItem();
+
+    expect(first.ok && second.ok).toBe(true);
+
+    const items = readChecklistItemsWithChecked(harness.doc);
+
+    expect(items).toHaveLength(2);
+    expect(new Set(items.map((item) => item.id)).size).toBe(2);
+    expect(await tailRows(harness.db)).toHaveLength(2);
+  });
+
+  it('без сети пункт добавляется, а строка ждёт соединения (`acked = 0`)', async () => {
+    harness = await createHarness({ sendResult: () => false });
+
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+    const result = await editor.addItem();
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.sent).toBe(false);
+
+    const rows = await tailRows(harness.db);
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.acked).toBe(0);
+    expect(readChecklistItemsWithChecked(harness.doc)).toHaveLength(1);
+  });
+});
+
+describe('E9-S2: правка текста пункта (AC3)', () => {
+  let harness: Harness | undefined;
+
+  beforeEach(() => {
+    resetFenceForTests();
+  });
+
+  afterEach(async () => {
+    resetFenceForTests();
+    harness?.controller.dispose();
+    await harness?.db.close();
+    harness = undefined;
+  });
+
+  it('не пересоздаёт пункт: тот же `Y.Map`/`Y.Text`, `id`/`checked`/порядок прежние', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([
+        { id: ITEM_A, text: 'abc', checked: true },
+        { id: ITEM_B, text: 'второй' },
+      ]),
+    });
+
+    const array = harness.doc.getArray<unknown>('items');
+    const itemBefore = array.get(0) as Y.Map<unknown>;
+    const textBefore = itemBefore.get('text') as Y.Text;
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+
+    const result = await editor.setItemText(ITEM_A, 'abXc');
+
+    expect(result.ok).toBe(true);
+
+    const itemAfter = array.get(0) as Y.Map<unknown>;
+    const textAfter = itemAfter.get('text') as Y.Text;
+
+    // Идентичность объектов — прямое требование AC3.
+    expect(itemAfter).toBe(itemBefore);
+    expect(textAfter).toBe(textBefore);
+    expect(textAfter.toString()).toBe('abXc');
+    expect(itemAfter.get('id')).toBe(ITEM_A);
+    expect(itemAfter.get('checked')).toBe(true);
+    expect(array.length).toBe(2);
+    expect(await tailRows(harness.db)).toHaveLength(1);
+  });
+
+  it('правка одного символа — вставка без удаления: префикс и суффикс целы', async () => {
+    harness = await createHarness({ doc: documentWithItems([{ id: ITEM_A, text: 'abc' }]) });
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+    const vector = Y.encodeStateVector(harness.doc);
+
+    await editor.setItemText(ITEM_A, 'abXc');
+
+    // Апдейт, который дверь записала и отправила, — это и есть разница состояний.
+    const update = Y.encodeStateAsUpdate(harness.doc, vector);
+    const decoded = Y.decodeUpdate(update);
+
+    // Ни одного удаления: текст не переписан целиком, вставлен один символ.
+    expect(decoded.ds.clients.size).toBe(0);
+    expect(readChecklistItemsWithChecked(harness.doc)[0]?.text).toBe('abXc');
+    expect(await tailRows(harness.db)).toHaveLength(1);
+  });
+
+  it('пустой текст не удаляет пункт и не пишет `notes.title`', async () => {
+    harness = await createHarness({ doc: documentWithItems([{ id: ITEM_A, text: 'хлеб' }]) });
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+
+    await editor.setItemText(ITEM_A, '');
+
+    const items = readChecklistItemsWithChecked(harness.doc);
+
+    expect(items).toHaveLength(1);
+    expect(items[0]?.text).toBe('');
+    expect(await tailRows(harness.db)).toHaveLength(1);
+
+    // Заголовок чек-листа — предмет S4: экран его не пишет (AD-26).
+    const rows = await harness.db.driver.getAll<{ title: string | null }>(
+      'SELECT title FROM notes WHERE id = ?',
+      [NOTE_ID],
+    );
+
+    expect(rows[0]?.title).toBeNull();
+  });
+
+  it('правка в то же значение не пишет строку и не создаёт кадр', async () => {
+    harness = await createHarness({ doc: documentWithItems([{ id: ITEM_A, text: 'abc' }]) });
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+
+    const result = await editor.setItemText(ITEM_A, 'abc');
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.seq).toBeNull();
+    expect(result.bytes).toBe(0);
+    expect(await tailRows(harness.db)).toHaveLength(0);
+    expect(harness.sends).toHaveLength(0);
+  });
+});
+
+describe('E9-S2: удаление пункта (AC4)', () => {
+  let harness: Harness | undefined;
+
+  beforeEach(() => {
+    resetFenceForTests();
+  });
+
+  afterEach(async () => {
+    resetFenceForTests();
+    harness?.controller.dispose();
+    await harness?.db.close();
+    harness = undefined;
+  });
+
+  it('исчезает ровно один пункт, порядок остальных и `id` сохранены', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([
+        { id: ITEM_A, text: 'первый' },
+        { id: ITEM_B, text: 'второй' },
+        { id: ITEM_C, text: 'третий' },
+      ]),
+    });
+
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+    const result = await editor.removeItem(ITEM_B);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.itemCount).toBe(2);
+    expect(liveIds(harness.doc)).toEqual([ITEM_A, ITEM_C]);
+
+    const rows = await tailRows(harness.db);
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.acked).toBe(0);
+    expect(result.sent).toBe(true);
+  });
+
+  it('удалённый `id` не возвращается на документе, собранном `snapshot + tail`', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([
+        { id: ITEM_A, text: 'первый' },
+        { id: ITEM_B, text: 'второй' },
+      ]),
+    });
+
+    // Снимок до правок — как `yjs_snapshot` на диске.
+    const snapshot = documentBytes(harness.doc);
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+
+    const vectorBeforeDelete = Y.encodeStateVector(harness.doc);
+    await editor.removeItem(ITEM_B);
+    const deleteUpdate = Y.encodeStateAsUpdate(harness.doc, vectorBeforeDelete);
+
+    const vectorBeforeAdd = Y.encodeStateVector(harness.doc);
+    await editor.addItem();
+    const addUpdate = Y.encodeStateAsUpdate(harness.doc, vectorBeforeAdd);
+
+    // Хвост — те же две строки, что записала дверь (по одной на действие).
+    expect(await tailRows(harness.db)).toHaveLength(2);
+
+    const rebuilt = new Y.Doc();
+
+    Y.applyUpdate(rebuilt, snapshot);
+    Y.applyUpdate(rebuilt, deleteUpdate);
+    Y.applyUpdate(rebuilt, addUpdate);
+
+    const ids = liveIds(rebuilt);
+
+    expect(ids).not.toContain(ITEM_B);
+    expect(ids).toContain(ITEM_A);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+    rebuilt.destroy();
+  });
+});
+
+describe('E9-S2: read-only и отказы (AC5)', () => {
+  let harness: Harness | undefined;
+
+  beforeEach(() => {
+    resetFenceForTests();
+  });
+
+  afterEach(async () => {
+    resetFenceForTests();
+    harness?.controller.dispose();
+    await harness?.db.close();
+    harness = undefined;
+  });
+
+  it('`schemaVersion = 2`: правка выключена, 0 строк, 0 кадров, документ прежний', async () => {
+    const doc = documentWithItems([{ id: ITEM_A, text: 'хлеб' }]);
+    doc.getMap('meta').set('schemaVersion', 2);
+    harness = await createHarness({ doc });
+
+    const before = documentBytes(doc);
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+
+    expect(editor.state.editable).toBe(false);
+    expect(editor.state.readOnlyReason).toBe('SCHEMA_UNSUPPORTED');
+    expect(editor.state.canAdd).toBe(false);
+    expect(editor.state.canEditText).toBe(false);
+    expect(editor.state.canRemove).toBe(false);
+
+    for (const action of [
+      () => editor.addItem(),
+      () => editor.setItemText(ITEM_A, 'другое'),
+      () => editor.removeItem(ITEM_A),
+    ]) {
+      const result = await action();
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.code).toBe('SCHEMA_UNSUPPORTED');
+    }
+
+    expect(await tailRows(harness.db)).toHaveLength(0);
+    expect(harness.sends).toHaveLength(0);
+    expect(documentBytes(doc)).toEqual(before);
+  });
+
+  it('документ вне v1: отказ чтения кодом как есть, правка не пишет', async () => {
+    // Строковый `text` — документ вне схемы v1 (S1, AR1).
+    const doc = checklistDocument();
+    const item = new Y.Map<unknown>();
+    item.set('id', ITEM_A);
+    item.set('text', 'строка вместо Y.Text');
+    item.set('checked', false);
+    doc.getArray('items').push([item]);
+    harness = await createHarness({ doc });
+
+    const before = documentBytes(doc);
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+
+    expect(editor.state.kind).toBe('refused');
+    expect(editor.state.refusalCode).toBe('CHECKLIST_UNSUPPORTED_TEXT');
+    expect(editor.state.refusalText).toBe('CHECKLIST_UNSUPPORTED_TEXT');
+    expect(editor.state.canAdd).toBe(false);
+
+    const result = await editor.addItem();
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe('CHECKLIST_UNSUPPORTED_TEXT');
+
+    expect(await tailRows(harness.db)).toHaveLength(0);
+    expect(harness.sends).toHaveLength(0);
+    expect(documentBytes(doc)).toEqual(before);
+  });
+
+  it('предел документа: отказ `DOCUMENT_TOO_LARGE` без строки и кадра', async () => {
+    harness = await createHarness();
+    const port = harness.port();
+    const editor = createChecklistEditor(port, 'CHECKLIST');
+    const limit = PROTOCOL_LIMITS.maxEncodedDocumentBytes;
+
+    // Мутация, раздувающая документ сверх предела: много пунктов с текстом.
+    const result = await port.applyChecklistMutation((items) => {
+      for (let index = 0; index < 2000; index += 1) {
+        insertItem(items, { text: 'x'.repeat(400) });
+      }
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('DOCUMENT_TOO_LARGE');
+      expect(result.limitBytes).toBe(limit);
+    }
+
+    expect(await tailRows(harness.db)).toHaveLength(0);
+    expect(harness.sends).toHaveLength(0);
+    expect(readChecklistItemsWithChecked(harness.doc)).toHaveLength(0);
+    expect(editor.state.empty).toBe(true);
+  });
+
+  it('закрытая сессия: отказ до записи', async () => {
+    harness = await createHarness();
+    const port = harness.port();
+
+    harness.controller.deactivate();
+
+    const result = await port.applyChecklistMutation((items) => {
+      insertItem(items, { text: 'после закрытия' });
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe('SESSION_CLOSED');
+
+    expect(await tailRows(harness.db)).toHaveLength(0);
+    expect(harness.sends).toHaveLength(0);
+  });
+
+  it('правка, ждавшая очереди, после закрытия сессии не применяется', async () => {
+    harness = await createHarness();
+    const port = harness.port();
+
+    // Обе правки встают в очередь до закрытия, но исполняются после: гейт
+    // перепроверяется в очереди, иначе вторая писала бы в уничтоженный документ.
+    const first = port.applyChecklistMutation((items) => {
+      insertItem(items, { text: 'первая' });
+    });
+    const second = port.applyChecklistMutation((items) => {
+      insertItem(items, { text: 'вторая' });
+    });
+
+    harness.controller.deactivate();
+
+    const results = await Promise.all([first, second]);
+
+    for (const result of results) {
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.code).toBe('SESSION_CLOSED');
+    }
+
+    expect(await tailRows(harness.db)).toHaveLength(0);
+    expect(harness.sends).toHaveLength(0);
+  });
+});

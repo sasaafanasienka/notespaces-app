@@ -22,13 +22,21 @@ import { ScrollView } from 'react-native';
 import { useEffect, useRef } from 'react';
 
 import {
+  ChecklistEditor,
+  ChecklistItemRow,
   EDITOR_WEB_HTML,
   NoteBody,
   NoteConnectionBadge,
   NoteTitle,
+  useChecklistEditor,
   useOpenNote,
 } from '@/entities/note';
 import { sessionAuth, useSession } from '@/entities/session';
+import {
+  AddItemButton,
+  ChecklistItemDeleteButton,
+  ChecklistItemTextInput,
+} from '@/features/edit-checklist';
 import { Box, Button, Screen, Text } from '@/shared/ui';
 import { EditorHost } from '@/widgets/editor-host';
 
@@ -37,6 +45,21 @@ import { resolveNoteView } from '../model/noteViewState';
 import { NoteViewError } from './NoteViewError';
 import { NoteViewLoading } from './NoteViewLoading';
 import { NoteViewUnavailable } from './NoteViewUnavailable';
+
+/**
+ * `testID` действий чек-листа (E9-S2, AC6).
+ *
+ * Словарь живёт здесь, потому что слова страницы — это действия страницы: она
+ * единственная знает, что у строки есть поле текста и кнопка удаления, а у списка —
+ * кнопка добавления. Компоненты получают значения пропсами, литералов в их
+ * разметке нет. `testID` списка, строки и пустого состояния ведёт словарь
+ * `entities/note` (`CHECKLIST_EDITOR_TEST_IDS`) — он и печатается в разметке.
+ */
+const CHECKLIST_ACTION_TEST_IDS = {
+  add: 'note-checklist-item-add',
+  text: 'note-checklist-item-text',
+  remove: 'note-checklist-item-remove',
+} as const;
 
 export type NoteViewPageProps = {
   /** Заметка из маршрута `note/[noteId]` — открытие по id, а не по позиции (AC1). */
@@ -61,6 +84,19 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
     auth: sessionAuth,
   });
 
+  /**
+   * Экран чек-листа (E9-S2, AC1–AC5).
+   *
+   * Хук — тонкая композиция порта сессии и модели: строки, пустое состояние и
+   * доступность действий уже посчитаны чистой функцией, а запись идёт портом в
+   * единственную дверь контентного слоя. Страница не держит документ и не
+   * применяет Yjs-апдейты сама (AD-27, AD-50).
+   */
+  const checklist = useChecklistEditor({
+    document: note.checklist,
+    noteType: note.noteType,
+  });
+
   const view = resolveNoteView({
     restoring: session.restoring,
     sessionState: session.state,
@@ -76,6 +112,10 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
     // (AD-43, AD-50).
     editable: note.editable,
     readOnlyReason: note.readOnlyReason,
+    // Чек-лист решается своим предикатом (E9-S2, AC1, AC5): страница только
+    // передаёт решение дальше, она не читает `meta` и не выводит режим сама.
+    noteType: note.noteType,
+    checklistReadOnlyReason: note.checklistReadOnlyReason,
     hasBlocks: note.blocks.length > 0,
   });
 
@@ -163,49 +203,75 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
         <NoteViewError message={view.errorText ?? 'Не удалось загрузить контент заметки'} onRetry={note.retry} />
       ) : null}
 
+      {/*
+        Чек-лист (E9-S2, AC1–AC5). Строки, пустое состояние и отказ чтения решены
+        `checklistEditorState`, доступность действий — тоже она; страница только
+        собирает разметку и раздаёт `testID` из словарей (AC6). Полоски предела и
+        read-only — те же, что у нативного `TEXT`: второй текст и второй экран не
+        заводятся (UX-DR3, AD-43).
+      */}
+      {view.kind === 'checklist' ? (
+        <ScrollView className="flex-1" testID="note-view-content">
+          <Box padding="md" gap="md">
+            {/*
+              Те же полоски, что у нативного `TEXT`: один компонент, один текст,
+              один `testID` (E3H-S3, AC2; E4-S4, AC1; UX-DR3). Второй полоски и
+              второго текста у чек-листа нет.
+            */}
+            <NoteViewStripes
+              documentLimitText={view.documentLimitText}
+              readOnlyText={view.readOnlyText}
+            />
+            {view.showTitle ? <NoteTitle title={note.title} /> : null}
+            <ChecklistEditor
+              state={checklist.state}
+              footer={
+                <AddItemButton
+                  testID={CHECKLIST_ACTION_TEST_IDS.add}
+                  editor={checklist.state}
+                  onAdd={checklist.addItem}
+                />
+              }
+              renderRow={(row, testID) => (
+                <ChecklistItemRow
+                  key={row.id}
+                  testID={testID}
+                  text={
+                    <ChecklistItemTextInput
+                      testID={CHECKLIST_ACTION_TEST_IDS.text}
+                      value={row.text}
+                      editor={checklist.state}
+                      onCommit={(text) => checklist.setItemText(row.id, text)}
+                    />
+                  }
+                  actions={
+                    <ChecklistItemDeleteButton
+                      testID={CHECKLIST_ACTION_TEST_IDS.remove}
+                      editor={checklist.state}
+                      onRemove={() => checklist.removeItem(row.id)}
+                    />
+                  }
+                />
+              )}
+            />
+          </Box>
+        </ScrollView>
+      ) : null}
+
       {view.kind === 'content' ? (
         note.editor === null || !note.editable ? (
           <ScrollView className="flex-1" testID="note-view-content">
             <Box padding="md" gap="md">
               {/*
-                Предел документа — полоска внутри контента (E3H-S3, AC2): заголовок
-                и тело остаются, вид не меняется, кнопки нет. Причина эфемерная и
-                снимается первым успешно применённым апдейтом.
+                Предел и read-only — полоски внутри контента (E3H-S3, AC2;
+                E4-S4, AC1; UX-DR3): заголовок и тело остаются, вид не меняется,
+                кнопки нет. Один компонент на оба вида — чек-лист и нативный
+                `TEXT`: второго текста и второго `testID` не заводится.
               */}
-              {view.documentLimitText === null ? null : (
-                <Box
-                  padding="sm"
-                  gap="sm"
-                  radius="md"
-                  border="subtle"
-                  background="surface"
-                  testID="note-view-document-too-large"
-                >
-                  <Text variant="caption" tone="muted">
-                    {view.documentLimitText}
-                  </Text>
-                </Box>
-              )}
-              {/*
-                Read-only по схеме — тот же паттерн-полоска внутри контента
-                (E4-S4, AC1; UX-DR3): текст из существующего словаря причин,
-                второго экрана, второй кнопки и второго текста нет. Причина
-                эфемерная: в SQLite она не пишется (AD-41).
-              */}
-              {view.readOnlyText === null ? null : (
-                <Box
-                  padding="sm"
-                  gap="sm"
-                  radius="md"
-                  border="subtle"
-                  background="surface"
-                  testID="note-view-editor-read-only"
-                >
-                  <Text variant="caption" tone="muted">
-                    {view.readOnlyText}
-                  </Text>
-                </Box>
-              )}
+              <NoteViewStripes
+                documentLimitText={view.documentLimitText}
+                readOnlyText={view.readOnlyText}
+              />
               {view.showTitle ? <NoteTitle title={note.title} /> : null}
               <NoteBody blocks={note.blocks} />
               {/*
@@ -231,20 +297,10 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
            * жесты.
            */
           <Box fill padding="md" gap="md" testID="note-view-content">
-            {view.documentLimitText === null ? null : (
-              <Box
-                padding="sm"
-                gap="sm"
-                radius="md"
-                border="subtle"
-                background="surface"
-                testID="note-view-document-too-large"
-              >
-                <Text variant="caption" tone="muted">
-                  {view.documentLimitText}
-                </Text>
-              </Box>
-            )}
+            <NoteViewStripes
+              documentLimitText={view.documentLimitText}
+              readOnlyText={null}
+            />
             {/*
               Полоски read-only здесь нет намеренно: в эту ветку попадает только
               документ с разрешённой правкой, а `editable === false` уводит в
@@ -272,5 +328,60 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
         )
       ) : null}
     </Screen>
+  );
+}
+
+/**
+ * Полоски предела и read-only внутри открытого контента
+ * (E3H-S3, AC2; E4-S4, AC1; UX-DR3; E9-S2, AC5).
+ *
+ * Почему компонент, а не две копии разметки. Полоски нужны трём видам — нативному
+ * `TEXT`, чек-листу и редактору (там только предел) — и раньше были списаны в
+ * каждом месте. Копия означала бы второй `testID`, второй текст и вторую полоску,
+ * которую пользователь увидел бы дважды; поэтому разметка одна, а тексты приходят
+ * из решения (`resolveNoteView`), а не из литералов. Причина эфемерная: в SQLite
+ * она не пишется (AD-41).
+ *
+ * Объявлен после страницы намеренно: страж `src/test/editor/readOnly.test.ts`
+ * проверяет, что полоска стоит **внутри** контента по порядку разметки.
+ */
+function NoteViewStripes({
+  documentLimitText,
+  readOnlyText,
+}: {
+  readonly documentLimitText: string | null;
+  readonly readOnlyText: string | null;
+}) {
+  return (
+    <>
+      {documentLimitText === null ? null : (
+        <Box
+          padding="sm"
+          gap="sm"
+          radius="md"
+          border="subtle"
+          background="surface"
+          testID="note-view-document-too-large"
+        >
+          <Text variant="caption" tone="muted">
+            {documentLimitText}
+          </Text>
+        </Box>
+      )}
+      {readOnlyText === null ? null : (
+        <Box
+          padding="sm"
+          gap="sm"
+          radius="md"
+          border="subtle"
+          background="surface"
+          testID="note-view-editor-read-only"
+        >
+          <Text variant="caption" tone="muted">
+            {readOnlyText}
+          </Text>
+        </Box>
+      )}
+    </>
   );
 }

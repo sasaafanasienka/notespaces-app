@@ -28,6 +28,7 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 
 import { createApiClient, createFetchTransport, type ApiClient, type HttpTransport } from '@/shared/api';
 import {
+  commitChecklistMutation,
   commitLocalUpdate,
   loadNoteContent,
   openNoteDocument,
@@ -52,6 +53,7 @@ import { withFenceGuard } from './ticketFence';
 import {
   createNoteSession,
   type NoteSessionAvailability,
+  type NoteSessionChecklistDocument,
   type NoteSessionNote,
   type NoteSessionState,
   type NoteSessionView,
@@ -117,6 +119,15 @@ export interface OpenNoteResult extends NoteSessionView {
    * неизвестная схема или ещё не открытый документ.
    */
   editor: EditorBridgePort | null;
+  /**
+   * Порт чек-листа или `null`, если здесь его нет (E9-S2, AC1–AC5).
+   *
+   * Страница передаёт его в `useChecklistEditor`: сам срез не импортирует
+   * `Y.Doc` и не пишет в документ (AD-27, AD-50). `null` — заметка не
+   * `CHECKLIST`, документ не открыт или дверь записи не подключена; тогда экран
+   * рисует пункты read-only.
+   */
+  checklist: NoteSessionChecklistDocument | null;
 }
 
 /**
@@ -222,6 +233,14 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
         // мёртвым кодом (AD-5, AD-26, AD-34).
         commitLocalUpdate: async (input) => commitLocalUpdate(input),
 
+        // Дверь записи пунктов чек-листа (E9-S2): та же, что у всего контента —
+        // схема → поколение → предел → `applyUpdate` → `commitLocalUpdate`
+        // (AD-5, AD-34, AD-43). Контроллер не открывает базу сам, поэтому сюда
+        // приходит готовый порт с тем же `openDatabase`, что и у остальных
+        // операций среза (AD-25, AD-50).
+        commitChecklistMutation: async (input) =>
+          commitChecklistMutation(input, { openDatabase }),
+
         realtime: { open: openRealtime, close: closeRealtime },
         // Fence снаружи диагностики (E6-S5, AC3): заметка отозванного workspace
         // получает типизированный `ACCESS_REVOKED` из набора fence'а, и запрос
@@ -281,5 +300,17 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
     [controller, view.hasDocument],
   );
 
-  return { ...view, retry, editor };
+  /**
+   * Порт чек-листа пересоздаётся на каждое изменение документа (E9-S2, AC1).
+   *
+   * `checklistRevision` растёт у `CHECKLIST` при каждой транзакции, поэтому модель
+   * экрана перечитывает пункты ровно тогда, когда они могли измениться. У `TEXT`
+   * счётчик остаётся нулём, и лишних пересозданий нет.
+   */
+  const checklist = useMemo(
+    () => (view.hasDocument ? controller.readChecklistDocument() : null),
+    [controller, view.hasDocument, view.checklistRevision],
+  );
+
+  return { ...view, retry, editor, checklist };
 }

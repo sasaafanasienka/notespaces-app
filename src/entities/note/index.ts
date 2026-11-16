@@ -136,8 +136,12 @@ export type {
 export type { NoteEditabilityReason } from '@/shared/lib/content';
 export { createNoteSession, INITIAL_NOTE_SESSION_VIEW } from './model/noteSession';
 export type {
+  NoteChecklistMutationResult,
+  NoteChecklistRefusalCode,
   NoteSessionActivation,
   NoteSessionAvailability,
+  NoteSessionChecklistCommit,
+  NoteSessionChecklistDocument,
   NoteSessionController,
   NoteSessionDeps,
   NoteSessionDocumentLimit,
@@ -148,6 +152,38 @@ export type {
   NoteSessionUnavailableReason,
   NoteSessionView,
 } from './model/noteSession';
+/*
+ * Экран чек-листа (E9-S2). Публичный API отдаёт ровно то, что нужно странице:
+ * готовое решение (`checklistEditorState`), хук-композицию порта и модели,
+ * разметку списка и строки, словари `testID`/текстов. Ни `Y.Doc`, ни движка, ни
+ * второго пути записи наружу нет (AD-27, AD-41, AD-50).
+ */
+export { createChecklistEditor, useChecklistEditor } from './model/useChecklistEditor';
+export type {
+  ChecklistEditorResult,
+  UseChecklistEditorOptions,
+} from './model/useChecklistEditor';
+export {
+  CHECKLIST_EDITOR_KINDS,
+  resolveChecklistEditorState,
+} from './model/checklistEditorState';
+export type {
+  ChecklistEditorCounts,
+  ChecklistEditorItem,
+  ChecklistEditorKind,
+  ChecklistEditorRead,
+  ChecklistEditorRow,
+  ChecklistEditorState,
+  ChecklistEditorStateInput,
+} from './model/checklistEditorState';
+export {
+  CHECKLIST_EDITOR_TEXTS,
+  CHECKLIST_EDITOR_TEST_IDS,
+  ChecklistEditor,
+} from './ui/ChecklistEditor';
+export type { ChecklistEditorProps } from './ui/ChecklistEditor';
+export { ChecklistItemRow } from './ui/ChecklistItemRow';
+export type { ChecklistItemRowProps } from './ui/ChecklistItemRow';
 export {
   EMPTY_NOTE_BODY,
   NOTE_BODY_WARNING_CODES,

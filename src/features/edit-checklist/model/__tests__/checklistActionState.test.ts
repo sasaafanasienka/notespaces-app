@@ -1,0 +1,170 @@
+/**
+ * Состояние действия чек-листа (E9-S2, AC2–AC4; AD-38, AD-41).
+ *
+ * Чистая функция без React: три состояния (`idle|pending|failed`), разрешение
+ * модели и код отказа как есть. Рендерера в стеке нет, поэтому «кнопка выключена,
+ * пока запрос в полёте» и «отказ показывается кодом» проверяются здесь.
+ */
+
+import { describe, expect, it } from 'vitest';
+
+import {
+  CHECKLIST_ACTIONS,
+  CHECKLIST_ACTION_STATUSES,
+  CHECKLIST_ACTION_TEXTS,
+  canRunChecklistAction,
+  checklistActionStatus,
+  resolveChecklistActionState,
+} from '../checklistActionState';
+import type { ChecklistEditorState, NoteChecklistMutationResult } from '@/entities/note';
+
+/**
+ * Готовое состояние экрана — тот же контракт, что отдаёт `checklistEditorState`.
+ *
+ * Собирается литералом, а не вызовом модели: тест проверяет срез действий, а не
+ * повторно модель (она проверена своим тестом), и не тянет за собой рендер.
+ */
+function editorState(overrides: Partial<ChecklistEditorState> = {}): ChecklistEditorState {
+  return {
+    kind: 'items',
+    rows: [],
+    counts: { items: 0, checked: 0 },
+    empty: true,
+    editable: true,
+    readOnlyReason: null,
+    refusalCode: null,
+    refusalText: null,
+    canAdd: true,
+    canEditText: true,
+    canRemove: true,
+    ...overrides,
+  };
+}
+
+/** Правка разрешена: в документе есть пункт. */
+const EDITABLE = editorState();
+
+/** То же, но схема неизвестна: действий нет (AC5). */
+const READ_ONLY = editorState({
+  editable: false,
+  readOnlyReason: 'SCHEMA_UNSUPPORTED',
+  canAdd: false,
+  canEditText: false,
+  canRemove: false,
+});
+
+/** Отказ чтения: документ вне v1. */
+const REFUSED = editorState({
+  kind: 'refused',
+  empty: false,
+  editable: false,
+  refusalCode: 'CHECKLIST_UNSUPPORTED_TEXT',
+  refusalText: 'CHECKLIST_UNSUPPORTED_TEXT',
+  canAdd: false,
+  canEditText: false,
+  canRemove: false,
+});
+
+describe('resolveChecklistActionState: три состояния (AD-41)', () => {
+  it('idle: действие активно ровно настолько, насколько разрешила модель', () => {
+    expect(resolveChecklistActionState({ action: 'add', status: 'idle', code: null, editor: EDITABLE }).enabled).toBe(true);
+    expect(resolveChecklistActionState({ action: 'add', status: 'idle', code: null, editor: READ_ONLY }).enabled).toBe(false);
+    expect(resolveChecklistActionState({ action: 'add', status: 'idle', code: null, editor: REFUSED }).enabled).toBe(false);
+  });
+
+  it('pending выключает действие: одно нажатие — одно изменение (AC2, AC4)', () => {
+    for (const action of CHECKLIST_ACTIONS) {
+      const state = resolveChecklistActionState({ action, status: 'pending', code: null, editor: EDITABLE });
+
+      expect(state.enabled).toBe(false);
+      expect(state.failureText).toBeNull();
+    }
+  });
+
+  it('failed показывает код как есть и не запрещает повтор', () => {
+    const state = resolveChecklistActionState({
+      action: 'add',
+      status: 'failed',
+      code: 'DOCUMENT_TOO_LARGE',
+      editor: EDITABLE,
+    });
+
+    expect(state.code).toBe('DOCUMENT_TOO_LARGE');
+    expect(state.failureText).toBe('DOCUMENT_TOO_LARGE');
+    // Повтор после отказа — дело пользователя, а не запрет экрана.
+    expect(state.enabled).toBe(true);
+  });
+
+  it('failed без кода не оставляет пустую строку', () => {
+    const state = resolveChecklistActionState({
+      action: 'remove',
+      status: 'failed',
+      code: null,
+      editor: EDITABLE,
+    });
+
+    expect(state.failureText).toBe(CHECKLIST_ACTION_TEXTS.failed);
+    expect((state.failureText ?? '').trim().length).toBeGreaterThan(0);
+  });
+
+  it('состояний ровно три, и неизвестных не бывает', () => {
+    expect(CHECKLIST_ACTION_STATUSES).toEqual(['idle', 'pending', 'failed']);
+  });
+});
+
+describe('canRunChecklistAction: разрешение модели (AC2–AC5)', () => {
+  it('три действия читают три boolean модели', () => {
+    expect(canRunChecklistAction(EDITABLE, 'add')).toBe(EDITABLE.canAdd);
+    expect(canRunChecklistAction(EDITABLE, 'editText')).toBe(EDITABLE.canEditText);
+    expect(canRunChecklistAction(EDITABLE, 'remove')).toBe(EDITABLE.canRemove);
+  });
+
+  it('неизвестная схема и отказ чтения выключают всё', () => {
+    for (const editor of [READ_ONLY, REFUSED]) {
+      for (const action of CHECKLIST_ACTIONS) {
+        expect(canRunChecklistAction(editor, action)).toBe(false);
+      }
+    }
+  });
+});
+
+describe('checklistActionStatus: исход порта (AD-38)', () => {
+  it('успех — idle без кода', () => {
+    const result: NoteChecklistMutationResult = {
+      ok: true,
+      seq: 7,
+      sent: true,
+      itemIds: ['01K8E9J6DGNQ4X2ZH4T7W3C5YM'],
+      itemCount: 1,
+      bytes: 12,
+    };
+
+    expect(checklistActionStatus(result)).toEqual({ status: 'idle', code: null });
+  });
+
+  it('отказ — failed с кодом как есть, без маппинга', () => {
+    for (const code of [
+      'SCHEMA_UNSUPPORTED',
+      'DOCUMENT_TOO_LARGE',
+      'CHECKLIST_DUPLICATE_ITEM_ID',
+      'SESSION_CLOSED',
+    ] as const) {
+      expect(checklistActionStatus({ ok: false, code })).toEqual({ status: 'failed', code });
+    }
+  });
+});
+
+describe('подписи действий (AC2, AC4, AC6)', () => {
+  it('кнопки подписаны словарём, а не литералами', () => {
+    expect(resolveChecklistActionState({ action: 'add', status: 'idle', code: null, editor: EDITABLE }).label).toBe(
+      CHECKLIST_ACTION_TEXTS.add,
+    );
+    expect(
+      resolveChecklistActionState({ action: 'remove', status: 'idle', code: null, editor: EDITABLE }).label,
+    ).toBe(CHECKLIST_ACTION_TEXTS.remove);
+    // У поля ввода подписи-кнопки нет: словарь даёт accessibilityLabel.
+    expect(
+      resolveChecklistActionState({ action: 'editText', status: 'idle', code: null, editor: EDITABLE }).label,
+    ).toBe(CHECKLIST_ACTION_TEXTS.textLabel);
+  });
+});

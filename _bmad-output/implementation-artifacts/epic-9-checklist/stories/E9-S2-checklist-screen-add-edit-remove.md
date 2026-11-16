@@ -1,8 +1,8 @@
----
+﻿---
 story: E9-S2
 epic: E9
 title: "Экран чек-листа: добавить, править текст, удалить"
-status: ready
+status: done
 baseline_commit: 272052c09c40ab23ad8b92c0d6f45fe75fd31bb0
 depends_on: [E9-S1]
 ad: [AD-27, AD-38, AD-41, AD-43, AD-50, AD-52, AD-53]
@@ -239,17 +239,150 @@ Q16-хвост, поиск/вложения/E2EE/web, приёмка на уст
 
 ## Задачи (чеклист)
 
-- [ ] `resolveChecklistEditability` — второй предикат; `resolveNoteEditability` не изменён.
-- [ ] Порт чек-листа в `noteSession`: гейт, предел, `applyUpdate`, `commitLocalUpdate`, тот же `epoch`.
-- [ ] `checklistEditorState`: строки, пустое состояние, доступность действий, типизированные отказы.
-- [ ] `useChecklistEditor`: композиция порта и модели без второго владельца документа.
-- [ ] `features/edit-checklist`: добавить / править текст / удалить; состояния `idle|pending|failed`.
-- [ ] `entities/note/ui`: список и строка пункта, `testID` из словаря.
-- [ ] `noteViewState`: режим `checklist`; страница рисует чек-лист вместо read-only тела.
-- [ ] Тест «правка не пересоздаёт пункт» (тот же `Y.Map` и `Y.Text`), «пустой пункт не исчезает»,
+- [x] `resolveChecklistEditability` — второй предикат; `resolveNoteEditability` не изменён.
+- [x] Порт чек-листа в `noteSession`: гейт, предел, `applyUpdate`, `commitLocalUpdate`, тот же `epoch`.
+- [x] `checklistEditorState`: строки, пустое состояние, доступность действий, типизированные отказы.
+- [x] `useChecklistEditor`: композиция порта и модели без второго владельца документа.
+- [x] `features/edit-checklist`: добавить / править текст / удалить; состояния `idle|pending|failed`.
+- [x] `entities/note/ui`: список и строка пункта, `testID` из словаря.
+- [x] `noteViewState`: режим `checklist`; страница рисует чек-лист вместо read-only тела.
+- [x] Тест «правка не пересоздаёт пункт» (тот же `Y.Map` и `Y.Text`), «пустой пункт не исчезает»,
       «удалённый `id` не возвращается» на документе после `snapshot + tail`.
-- [ ] Тест «`schemaVersion = 2` → 0 строк, 0 кадров, документ байт-в-байт прежний».
-- [ ] Статический страж разметки, слоёв и токенов; `steiger.config.ts` — точечно и с причиной.
-- [ ] Гейты 0; схема v7 и `SESSION_SCOPED_TABLES` не тронуты. Коммит `feat(E9-S2): …` делает разработчик стори.
+- [x] Тест «`schemaVersion = 2` → 0 строк, 0 кадров, документ байт-в-байт прежний».
+- [x] Статический страж разметки, слоёв и токенов; `steiger.config.ts` — точечно и с причиной.
+- [x] Гейты 0; схема v7 и `SESSION_SCOPED_TABLES` не тронуты. Коммит `feat(E9-S2): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+**Старт:** `git rev-parse HEAD` = `61e6e230c7be8f6f8cc35b20993182a0452aba58`, дерево чистое
+(`git status --porcelain` пуст). Baseline из шапки стори — `272052c0`; реализация начата с `61e6e23` (коммит
+E9-S1, гейт которого подтверждён оркестратором: 220 файлов / 2953 теста).
+
+### Что изменено
+
+**Контентный слой (`src/shared/lib/content`):**
+
+- `document/editability.ts` — **второй** предикат `resolveChecklistEditability({noteType, schemaVersion})`:
+  `CHECKLIST` + известная схема → правка пунктов; иначе `NOTE_TYPE_UNSUPPORTED`/`SCHEMA_UNSUPPORTED` (тот же
+  словарь). `resolveNoteEditability` не изменён: `TEXT`-редактор на чек-листе по-прежнему не включается.
+  Добавлены типы `ChecklistEditability`, `ChecklistEditabilityInput`; обновлена шапка модуля.
+- `index.ts` — экспорт предиката и типов.
+
+**`entities/note` (порт и модель):**
+
+- `model/noteSession.ts` — порт чек-листа рядом с портом зеркала: `readChecklistDocument()` отдаёт
+  `{noteType, schemaVersion, readItems(), applyChecklistMutation(mutation)}`; запись идёт **той же** дверью
+  `commitChecklistMutation` (порт `deps.commitChecklistMutation`, в приложении — с тем же `openDatabase`).
+  Гейт «сессия закрыта / чужое поколение» стоит до очереди и повторно в очереди; правки сериализованы
+  (`checklistQueue`), чтобы две одновременные не считались от одного состояния. Снимок получил `noteType`,
+  `checklistRevision` (экран перечитывает пункты по нему) и `checklistReadOnlyReason`; отказ чтения — код как
+  есть, документ не «чинится». Заголовок не пересчитывается: `commitLocalUpdate` зовётся без `doc` (S4).
+- `model/checklistEditorState.ts` — **новый**: чистая модель (`items`/`refused`/`unavailable`), строки с
+  `position` в порядке документа, `counts`, `empty`, `readOnlyReason`, `refusalCode`/`refusalText`, три
+  boolean доступности действий.
+- `model/checklistMutations.ts` — **новый**: построители трёх мутаций (`insertItem`, `setItemText`,
+  `removeItemById`). Срез действий движок не импортирует (AD-50).
+- `model/useChecklistEditor.ts` — **новый**: `createChecklistEditor(document, noteType)` — тестируемая
+  композиция; `useChecklistEditor` — `useMemo` над ней.
+- `ui/ChecklistEditor.tsx`, `ui/ChecklistItemRow.tsx` — **новые**: список/пустое состояние/отказ чтения и
+  раскладка строки; словарь `CHECKLIST_EDITOR_TEST_IDS` (`editor`/`item`/`empty`) и тексты; только обёртки
+  `shared/ui`.
+- `model/useOpenNote.ts` — порт в результате хука (`checklist`, пересоздаётся по `checklistRevision`) и
+  проводка двери `commitChecklistMutation`.
+- `index.ts` — публичный API: хук, композиция, модель, типы порта, разметка, словари.
+
+**`features/edit-checklist` — новый срез:**
+
+- `model/checklistActionState.ts` — `idle|pending|failed`, `canRunChecklistAction` (три boolean модели),
+  `checklistActionStatus` (исход порта → состояние; код как есть), словарь текстов.
+- `ui/AddItemButton.tsx`, `ui/ChecklistItemTextInput.tsx`, `ui/ChecklistItemDeleteButton.tsx` — действия;
+  `inFlight`-ref гасит повтор до ре-рендера; текст подтверждается по `onBlur`/`onSubmitEditing`, а не на каждый
+  символ (иначе сто букв дали бы сто строк `yjs_updates`); `testID` — пропсами из словаря страницы.
+- `index.ts` — публичный API среза.
+
+**`shared/ui`:**
+
+- `input/Input.tsx` — добавлен проброс `onBlur` (нужен подтверждению текста; обёртка — место проброса пропа
+  `TextInput`). Других изменений в `shared/ui` нет.
+
+**Экран (`pages/note-view`):**
+
+- `model/noteViewState.ts` — вид `checklist` (по `noteType`), входы `noteType` и `checklistReadOnlyReason`;
+  полоска read-only и полоска предела — из существующих словарей, «Заметка пуста» у чек-листа не показывается
+  (у него своё пустое состояние).
+- `ui/NoteViewPage.tsx` — ветка чек-листа; словарь `CHECKLIST_ACTION_TEST_IDS` (`add`/`text`/`remove`); полоски
+  предела/read-only вынесены в общий локальный `NoteViewStripes` (один `testID` на три вида).
+
+**`steiger.config.ts`** — точечное `fsd/insignificant-slice: off` для `src/features/edit-checklist/**` с
+причиной; `local/pages-no-shared-lib` остаётся `error`.
+
+### Переписанные ожидания и причины
+
+1. `src/pages/note-view/model/__tests__/noteViewState.test.ts` — **названо в стори**: вход `resolveNoteView`
+   получил обязательные `noteType` и `checklistReadOnlyReason` (вид `checklist` выбирается по типу заметки), а
+   список видов пополнился `'checklist'`. Хелпер `input()` дополнен значениями `TEXT`/`null`, добавлены шесть
+   кейсов чек-листа (вид, заголовок, та же полоска read-only, та же полоска предела, `TEXT` не получает режим,
+   без документа — загрузка). Ни одно старое утверждение не ослаблено.
+2. `src/shared/lib/content/document/__tests__/editability.test.ts` — добавлена группа второго предиката
+   (включая «старый не ослаблен»); существующие ожидания не менялись.
+3. `src/test/editor/readOnly.test.ts` **не переписывался**: требование «ровно одно вхождение
+   `note-view-editor-read-only`» выполнено вынесением полосок в `NoteViewStripes`, а не правкой стража.
+4. `src/entities/note/model/__tests__/noteSession.test.ts` и `src/test/local-edit/localEdit.test.ts` **не
+   менялись**: дверь записи чек-листа — необязательный порт `deps.commitChecklistMutation`, поэтому старые
+   харнессы остаются валидными (отсутствие порта = чек-лист read-only, второй путь не появляется).
+
+### Гейты и числа (стенд Windows, Node v22.23.4, yjs 13.6.33)
+
+| Гейт | Код | Числа |
+| --- | --- | --- |
+| `npx tsc --noEmit` | 0 | — |
+| `npx oxlint` | 0 | 0 warnings / 0 errors, 568 файлов |
+| `npx steiger ./src` | 0 | «No problems found» |
+| `npx vitest run src/entities/note` | 0 | 21 файл / 269 тестов |
+| `npx vitest run src/features/edit-checklist` | 0 | 1 файл / 10 тестов |
+| `npx vitest run src/pages/note-view` | 0 | 2 файла / 41 тест |
+| `npx vitest run src/test/__tests__/checklistBoundary.test.ts` | 0 | 1 файл / 17 тестов |
+| `npx vitest run` | 0 | **224 файла / 3018 тестов** (baseline 220 / 2953: +4 файла, +65 тестов) |
+| `npm run ci` | 0 | 224 файла / 3018 тестов |
+
+Стражи «Проверки» (пути к спине — исправленные, `ARCHITECTURE-SPINE.md` в корне нет):
+
+- шесть `testID` в `NoteViewPage.tsx` — **непусто** (строки 59–61);
+- `src/pages`, `src/widgets`, `src/features/edit-checklist` на `from '@/shared/lib`/`heroui-native`/
+  `StyleSheet.create`/hex — **пусто**;
+- `note-checklist-` в `ChecklistEditor.tsx`/`ChecklistItemRow.tsx` — **непусто** (строки 34–36);
+- JSX на `applyChecklistMutation|commitChecklistMutation|Y.Doc|applyUpdate` — **пусто**;
+- `git diff --stat`/`git status --porcelain` по `contracts`, спине, `src/shared/api/transport.ts`,
+  `src/protocol`, `package.json`, `editor-web`, `scripts` — **пусто**;
+- схема — v7 (семь файлов миграций, `LATEST_SCHEMA_VERSION` из `MIGRATIONS`), `SESSION_SCOPED_TABLES` — те же
+  восемь таблиц (полный прогон зелёный).
+
+### Отклонения и открытые вопросы
+
+1. **Дверь записи — необязательный порт.** `deps.commitChecklistMutation?` вместо обязательного поля: иначе
+   пришлось бы править четыре существующих харнесса `NoteSessionDeps` (два в `noteSession.test.ts`, один в
+   `localEdit.test.ts`), а это не предмет стори. Следствие названо: без порта `readChecklistDocument()`
+   возвращает `null`, модель — `unavailable`, экран read-only. В приложении порт всегда подключён
+   (`useOpenNote`), а второго пути записи от этого не появляется — его просто нет.
+2. **`SESSION_CLOSED`** — код отказа порта; имя и смысл уже есть в этом модуле (`NoteMirrorRefusalCode`).
+   Новых контрактных кодов не введено.
+3. **Коды отказа чтения.** `ChecklistSchemaError` уходит наружу своим кодом; структурный отказ (корень `items`
+   другого типа Yjs, читается исключением) отображается в `DOCUMENT_SCHEMA_INVALID` — тот же код, которым
+   отвечает дверь S1 на такой документ. Это не маппинг неизвестного кода, а один типизированный исход для
+   документа вне v1.
+4. **Два словаря `testID`.** Список/строка/пустое состояние — `CHECKLIST_EDITOR_TEST_IDS` в `entities/note`;
+   действия страницы — `CHECKLIST_ACTION_TEST_IDS` на странице. Все шесть `testID` AC6 объявлены в словарях,
+   литералов в JSX нет (страж). Один словарь на два слоя потребовал бы импорта страницы в сущность.
+5. **`checklistEditable` убран из снимка** после саморевью: поле никем не читалось, а доступность считает
+   модель. Причину read-only несёт `checklistReadOnlyReason`.
+6. **`Input` получил `onBlur`** — единственная правка `shared/ui` вне новых файлов; без неё подтверждение
+   текста терялось бы при уходе с поля без «готово» на клавиатуре.
+7. **`checked` только отображается.** Режим авторитета (overlay/document) — S3; второй резолвер не заведён,
+   запись `checked` отсутствует.
+8. **Что не проверено и почему.** Жест на устройстве (набор текста, IME, blur) — приёмка S6: рендерера в
+   стеке нет, тест-рендереры запрещены. «Одно нажатие — один пункт» доказано моделью (`pending` выключает
+   действие), `inFlight`-ref и строкой `yjs_updates` на SQLite, но не рендером.
+9. **Вне объёма S2 не делалось:** перестановка и `checked` (S3), заголовок (S4), офлайн-переотправка/read-only
+   conformance (S5), сквозной сценарий (S6), `CREATE_NOTE`, WebView/`editor-web`, новые зависимости, схема и
+   контракт.
+

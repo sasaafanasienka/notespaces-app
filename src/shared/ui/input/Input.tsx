@@ -58,6 +58,15 @@ export type InputProps = VariantProps<typeof input> & {
   readonly editable?: boolean;
   readonly returnKeyType?: TextInputProps['returnKeyType'];
   readonly onSubmitEditing?: () => void;
+  /**
+   * Потеря фокуса (E9-S2, AC3).
+   *
+   * Нужен чек-листу: текст пункта подтверждается не на каждый символ (иначе
+   * каждая буква была бы отдельной строкой `yjs_updates`), а когда пользователь
+   * закончил, — по `onBlur` и по `onSubmitEditing`. Это проп `TextInput`, и
+   * пробрасывать его — работа обёртки, а не повод открывать кит наружу.
+   */
+  readonly onBlur?: () => void;
   readonly testID?: string;
   readonly accessibilityLabel?: string;
   readonly className?: string;
@@ -76,6 +85,7 @@ export function Input({
   editable = true,
   returnKeyType,
   onSubmitEditing,
+  onBlur,
   testID,
   accessibilityLabel,
   className,
@@ -102,6 +112,7 @@ export function Input({
       editable={editable}
       returnKeyType={returnKeyType}
       onSubmitEditing={onSubmitEditing}
+      onBlur={onBlur}
       testID={testID}
       accessibilityLabel={accessibilityLabel}
     />

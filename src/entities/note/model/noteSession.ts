@@ -42,10 +42,18 @@ import * as Y from 'yjs';
 
 import {
   EDITOR_MIRROR_ORIGIN,
+  ChecklistSchemaError,
+  ContentError,
   isTerminalUnavailableReason,
+  readChecklistItemsWithChecked,
   readDocumentSchemaVersion,
   readLocalDocumentLimit,
+  resolveChecklistEditability,
   resolveNoteEditability,
+  type ChecklistMutation,
+  type ChecklistMutationRefusalCode,
+  type CommitChecklistMutationResult,
+  type ContentErrorCode,
   type NoteContentLoadResult,
   type NoteContentState,
   type NoteContentUnavailableReason,
@@ -64,6 +72,7 @@ import type {
   TicketProvider,
 } from '@/shared/lib/realtime';
 
+import type { ChecklistEditorRead } from './checklistEditorState';
 import {
   EMPTY_NOTE_BODY,
   NOTE_BODY_ROOT,
@@ -186,6 +195,85 @@ export interface NoteSessionEditorDocument {
 }
 
 /**
+ * Почему правка пунктов не записана (E9-S2, AC5; AD-38).
+ *
+ * Ровно словари двух слоёв, которые уже существуют: коды двери записи
+ * (`ChecklistMutationRefusalCode`) и коды контентного отказа (`ContentErrorCode`,
+ * бросается fence'ом и персистом), плюс `SESSION_CLOSED` — сессия закрыта, и
+ * строка хвоста пережила бы документ, к которому относится. Новых кодов нет:
+ * неизвестное не превращается в известное (AD-38).
+ */
+export type NoteChecklistRefusalCode =
+  | ChecklistMutationRefusalCode
+  | ContentErrorCode
+  | 'SESSION_CLOSED';
+
+/** Исход записи пункта через порт чек-листа (AC2–AC4; AD-38). */
+export type NoteChecklistMutationResult =
+  | {
+      readonly ok: true;
+      /** Номер строки `yjs_updates`; `null` — документ не изменился. */
+      readonly seq: number | null;
+      /** `true` — кадр принят сокетом; `false` — строка ждёт соединения. */
+      readonly sent: boolean;
+      /** Идентификаторы живых пунктов после действия (без текста, AD-39). */
+      readonly itemIds: readonly string[];
+      /** Число живых пунктов. */
+      readonly itemCount: number;
+      /** Размер апдейта, байт (0 — правки не было). */
+      readonly bytes: number;
+    }
+  | {
+      readonly ok: false;
+      readonly code: NoteChecklistRefusalCode;
+      /** Предел контракта, который был бы превышен (`DOCUMENT_TOO_LARGE`). */
+      readonly limitBytes?: number;
+      /** Размер документа, каким он стал бы после правки. */
+      readonly documentBytes?: number;
+    };
+
+/** Вход записи пунктов: контроллер сам знает `noteId`, поколение и документ. */
+export interface NoteSessionChecklistCommit {
+  readonly noteId: string;
+  readonly generation: number;
+  readonly doc: Y.Doc;
+  readonly mutation: ChecklistMutation;
+  readonly send: (update: Uint8Array) => boolean;
+}
+
+/**
+ * Документ глазами чек-листа (E9-S2; AD-27, AD-38, AD-43, AD-50).
+ *
+ * Почему объект, а не `Y.Doc`. Экрану нужно ровно два действия — прочитать пункты
+ * и поправить их, — а запись обязана пройти ту же дверь, что у всего контента
+ * (S1). Наружу не уходит ни `Y.Doc`, ни `Y.applyUpdate`: иначе у правки пункта
+ * появился бы второй путь, который обошёл бы схему, предел, durable-before-send и
+ * очередь кадров (AD-5, AD-25, AD-27).
+ *
+ * `readItems` — единственное чтение экрана: он отдаёт `{ id, text, checked }` в
+ * порядке документа и типизированный отказ кодом (AD-38), но не чинит документ
+ * (AD-43). Какой режим авторитета у `checked` — решает S3; здесь строка только
+ * показывает то, что вернул ридер.
+ */
+export interface NoteSessionChecklistDocument {
+  /** `notes.type` документа; порт создаётся только для `CHECKLIST`. */
+  readonly noteType: string;
+  /** `meta.schemaVersion`; `null` — документ вне схемы (AD-43). */
+  readonly schemaVersion: number | null;
+  /** Пункты в порядке документа или типизированный отказ чтения (AC1, AC5). */
+  readItems(): ChecklistEditorRead;
+  /**
+   * Одна правка пунктов: схема → поколение → предел → `applyUpdate` →
+   * `commitLocalUpdate` (AC2–AC4; AD-5, AD-34, AD-43).
+   *
+   * Отказ типизирован кодом и не оставляет ни строки `yjs_updates`, ни кадра, а
+   * документ остаётся байт-в-байт прежним. Заголовок не пересчитывается: его
+   * правило и единственный писатель — S4.
+   */
+  applyChecklistMutation(mutation: ChecklistMutation): Promise<NoteChecklistMutationResult>;
+}
+
+/**
  * Локальная правка: что персистится и чем отправляется (E4-S3, AC1).
  *
  * Порядок «сначала база, потом сокет» задан не здесь, а в `commitLocalUpdate`
@@ -264,6 +352,23 @@ export interface NoteSessionView {
    * read-only, а не поломка. Причина эфемерная и в SQLite не пишется (AD-41).
    */
   readonly readOnlyReason: NoteEditabilityReason | null;
+  /** `notes.type` документа: чек-лист рисуется своей веткой экрана (E9-S2, AC1). */
+  readonly noteType: string;
+  /**
+   * Счётчик изменений документа у чек-листа (E9-S2, AC1).
+   *
+   * Единственный признак, по которому экран перечитывает пункты: тело `TEXT`
+   * меняется ссылкой блоков, а у чек-листа блоков нет. Растёт только у
+   * `CHECKLIST`; у `TEXT` остаётся нулём, чтобы лишних публикаций не было.
+   */
+  readonly checklistRevision: number;
+  /**
+   * Почему правка пунктов выключена; `null` — доступна (E9-S2, AC5).
+   *
+   * `SCHEMA_UNSUPPORTED` — та же причина и та же полоска, что у `TEXT`-редактора
+   * (второго словаря нет). `NOTE_TYPE_UNSUPPORTED` — заметка не чек-лист.
+   */
+  readonly checklistReadOnlyReason: NoteEditabilityReason | null;
   /** Состояние realtime-соединения: ровно четыре значения (AC5). */
   readonly connection: RealtimeConnectionStatus;
   /**
@@ -292,6 +397,9 @@ export const INITIAL_NOTE_SESSION_VIEW: NoteSessionView = {
   documentLimit: null,
   editable: false,
   readOnlyReason: null,
+  noteType: 'TEXT',
+  checklistRevision: 0,
+  checklistReadOnlyReason: null,
   connection: 'offline',
   connectionCode: null,
   accessRevoked: false,
@@ -391,6 +499,19 @@ export interface NoteSessionDeps {
    * апдейта до записи и планирует пересчёт заголовка (AD-5, AD-26, AD-34).
    */
   readonly commitLocalUpdate: (input: NoteSessionLocalEdit) => Promise<unknown>;
+  /**
+   * Дверь записи пунктов чек-листа (E9-S2; AD-5, AD-25, AD-43).
+   *
+   * Порт, а не импорт: контроллер не открывает базу сам (AD-50), а тест
+   * подменяет дверь настоящей SQLite. В приложении сюда приходит
+   * `commitChecklistMutation` контентного слоя — она же проверяет схему, предел и
+   * пишет строку `yjs_updates` до отправки. Без этого порта чек-лист остаётся
+   * read-only: `readChecklistDocument()` возвращает `null`, и второй путь записи
+   * не появляется.
+   */
+  readonly commitChecklistMutation?: (
+    input: NoteSessionChecklistCommit,
+  ) => Promise<CommitChecklistMutationResult>;
   readonly realtime: NoteSessionRealtimePort;
   readonly ticketProvider: TicketProvider;
   readonly appState?: AppStateLike;
@@ -423,6 +544,14 @@ export interface NoteSessionController {
    * апдейта и подписка, а не сам `Y.Doc` (AD-27, AD-50).
    */
   readEditorDocument(): NoteSessionEditorDocument | null;
+  /**
+   * Документ для экрана чек-листа или `null` (E9-S2, AC1–AC5).
+   *
+   * `null` — документа нет, заметка не `CHECKLIST` или запись не подключена:
+   * тогда чек-лист рисуется read-only, и ни одного действия не существует.
+   * Владелец документа остаётся здесь (AD-27, AD-50).
+   */
+  readChecklistDocument(): NoteSessionChecklistDocument | null;
   /** Дожидается обработки очереди портов (тесты и диагностика). */
   settle(): Promise<void>;
   /** Отписывает подписчиков; после вызова контроллер не работает. */
@@ -437,6 +566,8 @@ interface ActiveSession {
   sessionState: NoteSessionState;
   noteType: string;
   generation: number;
+  /** Счётчик изменений документа у чек-листа (E9-S2, AC1). */
+  checklistRevision: number;
   doc: Y.Doc | null;
   handle: RealtimeHandle | null;
   unsubscribeStatus: (() => void) | null;
@@ -506,6 +637,37 @@ function connectionForSession(state: NoteSessionState): RealtimeConnectionStatus
 }
 
 /**
+ * Читает пункты, не давая типизированному отказу стать исключением (E9-S2, AC5).
+ *
+ * Отказ формы (`ChecklistSchemaError`: строковый `text`, лишнее поле, дубликат
+ * `id`) уходит наружу **своим кодом** — экран показывает его как есть, а не
+ * выдумывает текст (AD-38). Всё остальное здесь — документ вне схемы v1: корень
+ * `items`, созданный другим типом Yjs, читается исключением, и это тот же
+ * `DOCUMENT_SCHEMA_INVALID`, которым отвечает дверь записи (AD-43). Документ не
+ * «чинится» ни при каком исходе: функция только читает.
+ */
+function readChecklistDocumentItems(doc: Y.Doc): ChecklistEditorRead {
+  try {
+    return { ok: true, items: readChecklistItemsWithChecked(doc) };
+  } catch (error) {
+    if (error instanceof ChecklistSchemaError) {
+      return { ok: false, code: error.code };
+    }
+
+    return { ok: false, code: 'DOCUMENT_SCHEMA_INVALID' };
+  }
+}
+
+/** Отказ двери записи, брошенный исключением, — тем же кодом (AD-38). */
+function refusalFromThrow(error: unknown): NoteChecklistMutationResult {
+  if (error instanceof ContentError) {
+    return { ok: false, code: error.code };
+  }
+
+  throw error;
+}
+
+/**
  * Создаёт контроллер открытой заметки.
  *
  * Один экземпляр на экран: он держит документ, сокет и очередь кадров, поэтому
@@ -517,6 +679,15 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
   let view: NoteSessionView = INITIAL_NOTE_SESSION_VIEW;
   let active: ActiveSession | null = null;
   let disposed = false;
+  /**
+   * Очередь правок пунктов (E9-S2, AC2–AC4).
+   *
+   * Дверь записи считает апдейт от состояния документа, поэтому две правки,
+   * начатые одновременно, посчитались бы от одного состояния и вторая потеряла
+   * бы первую. Здесь они выполняются строго по одной — как кадры в `session.queue`
+   * у входящего пути, — а документ по-прежнему остаётся один (AD-27).
+   */
+  let checklistQueue: Promise<unknown> = Promise.resolve();
 
   function emit(): void {
     for (const listener of Array.from(listeners)) listener();
@@ -538,6 +709,9 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
       sameDocumentLimit(next.documentLimit, view.documentLimit) &&
       next.editable === view.editable &&
       next.readOnlyReason === view.readOnlyReason &&
+      next.noteType === view.noteType &&
+      next.checklistRevision === view.checklistRevision &&
+      next.checklistReadOnlyReason === view.checklistReadOnlyReason &&
       next.connection === view.connection &&
       next.connectionCode === view.connectionCode &&
       next.accessRevoked === view.accessRevoked
@@ -569,10 +743,24 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
     // Схема проверяется на каждом изменении документа, а не один раз при
     // открытии (E4-S4, AC1, AC5; AD-43): чужой апдейт, сменивший
     // `meta.schemaVersion`, обязан выключить правку до следующей транзакции.
+    const schemaVersion = readDocumentSchemaVersion(doc);
     const editability = resolveNoteEditability({
       noteType: session.noteType,
-      schemaVersion: readDocumentSchemaVersion(doc),
+      schemaVersion,
     });
+
+    // Второй предикат — для пунктов (E9-S2, AC1, AC5): тот же вход, тот же
+    // словарь причин, но другой ответ. `TEXT`-редактор им не ослабляется.
+    const checklist = resolveChecklistEditability({
+      noteType: session.noteType,
+      schemaVersion,
+    });
+
+    // Пункты перечитываются по счётчику: у чек-листа нет блоков, и без него
+    // экран не узнал бы, что добавили строку, пока не сменится что-то ещё.
+    if (session.noteType === 'CHECKLIST') {
+      session.checklistRevision += 1;
+    }
 
     publishFor(session, {
       title: readNoteTitle(doc),
@@ -580,6 +768,9 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
       warnings: body.warnings,
       editable: editability.editable,
       readOnlyReason: editability.reason,
+      noteType: session.noteType,
+      checklistRevision: session.checklistRevision,
+      checklistReadOnlyReason: checklist.reason,
     });
   }
 
@@ -990,6 +1181,7 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
         sessionState: input.sessionState,
         noteType: 'TEXT',
         generation: 0,
+        checklistRevision: 0,
         doc: null,
         handle: null,
         unsubscribeStatus: null,
@@ -1145,6 +1337,84 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
           return () => {
             doc.off('update', handler);
           };
+        },
+      };
+    },
+
+    /**
+     * Документ для экрана чек-листа (E9-S2, AC1–AC5; AD-27, AD-38, AD-43).
+     *
+     * Почему этот порт вообще есть. Экран не имеет права ни импортировать движок
+     * (AD-50), ни держать `Y.Doc` (AD-27), а дверь записи пунктов уже существует
+     * (S1). Порт соединяет их: читает пункты и отдаёт одну правку в **ту же**
+     * дверь — со схемой, пределом, durable-before-send и очередью документов
+     * (AD-5, AD-34). Второго пути записи нет: здесь нет ни `Y.applyUpdate`, ни
+     * `appendUpdate`, ни SQL.
+     *
+     * `null` — документа нет, заметка не `CHECKLIST` или дверь не подключена:
+     * тогда экран рисует read-only пунктов, и ни одного действия не существует.
+     */
+    readChecklistDocument(): NoteSessionChecklistDocument | null {
+      const session = active;
+      const doc = session?.doc ?? null;
+      const commit = deps.commitChecklistMutation;
+
+      if (session === null || doc === null) return null;
+      if (session.noteType !== 'CHECKLIST' || commit === undefined) return null;
+
+      return {
+        noteType: session.noteType,
+        schemaVersion: readDocumentSchemaVersion(doc),
+        readItems: () => readChecklistDocumentItems(doc),
+        applyChecklistMutation: async (
+          mutation: ChecklistMutation,
+        ): Promise<NoteChecklistMutationResult> => {
+          // Сессия закрыта или поколение сменилось: правка отбрасывается **до**
+          // применения (AD-36), и строка хвоста не переживёт документ.
+          if (session.closing || active !== session || deps.getEpoch() !== session.epoch) {
+            return { ok: false, code: 'SESSION_CLOSED' };
+          }
+
+          const run = async (): Promise<NoteChecklistMutationResult> => {
+            // Гейт перепроверяется и здесь: пока правка ждала очереди, сессию
+            // могли закрыть (`doc.destroy()`), а правка в уничтоженный документ
+            // уже не «применена и не сохранена», а просто не правка (AD-36).
+            if (session.closing || active !== session || deps.getEpoch() !== session.epoch) {
+              return { ok: false, code: 'SESSION_CLOSED' };
+            }
+
+            try {
+              return await commit({
+                noteId: session.noteId,
+                generation: session.generation,
+                doc,
+                mutation,
+                // Сокет читается в момент отправки: он мог ещё не открыться
+                // (`false` — строка остаётся `acked = 0`), мог быть закрыт или
+                // принадлежать чужому `epoch` — движок вернёт `false` сам
+                // (AD-33, AD-36). Бросать отсюда нельзя: это путь правки.
+                send: (bytes: Uint8Array) => session.handle?.sendUpdate(bytes) ?? false,
+              });
+            } catch (error) {
+              return refusalFromThrow(error);
+            }
+          };
+
+          // Правки пунктов идут строго по одной (см. `checklistQueue`).
+          const next = checklistQueue.then(run, run);
+          checklistQueue = next.catch(() => undefined);
+
+          const result = await next;
+
+          // Строка уже в базе — это локальный коммит (E6-S7, AC3). Уведомление
+          // шлётся только живой сессии: закрытой синхронизировать нечего.
+          if (result.ok && result.seq !== null && !session.closing && active === session) {
+            deps.onLocalCommit?.();
+          }
+
+          // Результат двери возвращается как есть: если сессия закрылась уже
+          // после персиста, честный ответ — «записано», а не «отказ».
+          return result;
         },
       };
     },

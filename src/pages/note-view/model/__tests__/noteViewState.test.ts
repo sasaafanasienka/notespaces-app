@@ -74,6 +74,11 @@ function input(overrides: Partial<NoteViewInput> = {}): NoteViewInput {
     documentLimit: null,
     editable: false,
     readOnlyReason: null,
+    // По умолчанию — `TEXT`-заметка: режим чек-листа проверяется отдельной
+    // группой ниже (E9-S2, AC1). Поля обязательны с E9-S2, потому что вид
+    // `checklist` выбирается по типу заметки, а не по догадке страницы.
+    noteType: 'TEXT',
+    checklistReadOnlyReason: null,
     hasBlocks: true,
     ...overrides,
   };
@@ -104,7 +109,7 @@ describe('resolveNoteView: все комбинации', () => {
                 expect(view.connectionTestID).toBe(NOTE_CONNECTION_TEST_IDS[connection]);
 
                 // Неизвестных экранов не бывает.
-                expect(['sign-in', 'loading', 'content', 'error', 'unavailable']).toContain(
+                expect(['sign-in', 'loading', 'content', 'checklist', 'error', 'unavailable']).toContain(
                   view.kind,
                 );
 
@@ -524,5 +529,67 @@ describe('resolveNoteView: read-only по схеме (E4-S4, AC1; UX-DR3)', () =
 
       expect(view.readOnlyText).toBeNull();
     }
+  });
+});
+
+/**
+ * Режим чек-листа (E9-S2, AC1, AC5).
+ *
+ * Чек-лист — свой вид, а не «read-only `TEXT`»: у него строки пунктов и своё пустое
+ * состояние, а полоски предела и read-only — те же самые, из того же словаря
+ * причин. Ожидания строятся из словаря, а не из литералов: второй текст не
+ * заводится.
+ */
+describe('resolveNoteView: чек-лист (E9-S2, AC1, AC5)', () => {
+  it('документ чек-листа даёт вид checklist, а не content', () => {
+    const view = resolveNoteView(
+      input({ noteType: 'CHECKLIST', editable: false, hasBlocks: false }),
+    );
+
+    expect(view.kind).toBe('checklist');
+    expect(view.canRetry).toBe(false);
+    // У чек-листа своё пустое состояние «Пунктов пока нет»: текст «Заметка
+    // пуста» — про тело, которого у чек-листа нет.
+    expect(view.showEmptyNote).toBe(false);
+  });
+
+  it('заголовок показывается по тому же правилу: пустой скрывается', () => {
+    expect(resolveNoteView(input({ noteType: 'CHECKLIST', hasTitle: true })).showTitle).toBe(true);
+    expect(resolveNoteView(input({ noteType: 'CHECKLIST', hasTitle: false })).showTitle).toBe(false);
+  });
+
+  it('неизвестная схема даёт ту же полоску read-only, что у TEXT', () => {
+    const view = resolveNoteView(
+      input({ noteType: 'CHECKLIST', checklistReadOnlyReason: 'SCHEMA_UNSUPPORTED' }),
+    );
+
+    expect(view.kind).toBe('checklist');
+    expect(view.readOnlyText).toBe(describeUnavailableReason('SCHEMA_UNSUPPORTED'));
+    // Тот же словарь: второго текста нет.
+    expect(view.readOnlyText).toBe(
+      resolveNoteView(input({ readOnlyReason: 'SCHEMA_UNSUPPORTED' })).readOnlyText,
+    );
+  });
+
+  it('известная схема полоски не даёт, а предел — та же полоска', () => {
+    const limit = { reason: 'DOCUMENT_TOO_LARGE' as const, limitBytes: PROTOCOL_LIMITS.maxEncodedDocumentBytes };
+    const view = resolveNoteView(input({ noteType: 'CHECKLIST', documentLimit: limit }));
+
+    expect(view.readOnlyText).toBeNull();
+    expect(view.documentLimitText).toBe(describeDocumentLimit(limit));
+    expect(view.documentLimitText).toBe(resolveNoteView(input({ documentLimit: limit })).documentLimitText);
+  });
+
+  it('TEXT-заметка режим чек-листа не получает', () => {
+    for (const noteType of ['TEXT', 'UNKNOWN']) {
+      expect(resolveNoteView(input({ noteType })).kind).toBe('content');
+    }
+  });
+
+  it('чек-лист без открытого документа остаётся загрузкой', () => {
+    const view = resolveNoteView(input({ noteType: 'CHECKLIST', hasDocument: false }));
+
+    expect(view.kind).toBe('loading');
+    expect(view.skeletonCount).toBeGreaterThanOrEqual(NOTE_VIEW_MIN_SKELETONS);
   });
 });

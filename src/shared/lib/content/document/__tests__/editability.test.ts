@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 
-import { resolveNoteEditability, type NoteEditability } from '../editability';
+import { resolveChecklistEditability, resolveNoteEditability, type NoteEditability } from '../editability';
 import { DOCUMENT_SCHEMA_VERSION, readDocumentSchemaVersion, readDocumentShape } from '../schema';
 
 const PROJECT_ROOT = fileURLToPath(new URL('../../../../../../', import.meta.url));
@@ -187,5 +187,51 @@ describe('версия схемы не продублирована литера
 
     expect(source).toContain('DOCUMENT_SCHEMA_VERSION');
     expect(source).not.toMatch(/schemaVersion\s*[!=]==?\s*\d/);
+  });
+});
+
+/**
+ * Второй предикат — для пунктов чек-листа (E9-S2, AC1, AC5; AD-43, AD-50).
+ *
+ * Тот же вход и тот же словарь причин, но другой ответ: `CHECKLIST` правится,
+ * `TEXT` — нет. Старый предикат при этом **не** ослаблен: `TEXT`-редактор на
+ * чек-листе по-прежнему не включается (WebView в чек-лист не вовлекается, AD-27).
+ */
+describe('resolveChecklistEditability: чек-лист правится своим предикатом (E9-S2)', () => {
+  it('CHECKLIST и известная схема — правка пунктов включена', () => {
+    expect(
+      resolveChecklistEditability({
+        noteType: 'CHECKLIST',
+        schemaVersion: DOCUMENT_SCHEMA_VERSION,
+      }),
+    ).toEqual({ editable: true, reason: null });
+  });
+
+  it('неизвестная схема — SCHEMA_UNSUPPORTED, та же причина, что у TEXT', () => {
+    expect(
+      resolveChecklistEditability({ noteType: 'CHECKLIST', schemaVersion: 2 }),
+    ).toEqual({ editable: false, reason: 'SCHEMA_UNSUPPORTED' });
+    // Документ вне схемы (`null`) — тоже отказ, а не «попробуем» (AD-38).
+    expect(resolveChecklistEditability({ noteType: 'CHECKLIST', schemaVersion: null })).toEqual({
+      editable: false,
+      reason: 'SCHEMA_UNSUPPORTED',
+    });
+  });
+
+  it('не чек-лист и неизвестный тип — NOTE_TYPE_UNSUPPORTED', () => {
+    for (const noteType of ['TEXT', 'UNKNOWN']) {
+      expect(
+        resolveChecklistEditability({ noteType, schemaVersion: DOCUMENT_SCHEMA_VERSION }),
+      ).toEqual({ editable: false, reason: 'NOTE_TYPE_UNSUPPORTED' });
+    }
+  });
+
+  it('старый предикат не ослаблен: чек-лист и для него — нативный read-only', () => {
+    for (const schemaVersion of [DOCUMENT_SCHEMA_VERSION, 2, null]) {
+      expect(resolveNoteEditability({ noteType: 'CHECKLIST', schemaVersion })).toEqual({
+        editable: false,
+        reason: 'NOTE_TYPE_UNSUPPORTED',
+      });
+    }
   });
 });

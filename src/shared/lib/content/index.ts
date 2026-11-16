@@ -235,7 +235,10 @@ export { DOCUMENT_SCHEMA_VERSION, readDocumentSchemaVersion } from './document/s
  * guard'ом схемы молча.
  */
 export {
+  resolveChecklistEditability,
   resolveNoteEditability,
+  type ChecklistEditability,
+  type ChecklistEditabilityInput,
   type NoteEditability,
   type NoteEditabilityInput,
   type NoteEditabilityReason,
