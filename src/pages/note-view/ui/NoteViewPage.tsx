@@ -125,6 +125,9 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
     document: note.checklist,
     noteType: note.noteType,
     checkMode: checkAction.mode,
+    // «Сохранено, но ещё не передано» — факт из снимка сессии (E9-S5, AC1):
+    // страница его не считает и хвост не читает, она только передаёт дальше.
+    pendingSend: note.pendingSend,
   });
 
   const view = resolveNoteView({

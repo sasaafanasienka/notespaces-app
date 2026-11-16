@@ -35,6 +35,7 @@ import {
   readContentUnavailableReason,
   readNoteContentState,
   receiveRemoteUpdate,
+  resendPendingTail,
   setOpenNoteId,
   type NoteContentClient,
 } from '@/shared/lib/content';
@@ -250,6 +251,14 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
         // операций среза (AD-25, AD-50).
         commitChecklistMutation: async (input) =>
           commitChecklistMutation(input, { openDatabase }),
+
+        // Переотправка неподтверждённого хвоста на `connected` (E9-S5, AC1, AC2;
+        // AD-5, AD-30, AD-34, AD-35). Триггер — существующее событие соединения,
+        // которое контроллер уже слушает; функция только читает `readTail` пары
+        // и зовёт `sendUpdate` теми же байтами. Ни таймера, ни шага сессии, ни
+        // второго владельца хвоста: без этой проводки модуль остался бы мёртвым
+        // кодом, а правка без сети — «сохранённой и никуда не поехавшей».
+        resendPendingTail: async (input) => resendPendingTail(input, { openDatabase }),
 
         realtime: { open: openRealtime, close: closeRealtime },
         // Fence снаружи диагностики (E6-S5, AC3): заметка отозванного workspace

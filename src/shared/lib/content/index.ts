@@ -324,6 +324,24 @@ export {
   type ReceiveRemoteUpdateOptions,
   type ReceiveRemoteUpdateResult,
 } from './tail/incoming';
+/*
+ * Переотправка неподтверждённого хвоста (E9-S5, AC1, AC2; AD-5, AD-30, AD-34,
+ * AD-35).
+ *
+ * Наружу — одна функция чтения-отправки: `readTail` по паре
+ * `(noteId, generation)`, фильтр `acked = 0 && quarantined = 0`, порядок `seq`,
+ * стоп на первом `false`. Она ничего не пишет и `acked` не ставит — это делает
+ * только компакция по `DURABLE_STATE_VECTOR`. Вызов живёт в `entities/note` на
+ * существующем событии «соединение установлено»: второго триггера, таймера и
+ * шага сессии не появляется. Репозиторий хвоста наружу не отдаётся: иначе у
+ * вызывающего появился бы второй путь к `yjs_updates`.
+ */
+export {
+  resendPendingTail,
+  type ResendPendingTailInput,
+  type ResendPendingTailOptions,
+  type ResendPendingTailOutcome,
+} from './tail/resend';
 export {
   isTailQuarantineReason,
   readQuarantined,

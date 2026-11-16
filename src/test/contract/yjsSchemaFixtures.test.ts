@@ -16,18 +16,25 @@
  * `contracts/fixtures.yaml`), поэтому тест исполняет контракт, а не свою копию.
  */
 
-import { describe, expect, it } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 
 import {
   CHECKLIST_ERROR_CODES,
   ChecklistReadError,
+  commitChecklistMutation,
+  insertItem,
   readChecklistItems,
+  setTitleWriter,
+  type TitleWriter,
 } from '@/shared/lib/content';
 import {
   materializeDocumentRoots,
   readDocumentShape,
 } from '@/shared/lib/content/document';
+import type { Db } from '@/shared/lib/storage';
+import { insertMany } from '@/shared/lib/storage';
+import { openTestDatabase } from '@/test/database';
 import {
   bytesToHex,
   DUPLICATE_CHECKLIST_ITEM_TRACE,
@@ -204,8 +211,7 @@ describe('yjsSchema: форма элемента (AC2, AC3, AC6)', () => {
   });
 });
 
-describe('yjsSchema: трасса duplicate checklist item id (AC5, AC7)', () => {
-  it('names the file that executes the trace it transcribed', () => {
+describe('yjsSchema: трасса duplicate checklist item id (AC5, AC7)', () => {  it('names the file that executes the trace it transcribed', () => {
     // Поле `executedInThisStory` относится к E3-S7 и остаётся `false`; факт
     // исполнения записан отдельно, чтобы история не переписывалась.
     expect(DUPLICATE_CHECKLIST_ITEM_TRACE.executedInThisStory).toBe(false);
@@ -239,6 +245,218 @@ describe('yjsSchema: трасса duplicate checklist item id (AC5, AC7)', () =>
 
       // Отказ атомарен: документ не «исправлен» и не переписан (AD-43).
       expect(documentBytes(doc)).toBe(before);
+    } finally {
+      doc.destroy();
+    }
+  });
+});
+
+/*
+ * Исполнение фикстур на пути **записи** (E9-S5, AC5; AD-44).
+ *
+ * До этой стори `yjsSchema` исполнялась только читателями: можно было доказать,
+ * что пустой `CHECKLIST` читается и что дубликат `id` отвергается чтением, но не
+ * то, что путь записи (единственная дверь `commitChecklistMutation`) ведёт себя по
+ * контракту. Здесь фикстура идёт в дверь: настоящая SQLite, настоящий `Y.Doc`,
+ * настоящая схема v1.
+ */
+describe('yjsSchema: исполнение на пути записи (AC5; AD-44)', () => {
+  const NOTE_ID = 'note-e9-s5-conformance';
+  const WORKSPACE_ID = 'workspace-e9-s5-conformance';
+  const GENERATION = 3;
+
+  let db: Db | undefined;
+
+  /** Заглушка писателя заголовка: дебаунс не оставляет живых таймеров. */
+  function inertTitleWriter(): TitleWriter {
+    return {
+      schedule: () => undefined,
+      flush: async () => undefined,
+      dispose: () => undefined,
+    };
+  }
+
+  beforeEach(() => {
+    setTitleWriter(inertTitleWriter());
+  });
+
+  afterEach(async () => {
+    setTitleWriter(null);
+    await db?.close();
+    db = undefined;
+  });
+
+  async function openDatabase(): Promise<Db> {
+    db = await openTestDatabase();
+
+    // Строка проекции пишется продуктовым репозиторием, а не SQL в тесте:
+    // второго писателя `notes` нет (AD-26), и страж это проверяет сканом `src`.
+    await insertMany(db.driver, [
+      {
+        id: NOTE_ID,
+        workspaceId: WORKSPACE_ID,
+        title: null,
+        type: 'CHECKLIST',
+        lifecycle: 'READY',
+        noteGeneration: GENERATION,
+        version: 1,
+        rawJson: JSON.stringify({ id: NOTE_ID, type: 'CHECKLIST' }),
+        updatedAt: '2026-11-16T00:00:00.000Z',
+      },
+    ]);
+
+    return db;
+  }
+
+  function options(database: Db) {
+    return { openDatabase: async () => ({ driver: database.driver }) };
+  }
+
+  async function tailRowCount(database: Db): Promise<number> {
+    const rows = await database.driver.getAll<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM yjs_updates',
+    );
+
+    return Number(rows[0]?.total ?? 0);
+  }
+
+  it('пустой CHECKLIST принимается, первый пункт создаёт items и не ломает meta/title', async () => {
+    const database = await openDatabase();
+    const doc = documentFromFixture(checklistFixture());
+
+    try {
+      // Фикстура кодирует только `meta`: `items` и `title` пока не существуют.
+      expect(doc.share.has('items')).toBe(false);
+      expect(doc.share.has('title')).toBe(false);
+
+      const result = await commitChecklistMutation(
+        {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          doc,
+          mutation: (items) => {
+            insertItem(items, { id: ITEM_A, text: 'first' });
+          },
+          send: () => true,
+        },
+        options(database),
+      );
+
+      expect(result).toMatchObject({ ok: true, sent: true, itemCount: 1, itemIds: [ITEM_A] });
+      expect(await tailRowCount(database)).toBe(1);
+
+      // Запись создала корень `items` — ровно им, а не чтением (AD-43).
+      expect(doc.share.has('items')).toBe(true);
+      expect(readChecklistItems(doc)).toEqual([{ id: ITEM_A, text: 'first' }]);
+      // `meta` цел, `title` не материализован: правило заголовка — S4.
+      expect(readDocumentShape(doc)).toMatchObject({
+        schemaVersion: checklistFixture().schemaVersion,
+        noteType: 'CHECKLIST',
+      });
+      expect(doc.share.has('title')).toBe(false);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('дубликат id из фикстуры отвергается на записи целиком и не пишет строки', async () => {
+    const database = await openDatabase();
+    const doc = documentFromFixture(checklistFixture());
+
+    try {
+      materializeDocumentRoots(doc, 'CHECKLIST');
+
+      const duplicateId = DUPLICATE_CHECKLIST_ITEM_TRACE.duplicateItemId;
+
+      addItem(doc, { id: duplicateId, text: 'first' });
+      addItem(doc, { id: duplicateId, text: 'second' });
+
+      const before = documentBytes(doc);
+
+      const result = await commitChecklistMutation(
+        {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          doc,
+          // Мутация любая: документ уже вне схемы, и дверь обязана отвергнуть
+          // правку целиком, а не «применить то, что получилось».
+          mutation: (items) => {
+            insertItem(items, { id: ITEM_A, text: 'third' });
+          },
+          send: () => true,
+        },
+        options(database),
+      );
+
+      expect(result).toEqual({
+        ok: false,
+        code: CHECKLIST_ERROR_CODES.duplicateItemId,
+      });
+      // Эквивалент контрактного `DOCUMENT_SCHEMA_INVALID` — код клиента.
+      expect(CHECKLIST_ERROR_CODES.duplicateItemId).toBe('CHECKLIST_DUPLICATE_ITEM_ID');
+      expect(await tailRowCount(database)).toBe(0);
+      expect(documentBytes(doc)).toBe(before);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('строковый text и неизвестное поле отвергаются и при попытке записи', async () => {
+    const database = await openDatabase();
+    const doc = documentFromFixture(checklistFixture());
+
+    try {
+      materializeDocumentRoots(doc, 'CHECKLIST');
+      addRawItem(doc, { id: ITEM_A, text: 'plain string' });
+
+      const before = documentBytes(doc);
+
+      const result = await commitChecklistMutation(
+        {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          doc,
+          mutation: (items) => {
+            insertItem(items, { id: ITEM_B, text: 'second' });
+          },
+          send: () => true,
+        },
+        options(database),
+      );
+
+      expect(result).toEqual({ ok: false, code: CHECKLIST_ERROR_CODES.unsupportedText });
+      expect(await tailRowCount(database)).toBe(0);
+      expect(documentBytes(doc)).toBe(before);
+
+      // Неизвестное поле — тот же исход: документ вне схемы не «починится»
+      // первой правкой (AD-43).
+      const unknown = documentFromFixture(checklistFixture());
+
+      try {
+        materializeDocumentRoots(unknown, 'CHECKLIST');
+        addRawItem(unknown, { id: ITEM_A, text: new Y.Text(), extra: true });
+
+        const unknownBefore = documentBytes(unknown);
+
+        const second = await commitChecklistMutation(
+          {
+            noteId: NOTE_ID,
+            generation: GENERATION,
+            doc: unknown,
+            mutation: (items) => {
+              insertItem(items, { id: ITEM_B, text: 'second' });
+            },
+            send: () => true,
+          },
+          options(database),
+        );
+
+        expect(second).toEqual({ ok: false, code: CHECKLIST_ERROR_CODES.unsupportedItem });
+        expect(await tailRowCount(database)).toBe(0);
+        expect(documentBytes(unknown)).toBe(unknownBefore);
+      } finally {
+        unknown.destroy();
+      }
     } finally {
       doc.destroy();
     }

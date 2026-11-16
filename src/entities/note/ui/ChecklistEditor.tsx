@@ -34,6 +34,14 @@ export const CHECKLIST_EDITOR_TEST_IDS = {
   editor: 'note-checklist-editor',
   item: 'note-checklist-item',
   empty: 'note-checklist-empty',
+  /**
+   * Состояние «сохранено, но ещё не передано» (E9-S5, AC1).
+   *
+   * Отдельный `testID`, а не существующий `empty`/`editor`: на устройстве по нему
+   * отличают «правка ждёт соединения» от «пунктов нет», и подпись нельзя спутать
+   * с отказом.
+   */
+  pendingSend: 'note-checklist-pending-send',
 } as const;
 
 /** Тексты списка: один словарь, а не литералы в разметке (AD-38). */
@@ -41,6 +49,14 @@ export const CHECKLIST_EDITOR_TEXTS = {
   empty: 'Пунктов пока нет',
   unavailable: 'Пункты ещё не загружены',
   refused: 'Документ не прошёл проверку схемы',
+  /**
+   * Состояние «не сохранено» как факт, а не потеря (E9-S5, AC1; AD-5, AD-47).
+   *
+   * Формулировка говорит ровно то, что известно: правка уже durable на
+   * устройстве, но сервер её ещё не получил, и переотправка произойдёт сама на
+   * ближайшем `connected`. Ни «ошибка», ни обещания кнопки здесь нет.
+   */
+  pendingSend: 'Изменения сохранены на устройстве и ждут отправки',
 } as const;
 
 export type ChecklistEditorProps = {
@@ -80,6 +96,17 @@ export function ChecklistEditor({ state, renderRow, footer }: ChecklistEditorPro
       {state.kind === 'items' && state.empty ? (
         <Text variant="caption" tone="muted" testID={CHECKLIST_EDITOR_TEST_IDS.empty}>
           {CHECKLIST_EDITOR_TEXTS.empty}
+        </Text>
+      ) : null}
+
+      {/*
+        Состояние «сохранено, но ещё не передано» (E9-S5, AC1). Оно не отбирает ни
+        строк, ни действий: правка durable и редактирование продолжается, а флаг
+        снимает переотправка на `connected`. Ни кнопки, ни второго экрана.
+      */}
+      {state.pendingSend ? (
+        <Text variant="caption" tone="muted" testID={CHECKLIST_EDITOR_TEST_IDS.pendingSend}>
+          {CHECKLIST_EDITOR_TEXTS.pendingSend}
         </Text>
       ) : null}
 

@@ -60,6 +60,7 @@ import {
   type NoteContentState,
   type NoteContentUnavailableReason,
   type NoteEditabilityReason,
+  type ResendPendingTailOutcome,
 } from '@/shared/lib/content';
 import type {
   AppStateLike,
@@ -397,6 +398,21 @@ export interface NoteSessionView {
   readonly connectionCode: string | null;
   /** Доступ отозван (`ACCESS_REVOKED`, AD-32): read-only, повторов нет. */
   readonly accessRevoked: boolean;
+  /**
+   * Есть правка, которую сокет ещё не принял (E9-S5, AC1; AD-5, AD-34).
+   *
+   * `true` — известно, что хотя бы один локальный коммит не доехал
+   * (`sent === false`) либо переотправка на `connected` оставила строки
+   * (`remaining > 0`). Снимается доказательством: `remaining === 0` после
+   * переотправки. Одной успешной отправки мало — она не говорит, что доехало всё,
+   * что лежало в хвосте. Новая сессия (другая пара или `epoch`) начинает с
+   * `false`: чужой хвост к ней не относится.
+   *
+   * Числа строк здесь нет намеренно: точное число знает только чтение хвоста, а
+   * после отказа `send` оно неизвестно, и «1» было бы догадкой. Экран показывает
+   * это состояние как «сохранено, ждёт отправки», а не как потерю (AD-47).
+   */
+  readonly pendingSend: boolean;
 }
 
 /** Исходное состояние: заметка ещё не открыта. Ссылка стабильна. */
@@ -419,6 +435,7 @@ export const INITIAL_NOTE_SESSION_VIEW: NoteSessionView = {
   connection: 'offline',
   connectionCode: null,
   accessRevoked: false,
+  pendingSend: false,
 };
 
 /** Заметка глазами экрана: только то, что нужно открытию (AD-26). */
@@ -537,6 +554,26 @@ export interface NoteSessionDeps {
   readonly commitChecklistMutation?: (
     input: NoteSessionChecklistCommit,
   ) => Promise<CommitChecklistMutationResult>;
+  /**
+   * Переотправка неподтверждённого хвоста на `connected` (E9-S5, AC1, AC2;
+   * AD-5, AD-30, AD-34, AD-35).
+   *
+   * Порт, а не импорт: контроллер не открывает базу и не читает `yjs_updates`
+   * (AD-50), а тест подменяет переотправку счётчиком. В приложении сюда приходит
+   * `resendPendingTail` контентного слоя: она читает `readTail` по паре
+   * `(noteId, generation)`, шлёт байты существующим `sendUpdate` и ничего не
+   * пишет — `acked` ставит только компакция (AD-34 + Q1).
+   *
+   * Необязателен по той же причине, что и дверь чек-листа: без порта поведение
+   * прежнее (хвост не переотправляется), и второй путь отправки не появляется.
+   * Триггер один и он существующий — переход статуса в `connected`; ни таймера,
+   * ни шага сессии, ни второго оркестратора здесь нет.
+   */
+  readonly resendPendingTail?: (input: {
+    readonly noteId: string;
+    readonly generation: number;
+    readonly send: (update: Uint8Array) => boolean;
+  }) => Promise<ResendPendingTailOutcome>;
   readonly realtime: NoteSessionRealtimePort;
   readonly ticketProvider: TicketProvider;
   readonly appState?: AppStateLike;
@@ -611,6 +648,16 @@ interface ActiveSession {
   busy: boolean;
   /** Сессия закрыта: результаты запаздывающих промисов отбрасываются. */
   closing: boolean;
+  /**
+   * Статус соединения, который сессия уже видела (E9-S5, AC1).
+   *
+   * Нужен ровно для одного: отличить **переход** в `connected` от повторного
+   * уведомления с тем же статусом. Переотправка хвоста вешается на переход, а не
+   * на «статус равен `connected`»: иначе каждое уведомление движка об изменении
+   * кода ошибки при живом соединении слало бы кадры, а это новая частота
+   * отправки, которой никто не просил (AD-30).
+   */
+  connectionStatus: RealtimeConnectionStatus;
 }
 
 function sessionKey(input: NoteSessionActivation): string {
@@ -662,6 +709,23 @@ function readDocumentLimit(result: unknown): NoteSessionDocumentLimit | null | u
   }
 
   return candidate.applied === true ? null : undefined;
+}
+
+/**
+ * Читает исход отправки локального коммита (E9-S5, AC1; AD-5).
+ *
+ * `deps.commitLocalUpdate` типизирован как `Promise<unknown>`: очередь не обязана
+ * знать форму контентного слоя (AD-50), а мок теста может вернуть что угодно.
+ * Поэтому `sent` распознаётся по контракту `CommitLocalUpdateResult`, а не
+ * приведением: без числа исход неизвестен, и состояние «не передано» не
+ * выдумывается.
+ */
+function readSent(result: unknown): boolean | undefined {
+  if (typeof result !== 'object' || result === null) return undefined;
+
+  const sent = (result as { readonly sent?: unknown }).sent;
+
+  return typeof sent === 'boolean' ? sent : undefined;
 }
 
 /** Соединения нет и не будет: `REJECTED`/`LOGGED_OUT` — read-only (AC5). */
@@ -759,7 +823,8 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
       next.checklistReadOnlyReason === view.checklistReadOnlyReason &&
       next.connection === view.connection &&
       next.connectionCode === view.connectionCode &&
-      next.accessRevoked === view.accessRevoked
+      next.accessRevoked === view.accessRevoked &&
+      next.pendingSend === view.pendingSend
     ) {
       return;
     }
@@ -955,17 +1020,78 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
     // подписка удвоила бы слушателей и утекла бы при закрытии.
     if (session.unsubscribeStatus === null) {
       session.unsubscribeStatus = handle.subscribeStatus((status: RealtimeStatus) => {
+        // Переход, а не «статус равен `connected`» (E9-S5): движок уведомляет и
+        // об изменении кода ошибки, не меняя статус, и переотправка хвоста на
+        // каждое такое уведомление была бы новой частотой кадров.
+        const previous = session.connectionStatus;
+        session.connectionStatus = status.status;
+
         publishFor(session, {
           connection: status.status,
           connectionCode: status.lastError?.code ?? null,
         });
+
+        if (status.status === 'connected' && previous !== 'connected') {
+          resendTail(session);
+        }
       });
     }
 
     const status = handle.getStatus();
+    // Первое чтение статуса — не переход: соединения в этой сессии ещё не было,
+    // и переотправку запускает только уведомление подписки. Повторный
+    // `openRealtime` по той же паре при уже живом сокете тоже не переход: хвост
+    // уже переотправлялся на своём `connected`.
+    session.connectionStatus = status.status;
+
     publishFor(session, {
       connection: status.status,
       connectionCode: status.lastError?.code ?? null,
+    });
+  }
+
+  /**
+   * Переотправляет неподтверждённый хвост пары на переходе в `connected`
+   * (E9-S5, AC1, AC2; AD-5, AD-30, AD-34, AD-35, AD-36).
+   *
+   * Почему задача идёт в существующую очередь портов. Очередь держит порядок
+   * кадров и порядок применения входящих апдейтов (AC4); переотправка — такое же
+   * действие над документом/сокетом, и отдельная очередь дала бы второй порядок.
+   *
+   * Почему гварды перепроверяются внутри. Пока задача ждала очереди, сессию могли
+   * закрыть (`closing`, `doc.destroy()`, handle обнулён) или сменить `epoch`
+   * (logout/новый пользователь): отправлять байты прошлого поколения нельзя
+   * (AD-36). Гварды — те же, что у порта чек-листа.
+   *
+   * Почему `send` читает handle в момент вызова. Сокет мог закрыться посреди
+   * прохода; `?? false` останавливает очередь на первой строке, и оставшиеся
+   * строки ждут следующего `connected` — без цикла, таймера и повторов.
+   */
+  function resendTail(session: ActiveSession): void {
+    const resend = deps.resendPendingTail;
+
+    if (resend === undefined) return;
+
+    enqueue(session, async () => {
+      if (session.closing || active !== session || deps.getEpoch() !== session.epoch) return;
+
+      // Поколение — то же, что у открытого документа и у правок: строки хвоста
+      // скоупятся парой `(note_id, generation)`, и чужая generation не
+      // отправляется (AD-35).
+      const outcome = await resend({
+        noteId: session.noteId,
+        generation: session.generation,
+        send: (bytes: Uint8Array) => session.handle?.sendUpdate(bytes) ?? false,
+      });
+
+      if (session.closing || active !== session || deps.getEpoch() !== session.epoch) return;
+
+      // Отказ чтения оставляет состояние «не передано» как есть: прохода не было,
+      // и объявлять «всё отправлено» нечем. Успешный проход снимает флаг только
+      // при `remaining === 0` — одной принятой строки для этого мало (AD-5).
+      if (!outcome.ok) return;
+
+      publishFor(session, { pendingSend: outcome.remaining > 0 });
     });
   }
 
@@ -1243,6 +1369,7 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
         queue: Promise.resolve(),
         busy: false,
         closing: false,
+        connectionStatus: 'offline',
       };
 
       active = session;
@@ -1374,6 +1501,13 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
             // Строка уже в базе — это и есть локальный коммит (E6-S7, AC3).
             deps.onLocalCommit?.();
 
+            // Кадр мог не уйти (`send === false`): правка durable, но ещё не
+            // передана. Экран видит это состоянием, а не потерей (E9-S5, AC1);
+            // снять флаг может только переотправка с `remaining === 0`.
+            if (readSent(committed) === false) {
+              publishFor(session, { pendingSend: true });
+            }
+
             return committed;
           });
 
@@ -1460,6 +1594,39 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
           checklistQueue = next.catch(() => undefined);
 
           const result = await next;
+
+          if (!session.closing && active === session) {
+            // Отказ по пределу документа обязан дойти до экрана (E9-S5, AC3):
+            // полоска `note-view-document-too-large` — существующая, и путь
+            // пунктов показывает её так же, как зеркальный путь и входящий
+            // апдейт. Вторая полоска, второй текст и вторая кнопка не заводятся.
+            if (
+              !result.ok &&
+              result.code === 'DOCUMENT_TOO_LARGE' &&
+              typeof result.limitBytes === 'number'
+            ) {
+              publishFor(session, {
+                documentLimit: {
+                  reason: 'DOCUMENT_TOO_LARGE',
+                  limitBytes: result.limitBytes,
+                },
+              });
+            }
+
+            if (result.ok && result.seq !== null) {
+              // Документ изменился и записан — причина предела снимается: полоска
+              // живёт, пока документ не принял ни одной правки (как у зеркала).
+              publishFor(session, { documentLimit: null });
+
+              // Кадр мог не уйти (`send === false`): правка durable, но ещё не
+              // передана, и экран обязан показать это состоянием, а не потерей
+              // (E9-S5, AC1; AD-5, AD-47). Снять флаг может только переотправка
+              // с `remaining === 0`.
+              if (!result.sent) {
+                publishFor(session, { pendingSend: true });
+              }
+            }
+          }
 
           // Строка уже в базе — это локальный коммит (E6-S7, AC3). Уведомление
           // шлётся только живой сессии: закрытой синхронизировать нечего.

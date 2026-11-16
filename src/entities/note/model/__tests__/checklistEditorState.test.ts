@@ -232,3 +232,29 @@ describe('resolveChecklistEditorState: перестановка и режим о
     }
   });
 });
+
+describe('resolveChecklistEditorState: «сохранено, но не передано» (E9-S5, AC1)', () => {
+  it('передаёт флаг сессии в состояние экрана, не отбирая действий', () => {
+    const state = resolveChecklistEditorState(input({ pendingSend: true }));
+
+    // Это состояние, а не отказ: строки и действия остаются на месте (AD-47).
+    expect(state.pendingSend).toBe(true);
+    expect(state.kind).toBe('items');
+    expect(state.rows).toHaveLength(3);
+    expect(state.canAdd).toBe(true);
+    expect(state.canEditText).toBe(true);
+    expect(state.readOnlyReason).toBeNull();
+    expect(state.refusalCode).toBeNull();
+  });
+
+  it('без флага (и на отказе чтения) состояние — «передано», поведение S2–S4', () => {
+    expect(resolveChecklistEditorState(input()).pendingSend).toBe(false);
+    expect(
+      resolveChecklistEditorState(input({ read: null, pendingSend: false })).pendingSend,
+    ).toBe(false);
+    expect(
+      resolveChecklistEditorState(input({ read: { ok: false, code: 'CHECKLIST_UNSUPPORTED_TEXT' } }))
+        .pendingSend,
+    ).toBe(false);
+  });
+});

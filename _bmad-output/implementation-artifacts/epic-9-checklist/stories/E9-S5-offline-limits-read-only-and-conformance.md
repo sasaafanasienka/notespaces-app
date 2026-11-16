@@ -2,7 +2,7 @@
 story: E9-S5
 epic: E9
 title: "Офлайн, предел, read-only и conformance"
-status: ready
+status: done
 baseline_commit: 272052c09c40ab23ad8b92c0d6f45fe75fd31bb0
 depends_on: [E9-S3]
 ad: [AD-5, AD-30, AD-34, AD-35, AD-36, AD-38, AD-43, AD-44, AD-55]
@@ -241,19 +241,95 @@ git diff --stat -- src/test/contract
 
 ## Задачи (чеклист)
 
-- [ ] `resendPendingTail`: чтение `readTail`, фильтр `acked = 0 && !quarantined`, порядок `seq`, остановка на
+- [x] `resendPendingTail`: чтение `readTail`, фильтр `acked = 0 && !quarantined`, порядок `seq`, остановка на
       `false`, ничего не пишет, `acked` не ставит.
-- [ ] `content/index.ts`: публичный API переотправки.
-- [ ] `noteSession`: на `connected` — переотправка текущей `(noteId, generation)`; `epoch`/`closing`-guard;
+- [x] `content/index.ts`: публичный API переотправки.
+- [x] `noteSession`: на `connected` — переотправка текущей `(noteId, generation)`; `epoch`/`closing`-guard;
       без нового таймера и триггера.
-- [ ] Тест: офлайн-правка → строка `acked = 0` → `connected` → те же байты ушли в порядке `seq` → `acked` не
+- [x] Тест: офлайн-правка → строка `acked = 0` → `connected` → те же байты ушли в порядке `seq` → `acked` не
       изменился; повторный `connected` идемпотентен.
-- [ ] Тест: `quarantined`/чужая generation не отправляются; `send === false` останавливает очередь.
-- [ ] Тест: предел → `DOCUMENT_TOO_LARGE` + существующая полоска; 100 КиБ проходят.
-- [ ] Тест: `schemaVersion = 2`, смена `epoch`, `ACCESS_REVOKED` — ни строки, ни кадра.
-- [ ] Тест conformance: пустой CHECKLIST, дубликат `id` целиком, строковый `text`, неизвестное поле.
-- [ ] Проверить, что стражи `limits.test.ts` / `documentLimit.test.ts` / `socketFrameCeiling.test.ts`
+- [x] Тест: `quarantined`/чужая generation не отправляются; `send === false` останавливает очередь.
+- [x] Тест: предел → `DOCUMENT_TOO_LARGE` + существующая полоска; 100 КиБ проходят.
+- [x] Тест: `schemaVersion = 2`, смена `epoch`, `ACCESS_REVOKED` — ни строки, ни кадра.
+- [x] Тест conformance: пустой CHECKLIST, дубликат `id` целиком, строковый `text`, неизвестное поле.
+- [x] Проверить, что стражи `limits.test.ts` / `documentLimit.test.ts` / `socketFrameCeiling.test.ts`
       зелёные и не дублированы; DS-строка `acked = 0` на месте.
-- [ ] Гейты 0; границы без diff. Коммит `feat(E9-S5): …` делает разработчик стори.
+- [x] Гейты 0; границы без diff. Коммит `feat(E9-S5): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+Сделано 2026-11-16 (стенд Windows, Node v22.23.4; baseline `7f0597ed`, родительский гейт после S4 — 227
+файлов / 3091 тест).
+
+**Что изменено.**
+
+- `src/shared/lib/content/tail/resend.ts` — **новый** модуль `resendPendingTail({noteId, generation, send,
+  openDatabase?})`: `readTail` по паре (SQL уже скоупит `generation`), фильтр `!acked && !quarantined`,
+  явная сортировка по `seq`, `send(row.update)` по порядку, остановка на первом `false`; итог
+  `{ok: true, sent, remaining}` либо `{ok: false, code: 'TAIL_READ_FAILED'}`. Ни одной записи: нет ни
+  `appendUpdate`, ни `markAcked`, ни `deleteAcked`, ни `INSERT`/`UPDATE`, ни транзакций.
+- `src/shared/lib/content/index.ts` — публичный API (`resendPendingTail` + три типа); репозиторий хвоста
+  наружу не отдан, второго пути к `yjs_updates` нет.
+- `src/entities/note/model/noteSession.ts` — переотправка на **переходе** `!== connected → connected` в
+  существующей подписке на статус; порт `resendPendingTail` необязателен (как дверь чек-листа), задача идёт
+  в существующую `enqueue`, гварды `closing`/`active`/`epoch` те же, что у порта чек-листа, `send` читает
+  `session.handle` в момент вызова. Новый булев снимок `pendingSend` (ставится при `sent === false`,
+  снимается только `remaining === 0`). Отказ `DOCUMENT_TOO_LARGE` на пути пунктов публикуется в
+  существующую `view.documentLimit`, успешная правка её снимает — как у зеркального пути.
+- `src/entities/note/model/useOpenNote.ts` — проводка порта (без неё модуль остался бы мёртвым кодом).
+- `checklistEditorState` → `useChecklistEditor` → `ChecklistEditor` → `NoteViewPage` — состояние
+  «сохранено и ждёт отправки»: один булев флаг из снимка сессии, одна подпись из словаря, один `testID`
+  (`note-checklist-pending-send`); ни текста пунктов, ни байтов, ни второго экрана и кнопки.
+- Тесты: `tail/__tests__/resend.test.ts` (**новый**, 9 тестов, настоящая SQLite), `noteSession.test.ts`
+  (+5 тестов на переход/повтор/`closing`/`epoch`/отсутствие порта), `src/test/__tests__/checklistLimits.test.ts`
+  (**новый**, 8 тестов: предел + полоска, 100 КиБ, `schemaVersion = 2`, `epoch`, fence, кадр чужого
+  поколения, `pendingSend` на отказе отправки, снятие полоски), `test/contract/yjsSchemaFixtures.test.ts`
+  (+3 теста исполнения фикстур на пути записи), `checklistEditorState.test.ts` (+2 теста модели).
+
+**Старые ожидания не переписывались (0).** Дополнены две фикстуры, ожидания в них прежние:
+`features/edit-checklist/model/__tests__/checklistActionState.test.ts` (литерал `ChecklistEditorState`
+получил `pendingSend: false` — иначе TypeScript; как в S3 с `checkMode`/`canToggle`) и
+`test/contract/yjsSchemaFixtures.test.ts` (сид `notes` через продуктовый `insertMany`, а не SQL в тесте:
+страж `titleWriter.test.ts` требует «`INSERT INTO notes` только в репозитории»).
+
+**Изменение поведения E4/E6 названо явно.** Переотправка — механизм контентного слоя, а не чек-листа,
+поэтому на `connected` теперь переотправляется хвост **любой открытой** заметки, включая `TEXT` (это и
+есть смысл шва из `deferred-work.md`, E5-S2). Порядок сессии AD-30, ровно один push и один pull, страница
+и курсор одной транзакцией, durable-before-send не изменились: `src/shared/lib/realtime/*`,
+`src/shared/lib/sync/*`, `tail/outgoing.ts`, `tail/incoming.ts`, `tail/tailRepository.ts`,
+`compaction/*` — без diff; страж `src/test/local-edit/boundaries.test.ts` зелёный (единственный файл с
+`.sendUpdate(` — `noteSession.ts`), `src/test/epic7`/`epic8`/`sync` зелёные.
+
+**Гейты (все 0).** `npx tsc --noEmit`; `npx oxlint` (0 предупреждений, 579 файлов); `npx steiger ./src`
+(No problems found); `npx vitest run` — **229 файлов / 3118 тестов** (baseline 227 / 3091: +2 файла, +27
+тестов); `npm run ci` — 0. Точечные прогоны: `content/tail` 8 файлов / 55 тестов, `content` 45 / 443,
+`entities/note` 21 / 280, `checklistLimits` 1 / 8, `test/contract` 6 / 50, `protocol` 9 / 95,
+`realtime` 13 / 140.
+
+**Стражы «Проверки».** `Select-String resend.ts "acked|markAcked|deleteAcked|appendUpdate|withExclusiveTransaction|INSERT|UPDATE"`
+— только чтение флагов (`!row.acked && !row.quarantined`) и `row.update` в отправке; ни одного
+`markAcked`/`deleteAcked`/`appendUpdate`/`INSERT`/`UPDATE`-стейтмента. `Select-String resend.ts
+"seq|quarantined|send\("` — порядок `seq` и отправка видны. `524288` в `src` — только
+`src/protocol/limits.ts` и существующие тесты-стражи (нового литерала нет; в моём тесте —
+`PROTOCOL_LIMITS.maxEncodedDocumentBytes`). `git diff --stat`/`git status --porcelain` по `contracts`,
+спине, `transport.ts`, `src/protocol`, `package.json`, `editor-web`, `scripts` — пусто.
+
+**Отклонения (с причинами).**
+1. Вместо «счётчика неподтверждённых строк» — булев `pendingSend`. Точное число строк знает только чтение
+   хвоста (`{sent, remaining}`); после отказа `send` при локальном коммите оно неизвестно, и «1» было бы
+   догадкой (AD-39). Состояние «не сохранено» от этого не страдает: оно и есть «известно, что что-то не
+   передано».
+2. Отказ чтения хвоста — типизированный исход `TAIL_READ_FAILED`, а не проброс: путь живёт в обработчике
+   статуса, где бросать нельзя, а текст ошибки драйвера не логируется (может содержать SQL).
+3. «Не сохранено» показывается одной подписью в существующей разметке списка; второго экрана, второй
+   полоски и второй кнопки не появилось.
+4. Новый порт в `noteSession` необязателен: без него поведение прежнее, поэтому ни одно существующее
+   утверждение `noteSession.test.ts` не менялось.
+5. Хвост **неоткрытых** заметок по-прежнему не переотправляется (названо вне объёма): механизм работает
+   для открытой заметки, любого типа.
+
+**Саморевью.** Субагенты недоступны (глубина делегирования исчерпана), поэтому слои blind-hunter /
+edge-case-hunter / verification-gap пройдены вручную по диффу `7f0597ed..рабочее дерево`; 12 находок и
+вердикты — в `## Review Triage Log` спеки
+`_bmad-output/implementation-artifacts/spec-e9-s5-offline-limits-read-only-and-conformance.md`. Три находки
+закрыты патчами (два теста на новые ветки и уточнение комментария), loopback не потребовался.

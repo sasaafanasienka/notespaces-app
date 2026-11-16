@@ -25,6 +25,7 @@ import {
   DOCUMENT_SCHEMA_VERSION,
   openNoteDocument,
   type NoteContentLoadResult,
+  type ResendPendingTailOutcome,
   type TitleWriter,
 } from '@/shared/lib/content';
 import {
@@ -2150,5 +2151,156 @@ describe('createNoteSession: userId после офлайн-старта (E6-S1,
     expect(harness.realtime.opens).toEqual([
       { userId: USER_ID, noteId: 'n1', enabled: true, sessionState: 'AUTHENTICATED' },
     ]);
+  });
+});
+
+describe('createNoteSession: переотправка хвоста на connected (E9-S5, AC1, AC2)', () => {
+  /** Байты «строки хвоста»: одинаковые во всех проходах — так и должно быть. */
+  const TAIL_BYTES = new Uint8Array([1, 2, 3]);
+
+  /**
+   * Харнесс с портом переотправки: `outcomes` — очередь исходов прохода (по
+   * одному на `connected`), `inputs` — что контроллер передал в порт.
+   */
+  function createResendHarness(outcomes: readonly ResendPendingTailOutcome[]): {
+    readonly harness: Harness;
+    readonly inputs: readonly { noteId: string; generation: number }[];
+  } {
+    const inputs: { noteId: string; generation: number }[] = [];
+    const queue = [...outcomes];
+
+    const harness = createHarness({
+      overrides: {
+        resendPendingTail: async (input) => {
+          inputs.push({ noteId: input.noteId, generation: input.generation });
+          // Отправка идёт тем же путём, что у живой правки: байты отдаются
+          // `sendUpdate` открытого сокета, а не второму продюсеру кадров.
+          input.send(TAIL_BYTES);
+
+          return queue.shift() ?? { ok: true, sent: 0, remaining: 0 };
+        },
+      },
+    });
+
+    return { harness, inputs };
+  }
+
+  it('переотправляет хвост на переходе в connected через sendUpdate сокета', async () => {
+    const { harness, inputs } = createResendHarness([{ ok: true, sent: 1, remaining: 0 }]);
+    harness.realtime.setSendResult(() => true);
+
+    await harness.controller.activate(activation());
+
+    expect(harness.controller.getView().pendingSend).toBe(false);
+    expect(inputs).toEqual([]);
+
+    harness.realtime.emitStatus('connected');
+    await flush();
+
+    // Пара — текущая: та же заметка и то же поколение, что у открытого документа.
+    expect(inputs).toEqual([{ noteId: 'n1', generation: 1 }]);
+    // Байты ушли существующей точкой отправки, а `acked` никто не ставил: строки
+    // остаются `acked = 0` до компакции (это доказывает `resend.test.ts`).
+    expect(harness.realtime.sends).toHaveLength(1);
+    expect(harness.realtime.sends[0]).toEqual(TAIL_BYTES);
+    expect(harness.controller.getView().pendingSend).toBe(false);
+  });
+
+  it('не переотправляет без перехода и повторяет на повторном connected', async () => {
+    const { harness, inputs } = createResendHarness([
+      { ok: true, sent: 1, remaining: 0 },
+      { ok: true, sent: 1, remaining: 0 },
+    ]);
+    harness.realtime.setSendResult(() => true);
+
+    await harness.controller.activate(activation());
+
+    // Переход в `reconnecting` — ещё не соединение: прохода нет.
+    harness.realtime.emitStatus('reconnecting');
+    await flush();
+    expect(inputs).toHaveLength(0);
+
+    harness.realtime.emitStatus('connected');
+    await flush();
+    expect(inputs).toHaveLength(1);
+
+    // Повторное уведомление с тем же статусом — не переход: второго прохода нет.
+    harness.realtime.emitStatus('connected');
+    await flush();
+    expect(inputs).toHaveLength(1);
+
+    // Связь пропала и вернулась — новый переход, и те же байты уходят снова:
+    // Yjs-апдейт идемпотентен (доказано в `resend.test.ts`).
+    harness.realtime.emitStatus('offline');
+    harness.realtime.emitStatus('connected');
+    await flush();
+
+    expect(inputs).toHaveLength(2);
+    expect(harness.realtime.sends).toHaveLength(2);
+    expect(harness.realtime.sends[1]).toEqual(TAIL_BYTES);
+  });
+
+  it('показывает «не передано» по исходу прохода и снимает только при remaining = 0', async () => {
+    const { harness } = createResendHarness([
+      { ok: true, sent: 0, remaining: 2 },
+      { ok: true, sent: 2, remaining: 0 },
+    ]);
+    harness.realtime.setSendResult(() => true);
+
+    await harness.controller.activate(activation());
+
+    harness.realtime.emitStatus('connected');
+    await flush();
+    expect(harness.controller.getView().pendingSend).toBe(true);
+
+    harness.realtime.emitStatus('offline');
+    harness.realtime.emitStatus('connected');
+    await flush();
+    expect(harness.controller.getView().pendingSend).toBe(false);
+  });
+
+  it('не начинается у закрытой сессии и при чужом epoch (AD-36)', async () => {
+    const reasons: string[] = [];
+    let epoch = 1;
+
+    const harness = createHarness({
+      overrides: {
+        getEpoch: () => epoch,
+        resendPendingTail: async () => {
+          reasons.push('resend');
+
+          return { ok: true, sent: 0, remaining: 0 };
+        },
+      },
+    });
+
+    await harness.controller.activate(activation());
+
+    // Смена поколения между постановкой и проходом: байты прошлого поколения не
+    // отправляются.
+    epoch = 2;
+    harness.realtime.emitStatus('connected');
+    await flush();
+    expect(reasons).toEqual([]);
+
+    // Закрытая сессия: подписка снята, переотправки нет.
+    epoch = 1;
+    harness.controller.deactivate();
+    harness.realtime.emitStatus('connected');
+    await flush();
+    expect(reasons).toEqual([]);
+  });
+
+  it('без порта поведение прежнее: connected только публикует статус', async () => {
+    const harness = createHarness();
+
+    await harness.controller.activate(activation());
+
+    harness.realtime.emitStatus('connected');
+    await flush();
+
+    expect(harness.realtime.sends).toEqual([]);
+    expect(harness.controller.getView().connection).toBe('connected');
+    expect(harness.controller.getView().pendingSend).toBe(false);
   });
 });

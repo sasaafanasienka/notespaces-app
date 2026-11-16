@@ -139,6 +139,19 @@ export interface ChecklistEditorState {
    * (AD-20, AD-49). `false` — переключатель недоступен, рядом стоит причина.
    */
   readonly canToggle: boolean;
+  /**
+   * Правка сохранена на устройстве, но ещё не передана серверу (E9-S5, AC1).
+   *
+   * Не ошибка и не потеря: `yjs_updates` содержит байты правки, документ и текст
+   * пунктов на месте, и переотправка произойдёт на ближайшем `connected` (AD-5,
+   * AD-30). Поэтому это отдельное состояние экрана, а не `refusalCode` и не
+   * `readOnlyReason`: список остаётся редактируемым.
+   *
+   * Числа строк здесь нет намеренно: точное число знает только чтение хвоста, а
+   * после отказа отправки оно неизвестно, и «1» было бы догадкой (AD-39 — наружу
+   * уходят только счётчики, которые действительно посчитаны).
+   */
+  readonly pendingSend: boolean;
 }
 
 /** Вход решения: тип заметки, версия схемы и результат чтения (AC1, AC5). */
@@ -157,6 +170,15 @@ export interface ChecklistEditorStateInput {
    * настоящее решение `checklistCheckAction`.
    */
   readonly checkMode?: ChecklistCheckMode;
+  /**
+   * Есть правка, которую сокет ещё не принял (E9-S5, AC1).
+   *
+   * Приходит из снимка сессии (`NoteSessionView.pendingSend`), а не считается
+   * здесь: точное число ожидающих строк знает только контентный слой. Модель
+   * только переводит факт в состояние экрана — «сохранено, ждёт отправки».
+   * Необязателен: без него поведение S2–S4 (флага нет).
+   */
+  readonly pendingSend?: boolean;
 }
 
 /** Счётчики по строкам: число пунктов и число отмеченных. */
@@ -195,6 +217,10 @@ export function resolveChecklistEditorState(
   // вторым источником правды, который контракт игнорирует (AD-20, AD-49).
   const canToggle = editability.editable && checkMode === 'document';
 
+  // Флаг «ещё не передано» — готовый факт из сессии (E9-S5, AC1): модель не
+  // считает строки хвоста и не читает базу. Без него поведение S2–S4.
+  const pendingSend = input.pendingSend === true;
+
   const emptyCounts: ChecklistEditorCounts = { items: 0, checked: 0 };
   const noActions = {
     canAdd: false,
@@ -214,6 +240,7 @@ export function resolveChecklistEditorState(
       refusalCode: null,
       refusalText: null,
       checkMode,
+      pendingSend,
       ...noActions,
     };
   }
@@ -232,6 +259,7 @@ export function resolveChecklistEditorState(
       refusalCode: input.read.code,
       refusalText: input.read.code,
       checkMode,
+      pendingSend,
       ...noActions,
     };
   }
@@ -260,6 +288,7 @@ export function resolveChecklistEditorState(
     refusalCode: null,
     refusalText: null,
     checkMode,
+    pendingSend,
     canAdd: editability.editable,
     canEditText: editability.editable,
     canRemove: editability.editable,

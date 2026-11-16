@@ -55,6 +55,14 @@ export interface UseChecklistEditorOptions {
    * расписания. Экран всегда передаёт настоящее решение `checklistCheckAction`.
    */
   readonly checkMode?: ChecklistCheckMode;
+  /**
+   * Есть правка, которую сокет ещё не принял (E9-S5, AC1).
+   *
+   * Берётся из снимка сессии (`NoteSessionView.pendingSend`): модель не считает
+   * строки хвоста и не читает базу, она только показывает состояние «сохранено,
+   * ждёт отправки». Необязателен — без него поведение S2–S4.
+   */
+  readonly pendingSend?: boolean;
 }
 
 /** Результат хука: готовое состояние экрана и действия над пунктами (AC2–AC4). */
@@ -112,6 +120,7 @@ export function createChecklistEditor(
   document: NoteSessionChecklistDocument | null,
   noteType: string,
   checkMode: ChecklistCheckMode = 'document',
+  pendingSend = false,
 ): ChecklistEditorResult {
   const state = resolveChecklistEditorState({
     noteType,
@@ -119,6 +128,8 @@ export function createChecklistEditor(
     // Режим авторитета приходит готовым решением (E9-S3, AC3, AC4): в режиме
     // overlay документный `checked` не читается вовсе (AD-20).
     checkMode,
+    // «Ещё не передано» — готовый факт сессии, а не измерение модели (E9-S5).
+    pendingSend,
     read: document === null ? null : document.readItems(checkMode),
   });
 
@@ -168,10 +179,10 @@ export function createChecklistEditor(
  * пункты могли измениться, и не читает живой документ в обход снимка (AD-41).
  */
 export function useChecklistEditor(options: UseChecklistEditorOptions): ChecklistEditorResult {
-  const { document, noteType, checkMode = 'document' } = options;
+  const { document, noteType, checkMode = 'document', pendingSend = false } = options;
 
   return useMemo(
-    () => createChecklistEditor(document, noteType, checkMode),
-    [document, noteType, checkMode],
+    () => createChecklistEditor(document, noteType, checkMode, pendingSend),
+    [document, noteType, checkMode, pendingSend],
   );
 }

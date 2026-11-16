@@ -43,6 +43,9 @@ function editorState(overrides: Partial<ChecklistEditorState> = {}): ChecklistEd
     // Литерал дополнен двумя полями — существующие ожидания не менялись.
     checkMode: 'document',
     canToggle: true,
+    // E9-S5: состояние «ещё не передано» появилось в состоянии экрана; здесь его
+    // нет (правка отправлена), и срез действий от него не зависит.
+    pendingSend: false,
     ...overrides,
   };
 }
