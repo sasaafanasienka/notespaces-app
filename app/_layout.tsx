@@ -139,6 +139,10 @@ function SessionGate() {  const { needsSignIn, restoring } = useSession();
             экран добавлен каталогом, поэтому `Stack.Protected` не ослаблен и
             второй маршрут не открывает доступа без сессии. */}
         <Stack.Screen name="note/[noteId]/schedule" />
+        {/* Рабочие области (E8-S1, AC7): список, создание общей области и роль.
+            Маршрут в той же защищённой группе, что и остальные: без сессии его
+            не существует, и список областей не открывается анонимно. */}
+        <Stack.Screen name="workspaces" />
         <Stack.Screen name="dev-seed" />
         <Stack.Screen name="dev-content" />
       </Stack.Protected>

@@ -54,6 +54,9 @@ import type {
   AuthUser,
   CreateRealtimeTicketInput,
   CreateRealtimeTicketResult,
+  CreateWorkspaceInput,
+  CreateWorkspaceResult,
+  ListAllWorkspacesInput,
   ListNotesMetadataInput,
   ListWorkspacesInput,
   MetadataConflict,
@@ -73,6 +76,7 @@ import type {
   SyncPushResult,
   ValidatedRealtimeTicket,
   Workspace,
+  WorkspaceListResult,
   WorkspacePage,
 } from './types';
 
@@ -85,6 +89,33 @@ import type {
  * параметр запроса к API, а не лимит хранилища.
  */
 export const PROJECTION_PAGE_SIZE = 100;
+
+/**
+ * Проход по списку workspace'ов упёрся в объявленный предел страниц (E8-S1, AC1).
+ *
+ * Типизированный отказ, а не `throw new Error` с текстом: экран различает
+ * «сервер вернул тот же курсор» и «сеть упала», и во втором случае предлагает
+ * повтор, а в первом — нет, потому что повтор упрётся в ту же границу. Числа в
+ * сообщении — только счётчики, ни тел, ни идентификаторов (AD-39).
+ *
+ * Сам предел приходит из `ListAllWorkspacesInput.maxPages` (в приложении —
+ * `PROJECTION_MAX_PAGES`): своего литерала клиент не заводит (NFR5).
+ */
+export class WorkspacePageLimitError extends Error {
+  /** Сколько страниц успели прочитать, включая последнюю. */
+  readonly pages: number;
+  /** Объявленный предел прохода. */
+  readonly maxPages: number;
+  /** Код отказа для состояния экрана. */
+  readonly code = 'WORKSPACE_LIST_PAGE_LIMIT' as const;
+
+  constructor(pages: number, maxPages: number) {
+    super(`Workspace list exceeds ${maxPages} pages`);
+    this.name = 'WorkspacePageLimitError';
+    this.pages = pages;
+    this.maxPages = maxPages;
+  }
+}
 
 /**
  * Размер страницы change feed по умолчанию (E6-S4, AC1).
@@ -222,6 +253,35 @@ export interface ApiClient {
    * правило выбора (`PERSONAL` + `READY`, ровно один) живёт в слое проекции.
    */
   listWorkspaces(input?: ListWorkspacesInput): Promise<WorkspacePage>;
+  /**
+   * `GET /workspaces` — **весь** список, а не одна страница (E8-S1, AC1).
+   *
+   * Проход идёт до `nextCursor: null`: `limit` — `PROJECTION_PAGE_SIZE` (второго
+   * литерала «100» нет), порядок сервера сохранён, повторный `id` отбрасывается.
+   * Предел страниц — `input.maxPages` (в приложении `PROJECTION_MAX_PAGES`):
+   * одинаковый непустой курсор даёт `WorkspacePageLimitError` ровно на этой
+   * странице, а не бесконечный проход.
+   *
+   * Поколение фиксируется до прохода и сверяется **до разбора** каждой страницы:
+   * ответ, пришедший после смены сессии, не разбирается и не отдаётся
+   * (`{ applied: false }`, AC6). Кэша нет: каждый вызов — новый проход (AD-51).
+   */
+  listAllWorkspaces(input: ListAllWorkspacesInput): Promise<WorkspaceListResult>;
+  /**
+   * `POST /workspaces` — создание `SHARED` прямым REST (E8-S1, AC3–AC6; AD-48).
+   *
+   * Ровно один POST: тело — `CreateWorkspaceRequest` (`id` клиента и `name`
+   * как есть), заголовок `Idempotency-Key` берётся из входа. Автоповтора нет:
+   * `shouldRetry('POST', …)` ложно при любом отказе, поэтому сеть, `429` и `503`
+   * доходят до вызывающего как отказ, а повтор с тем же ключом и телом — решение
+   * пользователя, а не клиента.
+   *
+   * `401` — один single-flight refresh и одна переигровка **того же** тела с
+   * **тем же** ключом (политика `send`). Поколение фиксируется до запроса и
+   * сверяется до разбора: ответ мёртвой сессии — `{ applied: false }`, ни
+   * элемента, ни ошибки (AC6).
+   */
+  createWorkspace(input: CreateWorkspaceInput): Promise<CreateWorkspaceResult>;
   /**
    * `GET /workspaces/{id}/notes` — страница метаданных заметок (E2-S3, AC2).
    *
@@ -469,6 +529,27 @@ function isWorkspace(value: unknown): value is Workspace {
     typeof value['createdAt'] === 'string' &&
     typeof value['updatedAt'] === 'string'
   );
+}
+
+/**
+ * Разбирает `201` ответ `createWorkspace` по форме `Workspace` (E8-S1, AC3).
+ *
+ * Проверяется форма, а не значения enum: `kind`/`lifecycle`/`role` остаются
+ * строками, и неизвестное значение доедет до `workspaceCapabilities`, который
+ * ответит `Unsupported` (AD-38). Отказ разбора — `invalid-response`, а не
+ * «объект с догадками»: половину созданной области применить некуда.
+ */
+function parseWorkspace(transport: HttpResponse): Workspace {
+  const parsed = parseJsonBody(transport, 'workspace');
+
+  if (!isWorkspace(parsed)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'workspace body does not match Workspace',
+    );
+  }
+
+  return parsed;
 }
 
 function isNoteMetadata(value: unknown): value is NoteMetadata {
@@ -1325,6 +1406,81 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       });
 
       return parsePage(response, 'workspace page', isWorkspace);
+    },
+
+    async listAllWorkspaces(
+      input: ListAllWorkspacesInput,
+    ): Promise<WorkspaceListResult> {
+      // Поколение фиксируется до прохода: пользователь может выйти посреди
+      // выгрузки, и страницы мёртвой сессии не должны попасть на экран (AC6).
+      const epoch = getEpoch?.();
+      const pageSize = input.pageSize ?? PROJECTION_PAGE_SIZE;
+      const items: Workspace[] = [];
+      const seen = new Set<string>();
+      let cursor: string | null = null;
+      let pages = 0;
+
+      for (;;) {
+        const response = await send(
+          'GET',
+          `${projectionPaths.workspaces}${pageQuery({ cursor, limit: pageSize })}`,
+          { signal: input.signal },
+        );
+
+        // Сверка **до разбора**: ответ мёртвой сессии не разбираем и не отдаём
+        // ни списком, ни ошибкой (тот же приём, что у тикета).
+        if (getEpoch !== undefined && getEpoch() !== epoch) {
+          return { applied: false };
+        }
+
+        const page = parsePage(response, 'workspace page', isWorkspace);
+        pages += 1;
+
+        for (const workspace of page.items) {
+          // Порядок сервера сохраняется, повтор `id` отбрасывается: два
+          // одинаковых элемента — не два workspace'а (AC1).
+          if (seen.has(workspace.id)) continue;
+
+          seen.add(workspace.id);
+          items.push(workspace);
+        }
+
+        if (page.nextCursor === null) {
+          return { applied: true, list: { items, pages } };
+        }
+
+        // Тот же непустой курсор: проход прекращается типизированным отказом
+        // ровно на объявленной границе, а не крутится вечно (AC1).
+        if (pages >= input.maxPages) {
+          throw new WorkspacePageLimitError(pages, input.maxPages);
+        }
+
+        cursor = page.nextCursor;
+      }
+    },
+
+    async createWorkspace(
+      input: CreateWorkspaceInput,
+    ): Promise<CreateWorkspaceResult> {
+      // Поколение фиксируется до запроса, как у тикета (AC6).
+      const epoch = getEpoch?.();
+
+      // Ровно один POST: `Content-Type` ставится по наличию тела, ключ
+      // идемпотентности — из входа, а не «сгенерируем на попытку». Повтор с тем
+      // же ключом и тем же телом — решение пользователя (AD-48, AC4).
+      const response = await send('POST', projectionPaths.workspaces, {
+        body: JSON.stringify({ id: input.id, name: input.name }),
+        headers: { 'Idempotency-Key': input.idempotencyKey },
+        signal: input.signal,
+      });
+
+      // Сверка до разбора: ответ старого поколения отбрасывается целиком —
+      // ни элемента списка, ни состояния успеха, ни сообщения об ошибке.
+      if (getEpoch !== undefined && getEpoch() !== epoch) {
+        return { applied: false };
+      }
+
+      return { applied: true, workspace: parseWorkspace(response) };
     },
 
     async listNotes(input: ListNotesMetadataInput): Promise<NoteMetadataPage> {

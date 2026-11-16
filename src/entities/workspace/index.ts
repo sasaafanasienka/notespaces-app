@@ -1,14 +1,21 @@
 /**
- * Публичный API среза `entities/workspace` (E2-S3, AC5; AD-50).
+ * Публичный API среза `entities/workspace` (E2-S3, E8-S1; AD-10, AD-11, AD-38,
+ * AD-50, AD-51).
  *
- * Наружу — только чтение активного workspace и его типы. Движок проекции
- * (`shared/lib/sync`) остаётся внутренним: страница не имеет права импортировать
- * `shared/lib` (Steiger `local/pages-no-shared-lib`), а второй точки чтения
- * workspace в приложении быть не должно (AD-41).
+ * Срез отвечает на два вопроса и не смешивает их:
+ * - «в каком workspace живут заметки этого пользователя и можно ли их читать» —
+ *   `useActiveWorkspace` и движок проекции (E2-S3);
+ * - «какие workspace'и вообще доступны, что в них можно делать и как создать
+ *   общую область» — `useWorkspaceList`, `useCreateWorkspace`,
+ *   `workspaceCapabilities` (E8-S1).
  *
- * `useActiveWorkspace` — реальный потребитель среза: `src/pages/notes-list`
- * берёт из него `workspaceId` и `revision`, а состояние сессии и доступ к токену
- * передаёт аргументами (композиция на слое выше, AD-50).
+ * Движки (`shared/lib/sync`, `shared/api`) остаются внутренними: страница не
+ * имеет права импортировать `shared/lib` (Steiger `local/pages-no-shared-lib`), а
+ * второй точки чтения workspace в приложении быть не должно (AD-41).
+ *
+ * Чего здесь нет и почему: кэша списка (AD-51 — читается заново при каждом
+ * монтировании), действий над `PERSONAL` (AD-10 — их не существует, а не
+ * «спрятаны»), записи в SQLite (список и creation живут в React-состоянии).
  */
 
 export {
@@ -21,6 +28,59 @@ export {
 export type { ToActiveWorkspaceViewInput } from './model/activeWorkspaceState';
 export { getProjectionRefresher, resetProjectionRefresher } from './model/projection';
 export { useActiveWorkspace } from './model/useActiveWorkspace';
+export {
+  canStartWorkspaceMutation,
+  createWorkspaceCreateController,
+  createWorkspaceIntent,
+  useCreateWorkspace,
+  WORKSPACE_MUTATION_SESSION_STATE,
+  WORKSPACE_NAME_MAX_LENGTH,
+  WORKSPACE_NAME_MIN_LENGTH,
+  workspaceCreateAvailability,
+  workspaceNameIssue,
+  type CreateWorkspaceResultView,
+  type UseCreateWorkspaceOptions,
+  type WorkspaceCreateController,
+  type WorkspaceCreateControllerDeps,
+  type WorkspaceCreateIntent,
+  type WorkspaceCreatePhase,
+  type WorkspaceCreateView,
+  type WorkspaceNameIssue,
+} from './model/useCreateWorkspace';
+export {
+  createWorkspaceListController,
+  useWorkspaceList,
+  type UseWorkspaceListOptions,
+  type WorkspaceListController,
+  type WorkspaceListControllerDeps,
+  type WorkspaceListResultView,
+} from './model/useWorkspaceList';
+export {
+  createWorkspaceApiClient,
+  createWorkspaceOperations,
+  type WorkspaceApiOptions,
+  type WorkspaceOperations,
+  type WorkspaceSessionAuth,
+} from './model/workspaceApi';
+export {
+  isSupportedWorkspace,
+  workspaceCapabilities,
+  type WorkspaceCapabilities,
+  type WorkspaceCapabilityInput,
+  type WorkspaceCapabilityKind,
+  type WorkspaceCapabilityRole,
+  type WorkspaceUnsupportedField,
+} from './model/workspaceCapabilities';
+export {
+  buildWorkspaceListState,
+  describeWorkspaceListFailure,
+  type WorkspaceListFailure,
+  type WorkspaceListFailureKind,
+  type WorkspaceListInput,
+  type WorkspaceListPhase,
+  type WorkspaceListState,
+  type WorkspaceRow,
+} from './model/workspaceListState';
 export type {
   ActiveWorkspaceAuth,
   ActiveWorkspaceResult,

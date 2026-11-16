@@ -55,6 +55,17 @@ export const authPaths = {
  */
 export const projectionPaths = {
   workspaces: '/workspaces',
+  /**
+   * `/workspaces/{id}` — исходный путь коллекции плюс идентификатор (E8-S1).
+   *
+   * Один литерал `/workspaces` живёт выше: и `POST /workspaces` (E8-S1), и
+   * `/workspaces/{id}` (E8-S2) собираются из него, поэтому «второй `/workspaces`»
+   * не появляется ни в клиенте, ни в тестах. `workspaceId` кодируется — значение
+   * приходит с сервера, и `../` в нём иначе сменил бы эндпоинт.
+   */
+  workspace(workspaceId: string): string {
+    return `/workspaces/${encodeURIComponent(workspaceId)}`;
+  },
   notes(workspaceId: string): string {
     return `/workspaces/${encodeURIComponent(workspaceId)}/notes`;
   },

@@ -1,0 +1,125 @@
+E8-S1 — гейты, точечные прогоны и стражи
+===============================================================================
+Стенд: Windows, PowerShell 5.1, Node v22.23.4, npm 10.9.9. Дата: 2026-11-16.
+Baseline: 358185ffc78827df947f022d6dfa4e6502eb10f5.
+Стори: _bmad-output/implementation-artifacts/epic-8-workspaces/stories/E8-S1-workspace-list-create-and-roles.md
+
+=== npx tsc --noEmit ===
+exit=0
+
+=== npx oxlint ===
+Found 0 warnings and 0 errors.
+Finished in 30ms on 502 files with 97 rules using 20 threads.
+exit=0
+
+=== npx steiger ./src ===
+node.exe : (node:12232) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///C:/DIY/notespaces/notespaces-app
+    + FullyQualifiedErrorId : NativeCommandError
+To eliminate this warning, add "type": "module" to C:\DIY\notespaces\notespaces-app\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+√ No problems found!
+exit=0
+
+=== npx vitest run (полный прогон) ===
+[S3.3] {"updatesBefore":40,"updatesAfter":0,"tailBytesBefore":3300,"tailBytesAfter":0,"snapshotBytesBefore":56,"snapshotBytesAfter":2965,"appliedSeq":40,"deletedRows":40,"coveredUpdates":40,"durationMs":16}
+[S2.6] {"notes":1000,"noteBytes":102400,"bytesBefore":102400048,"bytesAfter":67072048,"budgetBytes":67108864,"evictedNotes":345,"evictedBytes":35328000,"protectedNotes":14,"protectedRowsBefore":14,"protectedRowsAfter":14,"remainingRows":655,"durationMs":74,"exhausted":false}
+[S2.6-empty] {"notes":3,"noteBytes":102400,"bytesBefore":307200,"bytesAfter":307200,"budgetBytes":1024,"reason":"no-candidates","evictedNotes":0,"protectedNotes":3,"exhausted":true,"budgetExhaustedFlag":true,"durationMs":1}
+ Test Files  193 passed (193)
+      Tests  2373 passed (2373)
+   Duration  15.54s (tests 74%, import 15%, transform 7%, setup 3%, worker 1%)
+exit=0
+
+=== точечные прогоны ===
+src/entities/workspace :: Test Files  7 passed (7) :: Tests  78 passed (78) :: exit=0
+src/shared/api :: Test Files  8 passed (8) :: Tests  191 passed (191) :: exit=0
+src/pages/workspaces :: Test Files  1 passed (1) :: Tests  13 passed (13) :: exit=0
+src/test/__tests__/workspaceBoundary.test.ts :: Test Files  1 passed (1) :: Tests  14 passed (14) :: exit=0
+src/test/__tests__/workspaceOnlineOnly.test.ts :: Test Files  1 passed (1) :: Tests  2 passed (2) :: exit=0
+
+=== npm run ci ===
+Found 0 warnings and 0 errors.
+√ No problems found!
+ Test Files  193 passed (193)
+      Tests  2373 passed (2373)
+exit=0
+
+=== границы: contracts, спина, transport.ts, src/protocol, package.json ===
+git status --porcelain ... -> '' (пусто = diff нет)
+git diff --stat ... -> '' (пусто = diff нет)
+
+=== стражи из раздела «Проверка» (дословно; там, где требуется пусто — matches: 0) ===
+
+--- Select-String -Path src\shared\api\endpoints.ts -Pattern "workspaces|workspace\(" ---
+51: * `workspaces` — список доступных workspace'ов, `notes(workspaceId)` — страница
+57: workspaces: '/workspaces',
+59: * `/workspaces/{id}` — исходный путь коллекции плюс идентификатор (E8-S1).
+61: * Один литерал `/workspaces` живёт выше: и `POST /workspaces` (E8-S1), и
+62: * `/workspaces/{id}` (E8-S2) собираются из него, поэтому «второй `/workspaces`»
+66: workspace(workspaceId: string): string {
+67: return `/workspaces/${encodeURIComponent(workspaceId)}`;
+70: return `/workspaces/${encodeURIComponent(workspaceId)}/notes`;
+
+--- Select-String -Path src\shared\api\client.ts -Pattern "PROJECTION_PAGE_SIZE|createWorkspace|listAllWorkspaces" (первые 24 строки) ---
+57: CreateWorkspaceInput,
+58: CreateWorkspaceResult,
+59: ListAllWorkspacesInput,
+91: export const PROJECTION_PAGE_SIZE = 100;
+101: * Сам предел приходит из `ListAllWorkspacesInput.maxPages` (в приложении —
+259: * Проход идёт до `nextCursor: null`: `limit` — `PROJECTION_PAGE_SIZE` (второго
+269: listAllWorkspaces(input: ListAllWorkspacesInput): Promise<WorkspaceListResult>;
+273: * Ровно один POST: тело — `CreateWorkspaceRequest` (`id` клиента и `name`
+284: createWorkspace(input: CreateWorkspaceInput): Promise<CreateWorkspaceResult>;
+535: * Разбирает `201` ответ `createWorkspace` по форме `Workspace` (E8-S1, AC3).
+1402: limit: input.limit ?? PROJECTION_PAGE_SIZE,
+1411: async listAllWorkspaces(
+1412: input: ListAllWorkspacesInput,
+1417: const pageSize = input.pageSize ?? PROJECTION_PAGE_SIZE;
+1462: async createWorkspace(
+1463: input: CreateWorkspaceInput,
+1464: ): Promise<CreateWorkspaceResult> {
+1489: limit: input.limit ?? PROJECTION_PAGE_SIZE,
+
+--- Get-ChildItem src -Recurse -Include *.ts,*.tsx | Select-String "Idempotency-Key" (файлы) ---
+src\entities\workspace\model\__tests__\useCreateWorkspace.test.ts
+src\entities\workspace\model\useCreateWorkspace.ts
+src\shared\api\__tests__\client.test.ts
+src\shared\api\client.ts
+src\shared\api\endpoints.ts
+src\shared\api\retry.ts
+src\shared\api\types.ts
+src\shared\lib\sync\__tests__\push.test.ts
+src\test\__tests__\workspaceBoundary.test.ts
+src\test\__tests__\workspaceOnlineOnly.test.ts
+Примечание: shared/lib/sync попадает только тестом-стражем push.test.ts, который проверяет ОТСУТСТВИЕ заголовка (baseline); в production-коде shared/lib/sync ключа нет.
+
+--- Get-ChildItem src\entities\workspace -Recurse -Include *.ts | Select-String "getEpoch" (файлы) ---
+src\entities\workspace\model\__tests__\projectionTrigger.test.ts
+src\entities\workspace\model\__tests__\useCreateWorkspace.test.ts
+src\entities\workspace\model\types.ts
+src\entities\workspace\model\useActiveWorkspace.ts
+src\entities\workspace\model\workspaceApi.ts
+
+--- outbox|enqueue|CREATE_WORKSPACE в src\entities\workspace,src\pages\workspaces (должно быть пусто) ---
+matches: 0
+
+--- Get-ChildItem src\entities\workspace\model -Include *.ts | Select-String "retry|attempt" (дословно) ---
+matches: 0
+В PowerShell 5.1 -Include без -Recurse не разворачивает каталог, поэтому та же проверка повторена с -Recurse по production-файлам.
+
+--- Get-ChildItem src\entities\workspace\model -Recurse -Include *.ts (без __tests__) | Select-String "retry|attempt" ---
+matches: 2 — это ссылки в doc-комментарии на существующий API клиента: `ApiError.retryable` и `isRetryableStatus` (workspaceListState.ts:116-117). Собственного цикла повторов нет: `shouldRetry`, `nextDelayMs`, `maxAttempts`, `setTimeout`, `setInterval` в срезе отсутствуют (проверено стражем workspaceBoundary).
+
+--- shared/lib в src\pages\workspaces (должно быть пусто) ---
+matches: 0
+
+--- heroui-native|StyleSheet.create в src\pages\workspaces,src\entities\workspace (должно быть пусто) ---
+matches: 0
+
+--- hex в src\pages\workspaces,src\entities\workspace (должно быть пусто) ---
+matches: 0
+
+=== наблюдённая нестабильность (не дефект среза) ===
+Во время части прогонов на машине параллельно шёл чужой vitest из C:\DIY\live-score (~20 воркеров, CPU 100%).
+Два предсуществующих теста репозиториев (occurrencesRepository и schedulesRepository, проверка удаления пачки id)
+упирались в 5000 мс при нагрузке. Отдельно они зелёные (1,9 с); полный прогон и npm run ci на свободной машине —
+193 файла / 2373 теста, exit 0. Срез E8-S1 к этим тестам не прикасается.

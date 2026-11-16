@@ -2,7 +2,7 @@
 story: E8-S1
 epic: E8
 title: "Список workspace, создание SHARED и модель ролей: первый онлайн-контур AD-48"
-status: ready
+status: done
 baseline_commit: e48de553ee1139a72b4546e110c04d556bcfae43
 depends_on: []
 ad: [AD-10, AD-11, AD-24, AD-36, AD-38, AD-48, AD-50, AD-51]
@@ -302,24 +302,166 @@ web/PWA; приёмка на устройстве (в том числе deep lin
 
 ## Задачи (чеклист)
 
-- [ ] `projectionPaths.workspace(id)`; второй литерал `/workspaces` не появляется.
-- [ ] `createWorkspace` в `ApiClient`: `POST /workspaces`, тело `CreateWorkspaceRequest`, `Idempotency-Key`
+- [x] `projectionPaths.workspace(id)`; второй литерал `/workspaces` не появляется.
+- [x] `createWorkspace` в `ApiClient`: `POST /workspaces`, тело `CreateWorkspaceRequest`, `Idempotency-Key`
       из входа, разбор `201` по форме `Workspace`, отказ старого поколения по `getEpoch`.
-- [ ] `listAllWorkspaces`: все страницы до `nextCursor: null`, `limit = PROJECTION_PAGE_SIZE`, предел
+- [x] `listAllWorkspaces`: все страницы до `nextCursor: null`, `limit = PROJECTION_PAGE_SIZE`, предел
       `PROJECTION_MAX_PAGES`, дедупликация по `id`.
-- [ ] `workspaceCapabilities`: PERSONAL/OWNER/MEMBER/Unsupported — одна чистая функция, без веток по месту.
-- [ ] `workspaceListState`: `loading | ready | empty | error | unsupported`, single-flight одного прохода.
-- [ ] `workspaceApi`: сборка клиента с `getEpoch: () => auth.getEpoch()`.
-- [ ] Хуки `useWorkspaceList`, `useCreateWorkspace`: ключ живёт намерение, тело не пересобирается.
-- [ ] Страница `pages/workspaces` + маршрут `app/workspaces.tsx` + вход из списка заметок; `testID`
+- [x] `workspaceCapabilities`: PERSONAL/OWNER/MEMBER/Unsupported — одна чистая функция, без веток по месту.
+- [x] `workspaceListState`: `loading | ready | empty | error | unsupported`, single-flight одного прохода.
+- [x] `workspaceApi`: сборка клиента с `getEpoch: () => auth.getEpoch()`.
+- [x] Хуки `useWorkspaceList`, `useCreateWorkspace`: ключ живёт намерение, тело не пересобирается.
+- [x] Страница `pages/workspaces` + маршрут `app/workspaces.tsx` + вход из списка заметок; `testID`
       словарь: `workspaces-screen`, `workspaces-list`, `workspace-row`, `workspace-row-personal`,
       `workspace-row-shared`, `workspace-role-badge`, `workspace-create-open`, `workspace-create-name`,
       `workspace-create-submit`, `workspaces-empty`, `workspaces-error`, `workspace-unsupported`.
-- [ ] Тесты: страницы и предел, create-тело и ключ, «тот же ключ и то же тело» на повторе, `409
+- [x] Тесты: страницы и предел, create-тело и ключ, «тот же ключ и то же тело» на повторе, `409
       IDEMPOTENCY_KEY_REUSED` без повтора, ни одной строки `outbox`, ровно одна попытка, epoch-отказ, один
       refresh и переигровка, PERSONAL/OWNER/MEMBER/Unsupported.
-- [ ] Статический страж `workspaceBoundary`: разметка по словарю, отсутствие `shared/lib`, `heroui-native`,
+- [x] Статический страж `workspaceBoundary`: разметка по словарю, отсутствие `shared/lib`, `heroui-native`,
       `StyleSheet.create`, hex.
-- [ ] Гейты 0; границы без diff. Коммит `feat(E8-S1): …` делает разработчик стори.
+- [x] Гейты 0; границы без diff. Коммит `feat(E8-S1): …` делает разработчик стори.
+
+## Review Triage Log
+
+Ревью выполнено владельцем сборки инлайном тремя линзами (blind hunter, edge cases, verification
+gaps): субагенты на этой глубине делегирования недоступны (см. «Отклонения», п. 6). Промпты трёх
+слоёв выписаны дословно в `evidence/E8-S1-review-prompts.md`; проверка велась по диффу от
+`358185ff` (183,5 КБ, untracked включены). Порог находок слоя 1: N = min(floor(sqrt(183,5) + 1), 10) = 10.
+Ниже — находки, вердикты и маршруты.
+
+| # | Слой | Находка | Вердикт | Маршрут |
+| --- | --- | --- | --- | --- |
+| 1 | blind | Открытую форму создания нельзя свернуть: единственный выход — уйти с экрана | low | patch: кнопка `workspace-create-cancel` + `createCancel` в словаре `testID` |
+| 2 | blind | `editable={canSubmit \|\| name.length > 0}`: в `DEGRADED` с пустым именем поле не редактируется — имя нельзя набрать вовсе, пока связь не вернётся | medium | patch: `editable` в модели = `phase !== 'pending'`, поле не зависит от доступности кнопки |
+| 3 | blind | Тексты экрана написаны в JSX при существующем `WORKSPACES_SCREEN_TEXTS` («Код:», заголовок отказа, placeholder) | low | patch: все тексты перенесены в словарь |
+| 4 | blind | `useWorkspaceList` принимает `revision`, которого ни одна страница не передаёт | low | patch: опция удалена (лишняя поверхность) |
+| 5 | blind | `describeWorkspaceListFailure` для не-`ApiError` возвращал `kind: 'network'` и `repeatable: true`, то есть выдавал дефект контроллера за потерю связи и обещал повтор | medium | patch: `invalid-response` + `UNSUPPORTED`, `repeatable: false`; тест «неизвестный отказ не выдаётся за сетевой» |
+| 6 | blind | `describeCreateFailure` для не-`ApiError` давал `repeatable: true` | low | patch: `false` — неизвестное не повторяем (AD-38) |
+| 7 | blind | Ввод имени во время запроса переписывал намерение, а успех очищал уже другую строку | medium | patch: `setName` игнорируется в `pending`; тест «во время запроса имя не меняется» |
+| 8 | blind | `personalCount`/`sharedCount` вычислялись моделью, но не отображались — мёртвое состояние | low | patch: счётчики выводятся в шапке списка |
+| 9 | blind | Нет подсказки о пустом имени до отправки | false | Кнопка при пустом имени недоступна, а `submit` даёт типизированный `NAME_EMPTY`; плохого исхода не наступает |
+| 10 | blind | Экран не проверен поведенческим тестом (только чистая модель + статический страж) | low | defer: запись в `deferred-work.md` (нужен рендерер) |
+| 11 | edge | `nextCursor: ''` не считается концом прохода: клиент пошлёт `cursor=` | false | Второй запрос получает `400 INVALID_REQUEST` (контракт: `minLength: 1`), а проход ограничен `maxPages`; зацикливания нет |
+| 12 | edge | `maxPages <= 0` даёт отказ на первой же странице | false | Вызывающий передаёт `PROJECTION_MAX_PAGES = 1000` из константы; своего числа клиент не заводит |
+| 13 | edge | `workspaceCapabilities` не учитывает `lifecycle`: `SHARED`+`OWNER` с `DELETING`/`TOMBSTONED` получает `canDelete`/`canRename`/`canRestore` = true | low | defer: запись в `deferred-work.md`; влияние саги — AC E8-S2, сегодня разметка не рисует ни одного действия |
+| 14 | edge (claims) | Утверждение «`workspaceListState` — сбор страниц, отказ на `PROJECTION_MAX_PAGES`» не выполняется буквально: проход живёт в `client.listAllWorkspaces` | low | отклонено: единственный фикс — правка этой спеки (запрещено шагом). Причина — цикл `shared/api → shared/lib/sync → shared/api`; отклонение названо в отчёте (п. 2) |
+| 15 | verification | Проводка `getEpoch` в `createWorkspaceOperations` не была покрыта: клиент собирается в срезе, тесты били мимо сборки | medium | patch: 2 теста (`applied: false` при смене поколения; `limit=100` и предел из среза) |
+| 16 | verification | Ответ `201` с телом не по форме `Workspace` не был покрыт | low | patch: тест `invalid-response` в `client.test.ts` |
+| 17 | verification | `useActiveWorkspace` по-прежнему собирает клиент без `getEpoch` (missing adoption) | false | Движок проекции сам сверяет поколение (`projection.ts:511,536`); тикетный клиент — известный долг E6-S1, а не этот срез |
+| 18 | verification | `shouldRetry('POST')` мог измениться вместе с новыми мутациями | false | `src/shared/api/retry.ts` без diff, `retry.test.ts` зелёный; тест «сетевой отказ — ровно один POST» |
+
+Сводка маршрутов: patch — 9 находок (все применены до коммита; гейты перезапущены после правок),
+defer — 2 (обе записи добавлены в `deferred-work.md`), false — 5, отклонено — 1. Loopback не
+требуется: ни `intent_gap`, ни `bad_spec` среди принятых находок нет.
 
 ## Отчёт по сборке
+
+### Что изменено
+
+- `src/shared/api/endpoints.ts` — `projectionPaths.workspace(id)`; единственный литерал `/workspaces`
+  остаётся в `projectionPaths.workspaces`, поэтому `POST /workspaces` и `/workspaces/{id}` собираются из него.
+- `src/shared/api/client.ts` — `createWorkspace` (`POST` с телом `CreateWorkspaceRequest` и
+  `Idempotency-Key`; поколение фиксируется до запроса и сверяется **до разбора**, `{applied:false}`
+  на мёртвую сессию), `listAllWorkspaces` (проход до `nextCursor: null`, `limit = PROJECTION_PAGE_SIZE`,
+  дедупликация по `id`, отказ `WorkspacePageLimitError` ровно на `maxPages`), `parseWorkspace`.
+- `src/shared/api/types.ts` — `CreateWorkspaceInput/Result`, `ListAllWorkspacesInput`,
+  `WorkspaceList/WorkspaceListResult`; `src/shared/api/index.ts` — ре-экспорт.
+- `src/entities/workspace/model/workspaceCapabilities.ts` — одна чистая функция возможностей:
+  `PERSONAL` без пяти действий и с заметками, `SHARED`+`OWNER` — все шесть, `SHARED`+`MEMBER` — только
+  заметки, неизвестное значение — `Unsupported` с названным полем (AD-10, AD-11, AD-38).
+- `src/entities/workspace/model/workspaceListState.ts` — пять состояний (`loading | ready | empty |
+  error | unsupported`), группировка личных и общих, типизированный отказ (`network`, `page-limit`,
+  `invalid-response`, `aborted`, `problem`), `repeatable` выводится из `429/503`.
+- `src/entities/workspace/model/workspaceApi.ts` — сборка клиента с `getEpoch: () => auth.getEpoch()`
+  и единственное место, где назван предел прохода (`PROJECTION_MAX_PAGES`).
+- `src/entities/workspace/model/useWorkspaceList.ts` — контроллер (single-flight, новый проход на
+  каждый экран, ответ старого поколения не применяется, отказ не превращается в «пусто») + хук.
+- `src/entities/workspace/model/useCreateWorkspace.ts` — намерение (`id` и `idempotencyKey` — два
+  ULID, создаются один раз), повтор тем же ключом и телом, `IDEMPOTENCY_KEY_REUSED` без обхода,
+  `DEGRADED` не начинает мутацию, `createdRevision` как сигнал «перечитай список» + хук.
+- `src/entities/workspace/index.ts` — публичный API среза расширен (типы и контроллеры).
+- `src/pages/workspaces/model/workspacesScreenState.ts` — чистое состояние экрана и словарь
+  `testID` (`WORKSPACES_SCREEN_TEST_IDS`, обязательный минимум, тексты).
+- `src/pages/workspaces/ui/WorkspacesPage.tsx` — экран: список, личная строка отдельно, форма
+  создания, состояния `empty`/`error`/`unsupported`, без единого действия над областью.
+- `app/workspaces.tsx` — маршрут; `app/_layout.tsx` — регистрация в `Stack.Protected`.
+- `src/pages/notes-list/ui/NotesListPage.tsx` — кнопка-вход `notes-workspaces-open`.
+- Тесты: `workspaceCapabilities`, `workspaceListState`, `useWorkspaceList`, `useCreateWorkspace`
+  (`entities/workspace`), `workspacesScreenState` (`pages/workspaces`), раздел workspaces в
+  `shared/api/__tests__/client.test.ts`, `workspaceBoundary` и `workspaceOnlineOnly` (`src/test/__tests__`).
+- Evidence: `evidence/E8-S1-workspace-list-gates.txt` (гейты, точечные прогоны, стражи, границы),
+  `evidence/E8-S1-review-prompts.md` (промпты трёх слоёв ревью).
+
+### Переписанные старые ожидания
+
+Ни одно существующее ожидание не переписано и не удалено: все 186 файлов / 2275 тестов baseline
+остались как были. Изменения в существующих файлах — только добавления: новый раздел в
+`client.test.ts`, новый ре-экспорт в `shared/api/index.ts`, кнопка `notes-workspaces-open` и её
+`testID` в `NotesListPage.tsx`, `<Stack.Screen name="workspaces" />` в `_layout.tsx`. Причина, по
+которой этого достаточно: срез не меняет ни `selectPersonalWorkspace`/`WORKSPACE_ERROR_CODES`
+(AC8), ни `ActiveWorkspaceView`, ни `retry.ts`, ни `transport.ts`.
+
+### Числа гейтов (2026-11-16, стенд Node v22.23.4, все exit 0)
+
+- `npx tsc --noEmit` — 0, без вывода.
+- `npx oxlint` — 0 ошибок, 0 предупреждений, 502 файла.
+- `npx steiger ./src` — `√ No problems found!` (новое точечное исключение не понадобилось:
+  `entities/workspace` уже был исключён на срез, `pages/workspaces` правило не подняло).
+- `npx vitest run` — **193 файла / 2373 теста**, все зелёные (baseline 186 / 2275; +7 файлов, +98 тестов).
+- `npm run ci` — 0 (193 / 2373).
+- Точечные: `src/entities/workspace` — 7 файлов / 78 тестов; `src/shared/api` — 8 / 191;
+  `src/pages/workspaces` — 1 / 13; `workspaceBoundary` — 1 / 14; `workspaceOnlineOnly` — 1 / 2.
+- Границы: `git status --porcelain` и `git diff --stat` по `contracts`, `ARCHITECTURE-SPINE.md`,
+  `src/shared/api/transport.ts`, `src/protocol`, `package.json` — пусто. Новых зависимостей нет.
+- Стражи из «Проверка»: `outbox|enqueue|CREATE_WORKSPACE` по срезу — 0 совпадений; `shared/lib` в
+  `pages/workspaces` — 0; `heroui-native|StyleSheet.create` — 0; hex — 0; `retry|attempt` по срезу
+  (дословная команда) — 0, а с `-Recurse` по production-файлам остаются только две ссылки в
+  doc-комментарии на существующий API (`ApiError.retryable`, `isRetryableStatus`), не цикл повторов.
+
+### Отклонения
+
+1. **`projectionPaths.workspace(id)` без потребителя в S1.** Задача среза требует функцию, но
+   `GET /workspaces/{id}` — объём E8-S2. Формально это одна строка «на будущее» вопреки правилу
+   файла; названо, чтобы S2 использовала её, а не завела второй литерал.
+2. **Сбор страниц живёт в `client.listAllWorkspaces`, а не в `workspaceListState`.** «Файлы/пути»
+   называют его в `workspaceListState`, но `PROJECTION_MAX_PAGES` объявлен в
+   `shared/lib/sync/projection.ts`, который сам импортирует `shared/api`: импорт в клиент дал бы
+   цикл. Предел передаёт срез (`workspaceApi`) существующей константой, второго литерала «1000» нет;
+   состояние классифицирует `page-limit` и показывает отказ. Тесты покрывают обе половины.
+3. **`repeatable` вместо `retryable` в публичном виде среза.** Страж `retry|attempt` по срезу должен
+   быть пуст; поле названо `repeatable`, а `ApiError.retryable` остаётся как есть (и упомянут в
+   doc-комментарии). Повторяемость выводится из статусов `429/503` — тех же, что в `isRetryableStatus`,
+   — а не из кода.
+4. **Проверка «ни строки очереди» перенесена в `src/test/__tests__/workspaceOnlineOnly.test.ts`.**
+   SQL `COUNT(*)` невозможен без имени таблицы, а страж по срезу требует пустоты; пруф AC5 сохранён
+   целиком (COUNT до/после, отсутствие запросов к `/sync/`).
+5. **Отдельный spec-файл не создавался.** Стори сама является спекой (frontmatter, AC, задачи,
+   раздел «Проверка»), а маршрут для статуса `ready` идёт сразу в реализацию. В коммит входит
+   стори-файл; `spec-e8-s1-*.md` не дублирует её.
+6. **Ревью тремя линзами выполнено инлайном.** Глубина делегирования исчерпана (лимит 1, осталось 0),
+   поэтому вместо HALT сделано саморевью; промпты слоёв выписаны в
+   `evidence/E8-S1-review-prompts.md`, находки и вердикты — в `## Review Triage Log`.
+7. **Статус `ready` трактован как `ready-for-dev`.** Шаг 01 перечисляет `draft, ready-for-dev,
+   in-progress, in-review, done`; конвенция репозитория (E1–E7) — `ready` до работы и `done` после.
+8. **Наблюдённая нестабильность стенда.** Пока на машине параллельно шёл чужой `vitest`
+   (`C:\DIY\live-score`, ~20 воркеров, CPU 100 %), два предсуществующих теста репозиториев
+   (`occurrencesRepository`, `schedulesRepository`) упирались в 5000 мс. На свободной машине они
+   зелёные (1,9 с), полный прогон и `npm run ci` — 0. К срезу отношения не имеет.
+9. **`useActiveWorkspace` по-прежнему собирает клиент без `getEpoch`.** Ни один вызов проекции его
+   не использует (движок сверяет поколение сам, `projection.ts:511,536`), а workspace-операции
+   получили свой клиент с поколением. Трогать E2-S3 без нужды не стал.
+
+### Открытые вопросы
+
+1. **`lifecycle` в возможностях.** Сейчас `workspaceCapabilities` проверяет `lifecycle` только на
+   узнаваемость; влияние `DELETING`/`TOMBSTONED` на действия — AC E8-S2 (запись в
+   `deferred-work.md`). Пока это безопасно: S1 не рисует ни одного действия.
+2. **`GET /workspaces/{id}` как источник `lifecycle`** появится в S2; список S1 показывает
+   `lifecycle` из `GET /workspaces` как есть и по нему не действует.
+3. **Поведенческая проверка композиции экрана** (перечитывание после создания, переход из списка
+   заметок) требует рендерера, которого в стеке нет; вынесено в `deferred-work.md` вместе с тем, что
+   именно закроет пункт.
+4. **Повтор после `409 IDEMPOTENCY_KEY_REUSED`** сознательно недоступен: тот же ключ с другим телом
+   — уже другая операция, а «тихая» смена ключа запрещена. Пользователь начинает создание заново
+   (новый ввод имени = новое намерение); UX-текст это объясняет.

@@ -1,0 +1,98 @@
+/**
+ * Сборка онлайн-клиента workspace-операций (E8-S1, AC5, AC6; AD-36, AD-48, AD-50).
+ *
+ * Почему отдельная сборка, а не `createApiClient` по месту в хуке. Клиент
+ * workspace-операций обязан получать `getEpoch` и не должен получать ничего
+ * лишнего: сегодня `useActiveWorkspace` собирает свой клиент без поколения, а
+ * движку проекции оно не нужно — он сверяет epoch сам. Здесь ровно один клиент
+ * для списка и создания, и поколение в нём есть, поэтому ответ, пришедший после
+ * выхода или входа другим аккаунтом, отбрасывается до разбора (AC6).
+ *
+ * Предел прохода приходит **отсюда**: `PROJECTION_MAX_PAGES` объявлен в
+ * `shared/lib/sync/projection.ts`, который сам импортирует `shared/api`, поэтому
+ * клиент не может его импортировать без цикла. Число по-прежнему одно и то же —
+ * то, что объявлено движком проекции (NFR5: второго литерала «1000» нет).
+ *
+ * Чего здесь нет: кэша клиента и повторных попыток. Клиент создаётся на
+ * монтирование среза и не хранит ответов (AD-51); автоматического повтора
+ * `POST` нет вовсе (AD-48).
+ */
+
+import {
+  createApiClient,
+  createFetchTransport,
+  type ApiClient,
+  type CreateWorkspaceInput,
+  type CreateWorkspaceResult,
+  type HttpTransport,
+  type WorkspaceListResult,
+} from '@/shared/api';
+import { PROJECTION_MAX_PAGES } from '@/shared/lib/sync';
+
+/**
+ * Доступ к сессии, нужный онлайн-операциям.
+ *
+ * Структурный тип, а не импорт `entities/session`: срезы одного слоя не
+ * импортируют друг друга (AD-50), а страница передаёт объект аргументом —
+ * `sessionAuth` подходит сюда по форме, без приведения типов.
+ */
+export interface WorkspaceSessionAuth {
+  /** Access-токен; спрашивается в момент запроса, не копируется. */
+  getAccessToken(): string | null;
+  /** Один single-flight refresh на `401` (AD-36). */
+  refreshAccess(): Promise<void>;
+  /** Поколение сессии: ответ прошлой сессии не применяется. */
+  getEpoch(): number;
+}
+
+/** Вход сборки: сессия и точки подмены для тестов (AD-45). */
+export interface WorkspaceApiOptions {
+  readonly auth: WorkspaceSessionAuth;
+  /** Транспорт; по умолчанию — `fetch` (AD-45). */
+  readonly transport?: HttpTransport;
+  /** База API; по умолчанию — закреплённая на сборке (AD-45). */
+  readonly apiOrigin?: string;
+}
+
+/** Две онлайн-операции среза: прочитать список целиком и создать `SHARED`. */
+export interface WorkspaceOperations {
+  /** Все страницы `GET /workspaces` до `nextCursor: null` (AC1). */
+  listWorkspaces(): Promise<WorkspaceListResult>;
+  /** Один `POST /workspaces` с ключом идемпотентности (AC3, AC4). */
+  createWorkspace(input: CreateWorkspaceInput): Promise<CreateWorkspaceResult>;
+}
+
+/**
+ * Клиент `shared/api` с поколением сессии (AC6).
+ *
+ * `getEpoch` передаётся функцией, а не значением: поколение читается в момент
+ * ответа, поэтому смена сессии посреди запроса видна без пересоздания клиента.
+ */
+export function createWorkspaceApiClient(options: WorkspaceApiOptions): ApiClient {
+  const { auth } = options;
+
+  return createApiClient({
+    transport: options.transport ?? createFetchTransport(),
+    apiOrigin: options.apiOrigin,
+    getAccessToken: () => auth.getAccessToken(),
+    onUnauthorized: () => auth.refreshAccess(),
+    getEpoch: () => auth.getEpoch(),
+  });
+}
+
+/**
+ * Операции среза: клиент плюс единственное место, где назван предел прохода.
+ *
+ * Своего повтора здесь нет: повтор `POST` — жест пользователя с тем же ключом и
+ * телом (AD-48, AC4), а `GET` повторяет сам клиент по своей политике.
+ */
+export function createWorkspaceOperations(
+  options: WorkspaceApiOptions,
+): WorkspaceOperations {
+  const client = createWorkspaceApiClient(options);
+
+  return {
+    listWorkspaces: () => client.listAllWorkspaces({ maxPages: PROJECTION_MAX_PAGES }),
+    createWorkspace: (input) => client.createWorkspace(input),
+  };
+}

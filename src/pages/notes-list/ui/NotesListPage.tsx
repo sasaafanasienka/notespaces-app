@@ -1,4 +1,4 @@
-﻿import { FlashList, type ListRenderItem, type ViewToken } from '@shopify/flash-list';
+import { FlashList, type ListRenderItem, type ViewToken } from '@shopify/flash-list';
 import { useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
@@ -69,6 +69,7 @@ const LOAD_MORE_SKELETON_COUNT = 3;
  * что проверяет `src/test/__tests__/notesListBoundary.test.ts`.
  */
 const NOTES_TRASH_OPEN_TEST_ID = 'notes-trash-open';
+const NOTES_WORKSPACES_OPEN_TEST_ID = 'notes-workspaces-open';
 const NOTES_TRASH_LIST_TEST_ID = 'notes-trash-list';
 const NOTES_TRASH_EMPTY_TEST_ID = 'notes-trash-empty';
 const NOTE_RESTORE_TEST_ID = 'note-restore';
@@ -187,6 +188,18 @@ export function NotesListPage() {
     setMode('list');
     bumpLocalRevision();
   }, [bumpLocalRevision]);
+
+  /**
+   * Вход в список рабочих областей (E8-S1, AC8).
+   *
+   * Отдельный маршрут, а не режим этого экрана: список областей — второе
+   * онлайн-чтение, и смешивать его с read-моделью SQLite значило бы завести
+   * второй путь данных. Активный workspace при возврате не меняется — выбор
+   * области в нём — E8-S6.
+   */
+  const openWorkspaces = useCallback(() => {
+    router.push('/workspaces');
+  }, [router]);
 
   const { rows, drafts, status, hasMore, loadingMore, error, failureKind, total, loadMore, retry } =
     useNotesList({
@@ -480,7 +493,13 @@ export function NotesListPage() {
             `DEGRADED`, потому что в `REJECTED`/`LOGGED_OUT` экран уже на входе.
             Отдельная строка — чтобы подтверждение не сжимало заголовок. */}
         {screen.showSignOut ? (
-          <Box className="flex-row justify-end">
+          <Box className="flex-row justify-end" gap="sm">
+            {/* Вход в список рабочих областей (E8-S1, AC8): он показывает все
+                области и создаёт общую, но не меняет то, какие заметки читает
+                этот список — активный workspace остаётся прежним. */}
+            <Button size="sm" onPress={openWorkspaces} testID={NOTES_WORKSPACES_OPEN_TEST_ID}>
+              Области
+            </Button>
             <SignOutButton />
           </Box>
         ) : null}

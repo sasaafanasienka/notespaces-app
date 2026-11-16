@@ -1068,3 +1068,295 @@ describe('api client: occurrence window', () => {
     expect(transport.requests[1]?.url).toBe(transport.requests[0]?.url);
   });
 });
+
+describe('api client workspaces (E8-S1)', () => {
+  const WORKSPACE = {
+    id: '01JWORKSPACE000000000000001',
+    kind: 'SHARED',
+    lifecycle: 'READY',
+    name: 'Dacha',
+    role: 'OWNER',
+    ownerId: '01K8E9J6DGNQ4X2ZH4T7W3C5YM',
+    version: 1,
+    createdAt: '2026-11-16T09:00:00Z',
+    updatedAt: '2026-11-16T09:00:00Z',
+  };
+
+  function workspacePage(items: readonly unknown[], nextCursor: string | null): string {
+    return JSON.stringify({ items, nextCursor });
+  }
+
+  function workspaceClient(steps: ConstructorParameters<typeof FakeTransport>[0], options: Partial<ApiClientOptions> = {}) {
+    return makeHarness(steps, {
+      getAccessToken: () => 'access-1',
+      ...options,
+    });
+  }
+
+  describe('createWorkspace (AC3, AC4, AC6)', () => {
+    it('posts the contract body with one Idempotency-Key (AC3)', async () => {
+      const { transport, client } = workspaceClient([
+        { status: 201, body: JSON.stringify(WORKSPACE) },
+      ]);
+
+      const result = await client.createWorkspace({
+        id: WORKSPACE.id,
+        name: 'Dacha',
+        idempotencyKey: '01JIDEMPOTENCY0000000000001',
+      });
+
+      expect(result).toEqual({ applied: true, workspace: WORKSPACE });
+      expect(transport.requests).toHaveLength(1);
+
+      const request = transport.requests[0];
+      expect(request?.method).toBe('POST');
+      expect(request?.url).toBe('https://api.test/v1/workspaces');
+      expect(request?.headers['Content-Type']).toBe('application/json');
+      expect(request?.headers['Authorization']).toBe('Bearer access-1');
+      expect(request?.headers['Idempotency-Key']).toBe('01JIDEMPOTENCY0000000000001');
+      expect(JSON.parse(request?.body ?? '{}')).toEqual({ id: WORKSPACE.id, name: 'Dacha' });
+    });
+
+    it('does not retry the POST on 503 and reports the typed problem (AC5)', async () => {
+      const { transport, client } = workspaceClient([
+        {
+          status: 503,
+          headers: { 'Retry-After': '2' },
+          body: JSON.stringify({ code: 'SERVICE_UNAVAILABLE', traceId: 't-503', status: 503 }),
+        },
+      ]);
+
+      await expect(
+        client.createWorkspace({
+          id: WORKSPACE.id,
+          name: 'Dacha',
+          idempotencyKey: '01JIDEMPOTENCY0000000000001',
+        }),
+      ).rejects.toMatchObject({ kind: 'problem', code: 'SERVICE_UNAVAILABLE', retryable: true });
+
+      expect(transport.requests).toHaveLength(1);
+    });
+
+    it('does not retry a network failure: exactly one attempt (AC5)', async () => {
+      const { transport, client } = workspaceClient([{ fail: 'network' }]);
+
+      await expect(
+        client.createWorkspace({
+          id: WORKSPACE.id,
+          name: 'Dacha',
+          idempotencyKey: '01JIDEMPOTENCY0000000000001',
+        }),
+      ).rejects.toMatchObject({ kind: 'network', retryable: true });
+
+      expect(transport.requests).toHaveLength(1);
+    });
+
+    it('replays once after 401 with the same key and body (AC6)', async () => {
+      let token = 'access-1';
+      const onUnauthorized = vi.fn(async () => {
+        token = 'access-2';
+      });
+
+      const { transport, client } = workspaceClient(
+        [
+          { status: 401, body: JSON.stringify({ code: 'UNAUTHORIZED', traceId: 't-401' }) },
+          { status: 201, body: JSON.stringify(WORKSPACE) },
+        ],
+        { getAccessToken: () => token, onUnauthorized },
+      );
+
+      await client.createWorkspace({
+        id: WORKSPACE.id,
+        name: 'Dacha',
+        idempotencyKey: '01JIDEMPOTENCY0000000000001',
+      });
+
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+      expect(transport.requests).toHaveLength(2);
+      expect(transport.requests[1]?.headers['Authorization']).toBe('Bearer access-2');
+      expect(transport.requests[1]?.headers['Idempotency-Key']).toBe(
+        transport.requests[0]?.headers['Idempotency-Key'],
+      );
+      expect(transport.requests[1]?.body).toBe(transport.requests[0]?.body);
+    });
+
+    it('stops at one replay: the second 401 is terminal (AC6)', async () => {
+      const onUnauthorized = vi.fn(async () => undefined);
+      const { transport, client } = workspaceClient(
+        [
+          { status: 401, body: JSON.stringify({ code: 'UNAUTHORIZED', traceId: 't-401' }) },
+          { status: 401, body: JSON.stringify({ code: 'UNAUTHORIZED', traceId: 't-401-2' }) },
+        ],
+        { onUnauthorized },
+      );
+
+      await expect(
+        client.createWorkspace({
+          id: WORKSPACE.id,
+          name: 'Dacha',
+          idempotencyKey: '01JIDEMPOTENCY0000000000001',
+        }),
+      ).rejects.toMatchObject({ kind: 'problem', code: 'UNAUTHORIZED' });
+
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+      expect(transport.requests).toHaveLength(2);
+    });
+
+    it('discards the response of a dead generation before parsing it (AC6)', async () => {
+      // Поколение читается дважды: до запроса (7) и после ответа (8). Ответ
+      // мёртвой сессии не разбирается вовсе — тело намеренно не `Workspace`.
+      let reads = 0;
+      const { client } = workspaceClient(
+        [
+          {
+            status: 201,
+            body: JSON.stringify({ id: 'not-a-workspace' }),
+          },
+        ],
+        {
+          getEpoch: () => {
+            reads += 1;
+
+            return reads === 1 ? 7 : 8;
+          },
+        },
+      );
+
+      const result = await client.createWorkspace({
+        id: WORKSPACE.id,
+        name: 'Dacha',
+        idempotencyKey: '01JIDEMPOTENCY0000000000001',
+      });
+
+      expect(result).toEqual({ applied: false });
+    });
+
+    it('rejects a 201 body that does not match Workspace (AD-38)', async () => {
+      const { client } = workspaceClient([
+        { status: 201, body: JSON.stringify({ id: 'not-a-workspace', name: 'Dacha' }) },
+      ]);
+
+      await expect(
+        client.createWorkspace({
+          id: WORKSPACE.id,
+          name: 'Dacha',
+          idempotencyKey: '01JIDEMPOTENCY0000000000001',
+        }),
+      ).rejects.toMatchObject({ kind: 'invalid-response', code: 'INVALID_REQUEST' });
+    });
+
+    it('rejects 422 as a typed problem and does not retry (AC3)', async () => {      const { transport, client } = workspaceClient([
+        {
+          status: 422,
+          body: JSON.stringify({ code: 'VALIDATION_FAILED', traceId: 't-422', status: 422 }),
+        },
+      ]);
+
+      await expect(
+        client.createWorkspace({
+          id: WORKSPACE.id,
+          name: '',
+          idempotencyKey: '01JIDEMPOTENCY0000000000001',
+        }),
+      ).rejects.toMatchObject({ kind: 'problem', code: 'VALIDATION_FAILED', retryable: false });
+
+      expect(transport.requests).toHaveLength(1);
+    });
+  });
+
+  describe('listAllWorkspaces (AC1)', () => {
+    it('reads every page with limit=100, keeps order and drops duplicates (AC1)', async () => {
+      const first = { ...WORKSPACE, id: '01JWS000000000000000000000A', name: 'First' };
+      const second = { ...WORKSPACE, id: '01JWS000000000000000000000B', name: 'Second' };
+      const third = { ...WORKSPACE, id: '01JWS000000000000000000000C', name: 'Third' };
+
+      const { transport, client } = workspaceClient([
+        { status: 200, body: workspacePage([first, second], 'cursor-1') },
+        { status: 200, body: workspacePage([second, third], null) },
+      ]);
+
+      const result = await client.listAllWorkspaces({ maxPages: 1000 });
+
+      expect(result).toEqual({
+        applied: true,
+        list: { items: [first, second, third], pages: 2 },
+      });
+
+      expect(transport.requests).toHaveLength(2);
+      expect(transport.requests[0]?.url).toBe(
+        'https://api.test/v1/workspaces?limit=100',
+      );
+      expect(transport.requests[1]?.url).toBe(
+        'https://api.test/v1/workspaces?limit=100&cursor=cursor-1',
+      );
+      expect(transport.requests.every((request) => request.method === 'GET')).toBe(true);
+    });
+
+    it('stops at the page limit with a typed refusal instead of looping (AC1)', async () => {
+      const page = workspacePage([WORKSPACE], 'same-cursor');
+      const steps = Array.from({ length: 1000 }, () => ({ status: 200, body: page }));
+
+      const { transport, client } = workspaceClient(steps);
+
+      await expect(client.listAllWorkspaces({ maxPages: 1000 })).rejects.toMatchObject({
+        name: 'WorkspacePageLimitError',
+        pages: 1000,
+        maxPages: 1000,
+        code: 'WORKSPACE_LIST_PAGE_LIMIT',
+      });
+
+      // Ровно тысяча запросов, а не бесконечный проход.
+      expect(transport.requests).toHaveLength(1000);
+      expect(transport.remaining).toBe(0);
+    });
+
+    it('discards the whole pass when the generation changes (AC6)', async () => {
+      // Первое чтение — до запроса, второе — при разборе ответа.
+      let reads = 0;
+      const { transport, client } = workspaceClient(
+        [
+          {
+            status: 200,
+            body: workspacePage([WORKSPACE], null),
+          },
+        ],
+        {
+          getEpoch: () => {
+            reads += 1;
+
+            return reads === 1 ? 1 : 2;
+          },
+        },
+      );
+
+      const result = await client.listAllWorkspaces({ maxPages: 1000 });
+
+      expect(result).toEqual({ applied: false });
+      expect(transport.requests).toHaveLength(1);
+    });
+
+    it('encodes the cursor of the previous page as one value (AC1)', async () => {
+      const { transport, client } = workspaceClient([
+        { status: 200, body: workspacePage([WORKSPACE], 'a&b=c') },
+        { status: 200, body: workspacePage([], null) },
+      ]);
+
+      await client.listAllWorkspaces({ maxPages: 10, pageSize: 2 });
+
+      expect(transport.requests[0]?.url).toBe('https://api.test/v1/workspaces?limit=2');
+      expect(transport.requests[1]?.url).toBe(
+        'https://api.test/v1/workspaces?limit=2&cursor=a%26b%3Dc',
+      );
+    });
+
+    it('rejects a page that does not match the contract (AD-38)', async () => {
+      const { client } = workspaceClient([
+        { status: 200, body: JSON.stringify({ items: [{ id: 1 }], nextCursor: null }) },
+      ]);
+
+      await expect(client.listAllWorkspaces({ maxPages: 10 })).rejects.toMatchObject({
+        kind: 'invalid-response',
+      });
+    });
+  });
+});

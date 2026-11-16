@@ -1,0 +1,278 @@
+/**
+ * Состояние экрана рабочых областей (E8-S1, AC7, AC8; AD-10, AD-38, AD-50).
+ *
+ * Рендерера в стеке нет, поэтому экран проверяется этой чистой функцией и
+ * словарём `testID`. В JSX не остаётся ни одного решения о состоянии: строка
+ * списка, пустота, отказ, нераспознанное значение и доступность кнопки
+ * «Создать» приходят отсюда.
+ *
+ * Три вещи, которые здесь зафиксированы:
+ * - **`PERSONAL` — отдельная строка с пометкой** (`workspace-row-personal`), а
+ *   общие — своими (`workspace-row-shared`): личная область не теряется среди
+ *   общих и не переопределяется (AC8).
+ * - **`Unsupported` — состояние, а не строка** (`workspace-unsupported`): если
+ *   сервер прислал незнакомое значение `kind`/`role`/`lifecycle`, экран говорит
+ *   об этом, а не рисует область с угаданными правами (AD-38).
+ * - **Никаких действий над областью в этой стори.** Переименование, удаление,
+ *   восстановление, участники и приглашения появятся в S2–S5; здесь их нет ни
+ *   на одной строке — в том числе для `SHARED`+`OWNER`. Поэтому словарь `testID`
+ *   не содержит ни `workspace-delete`, ни `workspace-rename`, ни
+ *   `workspace-invite`: страж `workspaceBoundary` проверяет это по разметке.
+ */
+
+import type { WorkspaceCreateView, WorkspaceListState, WorkspaceRow } from '@/entities/workspace';
+
+/**
+ * `testID`-контракт разметки (AC7, AC8).
+ *
+ * Один словарь на страницу, тест и статический страж: второй список
+ * идентификаторов разошёлся бы с разметкой молча.
+ */
+export const WORKSPACES_SCREEN_TEST_IDS = {
+  /** Экран целиком. */
+  screen: 'workspaces-screen',
+  /** Контейнер списка строк. */
+  list: 'workspaces-list',
+  /** Общий маркер содержимого строки: имя области. */
+  row: 'workspace-row',
+  /** Личная область — отдельной строкой (AC8). */
+  personalRow: 'workspace-row-personal',
+  /** Общая область — своей строкой (AC8). */
+  sharedRow: 'workspace-row-shared',
+  /** Роль в строке: `OWNER`/`MEMBER` виден, а не угадывается (AD-11). */
+  roleBadge: 'workspace-role-badge',
+  /** Вход в форму создания. */
+  createOpen: 'workspace-create-open',
+  /** Поле имени. */
+  createName: 'workspace-create-name',
+  /** Подтверждение создания. */
+  createSubmit: 'workspace-create-submit',
+  /** Свернуть форму, ничего не создавая. */
+  createCancel: 'workspace-create-cancel',
+  /** Отказ создания: код и текст (AC3, AC4). */
+  createError: 'workspace-create-error',
+  /** Повтор того же намерения: тот же ключ и то же тело (AC4). */
+  createRetry: 'workspace-create-retry',
+  /** Пустой список — состояние, а не ошибка (AC8). */
+  empty: 'workspaces-empty',
+  /** Отказ чтения списка. */
+  error: 'workspaces-error',
+  /** Повтор чтения: только когда он осмыслен (AC1). */
+  errorRetry: 'workspaces-error-retry',
+  /** Нераспознанное значение enum (AD-38). */
+  unsupported: 'workspace-unsupported',
+  /** Возврат к списку заметок. */
+  back: 'workspaces-back',
+} as const;
+
+/**
+ * Обязательный минимум `testID` из AC8 и задачи среза.
+ *
+ * Массив, а не «сколько вспомнили»: страж проверяет именно его, поэтому
+ * потерянный идентификатор — падение теста, а не молчаливая правка разметки.
+ */
+export const WORKSPACES_SCREEN_REQUIRED_TEST_IDS = [
+  'workspaces-screen',
+  'workspaces-list',
+  'workspace-row',
+  'workspace-row-personal',
+  'workspace-row-shared',
+  'workspace-role-badge',
+  'workspace-create-open',
+  'workspace-create-name',
+  'workspace-create-submit',
+  'workspaces-empty',
+  'workspaces-error',
+  'workspace-unsupported',
+] as const;
+
+/**
+ * Заголовки и объяснения экрана.
+ *
+ * Тексты живут здесь, а не в JSX: их проверяет тест состояния, и они не должны
+ * меняться от того, как разметка разложена. Ни `Problem.detail`, ни адресов в
+ * текстах нет (AD-39).
+ */
+export const WORKSPACES_SCREEN_TEXTS = {
+  title: 'Рабочие области',
+  personalLabel: 'Личная',
+  sharedLabel: 'Общая',
+  ownerLabel: 'Владелец',
+  memberLabel: 'Участник',
+  createOpen: 'Новая область',
+  createSubmit: 'Создать',
+  createPending: 'Создаём…',
+  createRetry: 'Повторить',
+  createCancel: 'Свернуть',
+  createNameLabel: 'Название',
+  createNamePlaceholder: 'Дача',
+  listErrorTitle: 'Не удалось прочитать рабочие области',
+  listErrorCodeLabel: 'Код',
+  listErrorRetry: 'Повторить',
+  personalCountLabel: 'Личных',
+  sharedCountLabel: 'Общих',
+  emptyTitle: 'Рабочих областей нет',
+  emptyText:
+    'Доступных рабочих областей нет. Это состояние, а не ошибка: список появится, ' +
+    'когда сервер вернёт хотя бы одну область.',
+  unsupportedTitle: 'Ответ сервера не поддерживается',
+  unsupportedKind:
+    'Сервер вернул вид рабочей области, которого эта сборка не знает. ' +
+    'Обновление приложения добавит его — угадывать права нельзя.',
+  unsupportedRole:
+    'Сервер вернул роль, которой эта сборка не знает. ' +
+    'Показать действия по догадке значило бы выдать чужие права за свои.',
+  unsupportedLifecycle:
+    'Сервер вернул состояние рабочей области, которого эта сборка не знает. ' +
+    'Удаление и восстановление в таком состоянии не показываются.',
+  needsNetwork: 'Нужно соединение с сервером — создание недоступно.',
+} as const;
+
+/** Что именно показывает экран. */
+export type WorkspacesScreenKind = 'loading' | 'ready' | 'empty' | 'error' | 'unsupported';
+
+/** Строка списка в терминах разметки. */
+export interface WorkspacesScreenRow {
+  readonly id: string;
+  readonly name: string;
+  /** `workspace-row-personal` или `workspace-row-shared` (AC8). */
+  readonly testID: string;
+  /** «Личная»/«Общая» — пометка рядом с именем. */
+  readonly kindLabel: string;
+  /** «Владелец»/«Участник» — роль из контракта (AD-11). */
+  readonly roleLabel: string;
+}
+
+/** Форма создания в терминах разметки (AC3, AC4, AC5). */
+export interface WorkspacesScreenCreateView {
+  /** Форма раскрыта: `workspace-create-open` нажата. */
+  readonly open: boolean;
+  readonly name: string;
+  /** Кнопка отправляет запрос (сессия и имя позволяют). */
+  readonly canSubmit: boolean;
+  /**
+   * Поле принимает ввод.
+   *
+   * `false` только во время запроса: в `DEGRADED` имя набирать можно — именно
+   * поэтому доступность кнопки и доступность поля — разные флаги.
+   */
+  readonly editable: boolean;
+  /** Сессия `DEGRADED`/`REJECTED`: запрос не начнётся (AC5). */
+  readonly needsNetworkText: string | null;
+  /** Подпись кнопки: «Создать» | «Создаём…». */
+  readonly submitLabel: string;
+  /** Код отказа; показывается как есть (AC4: `IDEMPOTENCY_KEY_REUSED`). */
+  readonly errorCode: string | null;
+  /** Текст отказа; `null` — показывать нечего. */
+  readonly errorText: string | null;
+  /** Повтор осмыслен: тот же ключ и то же тело (AC4). */
+  readonly showRetry: boolean;
+}
+
+/** Всё, что решает экран. */
+export interface WorkspacesScreenView {
+  readonly kind: WorkspacesScreenKind;
+  readonly title: string;
+  readonly rows: readonly WorkspacesScreenRow[];
+  readonly personalCount: number;
+  readonly sharedCount: number;
+  /** Объяснение пустого списка (AC8); `null` — не пусто. */
+  readonly emptyText: string | null;
+  /** Текст отказа чтения; `null` — отказа нет. */
+  readonly errorText: string | null;
+  readonly errorCode: string | null;
+  /** Повтор чтения осмыслен (сеть), или бесполезен (зацикленный курсор). */
+  readonly showErrorRetry: boolean;
+  /** Объяснение нераспознанного значения (AD-38); `null` — всё распознано. */
+  readonly unsupportedText: string | null;
+  readonly create: WorkspacesScreenCreateView;
+}
+
+/** Вход решения: список и форма. */
+export interface WorkspacesScreenInput {
+  readonly list: WorkspaceListState;
+  readonly form: WorkspaceCreateView;
+  /** Форма создания раскрыта (эфемерное состояние экрана, AD-41). */
+  readonly formOpen: boolean;
+}
+
+/** Подпись вида области для строки. */
+function kindLabel(row: WorkspaceRow): string {
+  return row.kind === 'personal'
+    ? WORKSPACES_SCREEN_TEXTS.personalLabel
+    : WORKSPACES_SCREEN_TEXTS.sharedLabel;
+}
+
+/** Подпись роли для строки. */
+function roleLabel(row: WorkspaceRow): string {
+  return row.role === 'owner'
+    ? WORKSPACES_SCREEN_TEXTS.ownerLabel
+    : WORKSPACES_SCREEN_TEXTS.memberLabel;
+}
+
+/** Текст нераспознанного значения по имени поля (AD-38). */
+function unsupportedTextOf(field: WorkspaceListState['unsupportedField']): string | null {
+  switch (field) {
+    case 'kind':
+      return WORKSPACES_SCREEN_TEXTS.unsupportedKind;
+    case 'role':
+      return WORKSPACES_SCREEN_TEXTS.unsupportedRole;
+    case 'lifecycle':
+      return WORKSPACES_SCREEN_TEXTS.unsupportedLifecycle;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Собирает вид экрана (AC7, AC8).
+ *
+ * Список и форма независимы: `DEGRADED` оставляет список на экране (данные уже
+ * прочитаны), но запрещает создание, и это два разных сообщения.
+ */
+export function workspacesScreenState(
+  input: WorkspacesScreenInput,
+): WorkspacesScreenView {
+  const { list, form, formOpen } = input;
+
+  const rows: readonly WorkspacesScreenRow[] = list.rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    testID:
+      row.kind === 'personal'
+        ? WORKSPACES_SCREEN_TEST_IDS.personalRow
+        : WORKSPACES_SCREEN_TEST_IDS.sharedRow,
+    kindLabel: kindLabel(row),
+    roleLabel: roleLabel(row),
+  }));
+
+  const create: WorkspacesScreenCreateView = {
+    open: formOpen,
+    name: form.name,
+    canSubmit: form.canSubmit,
+    editable: form.phase !== 'pending',
+    needsNetworkText: form.needsNetwork ? WORKSPACES_SCREEN_TEXTS.needsNetwork : null,
+    submitLabel:
+      form.phase === 'pending'
+        ? WORKSPACES_SCREEN_TEXTS.createPending
+        : WORKSPACES_SCREEN_TEXTS.createSubmit,
+    errorCode: form.errorCode,
+    errorText: form.error,
+    showRetry: form.phase === 'failed' && form.repeatable,
+  };
+
+  return {
+    kind: list.phase,
+    title: WORKSPACES_SCREEN_TEXTS.title,
+    rows,
+    personalCount: list.personal.length,
+    sharedCount: list.shared.length,
+    emptyText: list.phase === 'empty' ? WORKSPACES_SCREEN_TEXTS.emptyText : null,
+    errorText: list.error === null ? null : list.error.text,
+    errorCode: list.error === null ? null : list.error.code,
+    showErrorRetry: list.error !== null && list.error.repeatable,
+    unsupportedText:
+      list.phase === 'unsupported' ? unsupportedTextOf(list.unsupportedField) : null,
+    create,
+  };
+}

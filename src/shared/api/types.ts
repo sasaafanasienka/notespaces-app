@@ -69,6 +69,79 @@ export interface ListNotesMetadataInput extends ListWorkspacesInput {
 }
 
 /**
+ * Вход `createWorkspace` (E8-S1, AC3, AC4; AD-48).
+ *
+ * Три поля, и все три обязательны, потому что каждое принадлежит намерению, а
+ * не попытке:
+ * - `id` — ULID, сгенерированный клиентом **один раз** (`CreateWorkspaceRequest`
+ *   контракта: `additionalProperties: false`, других полей в теле нет);
+ * - `name` — 1…120 символов как есть: клиент не обрезает и не нормализует;
+ * - `idempotencyKey` — тот же ключ на повтор того же намерения. Ключ — вход, а
+ *   не внутреннее состояние клиента: клиент не хранит его и не переиспользует
+ *   между вызовами, иначе повтор стал бы другой операцией.
+ */
+export interface CreateWorkspaceInput {
+  /** ULID клиента; в теле уходит как `id`. */
+  readonly id: string;
+  /** Имя области как ввёл пользователь: 1…120, без обрезки. */
+  readonly name: string;
+  /** `Idempotency-Key` (16…128 по контракту); один на намерение. */
+  readonly idempotencyKey: string;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Результат `createWorkspace` (E8-S1, AC6; AD-36).
+ *
+ * Ветка `applied: false` — ответ пришёл после смены поколения сессии: он не
+ * разобран и не отдан вызывающему ни успехом, ни ошибкой. Ветка `applied: true`
+ * несёт `Workspace` из `201` контракта.
+ */
+export type CreateWorkspaceResult =
+  | { readonly applied: false }
+  | { readonly applied: true; readonly workspace: Workspace };
+
+/**
+ * Вход `listAllWorkspaces` — полный проход по страницам (E8-S1, AC1).
+ *
+ * `maxPages` обязателен намеренно: предел прохода объявлен один раз в
+ * `PROJECTION_MAX_PAGES` (`shared/lib/sync/projection.ts`), а `shared/api` не
+ * может его импортировать — `shared/lib/sync` сам импортирует `shared/api`, и
+ * получился бы цикл. Поэтому число передаёт вызывающий срез, а клиент не
+ * заводит второго литерала «1000» (NFR5).
+ */
+export interface ListAllWorkspacesInput {
+  /** Размер страницы; по умолчанию — `PROJECTION_PAGE_SIZE`. */
+  readonly pageSize?: number;
+  /** Предел прохода; в приложении — `PROJECTION_MAX_PAGES`. */
+  readonly maxPages: number;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Прочитанный список workspace'ов (E8-S1, AC1).
+ *
+ * `items` — все страницы в порядке сервера и без дубликатов `id`; `pages` —
+ * число запросов, которое понадобилось. Ни того, ни другого клиент не хранит:
+ * список живёт в состоянии экрана и перечитывается заново (AD-51).
+ */
+export interface WorkspaceList {
+  readonly items: readonly Workspace[];
+  readonly pages: number;
+}
+
+/**
+ * Результат `listAllWorkspaces` (E8-S1, AC6; AD-36).
+ *
+ * `applied: false` — поколение сессии сменилось посреди прохода: прочитанное не
+ * отдаётся, потому что оно принадлежит мёртвой сессии.
+ */
+export type WorkspaceListResult =
+  | { readonly applied: false }
+  | { readonly applied: true; readonly list: WorkspaceList };
+
+
+/**
  * Тело `POST /auth/register` и `POST /auth/login` (E2-S2, AD-13).
  *
  * Локальный алиас поверх схемы контракта: пароль — транспортный вход, а не
