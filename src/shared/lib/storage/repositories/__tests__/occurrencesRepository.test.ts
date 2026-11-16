@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import * as storageApi from '../../index';
-import type { Db } from '../../db/driver';
+import type { Db, SqlDriver } from '../../db/driver';
 import type { Occurrence } from '@/shared/api';
 import { openTestDatabase } from '@/test/database';
 
@@ -74,9 +74,17 @@ async function insertOccurrence(
   database: Db,
   overrides: OccurrenceInsert = {},
 ): Promise<void> {
+  await insertOccurrenceRow(database.driver, overrides);
+}
+
+/** Вставка в переданный драйвер: тот же SQL, но и внутри транзакции тоже. */
+async function insertOccurrenceRow(
+  driver: SqlDriver,
+  overrides: OccurrenceInsert = {},
+): Promise<void> {
   const localDate = overrides.localDate ?? LOCAL_DATE;
 
-  await database.driver.run(
+  await driver.run(
     `INSERT INTO occurrences (
       id, note_id, schedule_id, note_type, schedule_kind,
       local_date, status, checklist_state, version
@@ -569,9 +577,14 @@ describe('удаление occurrence (E7-S2, AC3, AC7)', () => {
     // `sync/purge.ts`), поэтому удаление делится на части, а счётчик — сумма.
     const noteIds = Array.from({ length: 401 }, (_, index) => `01JNOTE-CHUNK-${index}`);
 
-    for (const [index, noteId] of noteIds.entries()) {
-      await insertOccurrence(database, { id: `occ:chunk-${index}`, noteId });
-    }
+    // Засев — одной эксклюзивной транзакцией: проверяется объём удаления, а не
+    // стоимость 401 автокоммита на настоящей SQLite. Под полным параллельным
+    // прогоном эти вставки не укладывались в дефолтный лимит теста.
+    await database.driver.withExclusiveTransaction(async (tx) => {
+      for (const [index, noteId] of noteIds.entries()) {
+        await insertOccurrenceRow(tx, { id: `occ:chunk-${index}`, noteId });
+      }
+    });
 
     const removed = await database.driver.withExclusiveTransaction((tx) =>
       deleteOccurrencesByWorkspace(tx, noteIds),

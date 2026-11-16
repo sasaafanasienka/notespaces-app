@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { API_ORIGIN, HTTP_MAX_ATTEMPTS } from '@/shared/config';
 
 import { createApiClient, type ApiClientOptions } from '../client';
+import { ApiError } from '../errors';
 import { TransportError } from '../transport';
+import type { Workspace } from '../types';
 import { FakeTransport } from './fakeTransport';
 import {
   EMPTY_DOCUMENTS,
@@ -2115,5 +2117,235 @@ describe('api client workspace invitations (E8-S4)', () => {
         invitationId: INVITATION_ID,
       }),
     ).resolves.toEqual({ applied: false });
+  });
+});
+
+/**
+ * Приём приглашения (E8-S5, AC3, AC4, AC5; AD-13, AD-36, AD-38, AD-48).
+ *
+ * Доказывается ровно то, что решает клиент: тело из одного поля, отсутствие
+ * ключа идемпотентности, обязательный `200`, терминальность `403`/`409`/`410`,
+ * один refresh на `401` и отказ от разбора ответа мёртвой сессии. Токен в
+ * сообщениях отказа не появляется — это отдельный тест с маркерным значением.
+ */
+describe('accept invitation (E8-S5)', () => {
+  const ACCEPT_URL = 'https://api.test/v1/invitations/accept';
+  const TOKEN = 'MarkerToken0123456789abcdefghijklmnop';
+  const WORKSPACE_ID = '01JWORKSPACE000000000000001';
+  const OWNER_ID = '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
+
+  const ACCEPTED: Workspace = {
+    id: WORKSPACE_ID,
+    kind: 'SHARED',
+    lifecycle: 'READY',
+    name: 'Дача',
+    role: 'MEMBER',
+    ownerId: OWNER_ID,
+    version: 3,
+    createdAt: '2026-11-16T09:00:00Z',
+    updatedAt: '2026-11-16T09:00:00Z',
+  };
+
+  function acceptClient(
+    steps: ConstructorParameters<typeof FakeTransport>[0],
+    options: Partial<ApiClientOptions> = {},
+  ) {
+    return makeHarness(steps, {
+      getAccessToken: () => 'access-1',
+      ...options,
+    });
+  }
+
+  it('sends exactly {token} with JSON content type and no Idempotency-Key (AC3)', async () => {
+    const { transport, client } = acceptClient([
+      { status: 200, body: JSON.stringify(ACCEPTED) },
+    ]);
+
+    const result = await client.acceptInvitation({ token: TOKEN });
+
+    expect(result).toEqual({ applied: true, workspace: ACCEPTED });
+    expect(transport.requests).toHaveLength(1);
+
+    const request = transport.requests[0];
+    expect(request?.method).toBe('POST');
+    // Токена в URL нет: путь — литерал, а значение уходит телом (AC3).
+    expect(request?.url).toBe(ACCEPT_URL);
+    expect(request?.body).toBe(JSON.stringify({ token: TOKEN }));
+    expect(request?.headers['Content-Type']).toBe('application/json');
+    expect(request?.headers['Authorization']).toBe('Bearer access-1');
+    // Ключа идемпотентности у операции нет: контракт его не объявляет.
+    expect(request?.headers['Idempotency-Key']).toBeUndefined();
+  });
+
+  it('does not rewrite the token it was given (AC3)', async () => {
+    const { transport, client } = acceptClient([
+      { status: 200, body: JSON.stringify(ACCEPTED) },
+    ]);
+
+    await client.acceptInvitation({ token: `  ${TOKEN}  ` });
+
+    expect(transport.requests[0]?.body).toBe(
+      JSON.stringify({ token: `  ${TOKEN}  ` }),
+    );
+  });
+
+  it('requires 200: another 2xx is a contract violation (AC3)', async () => {
+    const { client } = acceptClient([
+      { status: 201, body: JSON.stringify(ACCEPTED) },
+    ]);
+
+    await expect(client.acceptInvitation({ token: TOKEN })).rejects.toMatchObject({
+      kind: 'invalid-response',
+    });
+  });
+
+  it('rejects a 200 that does not match Workspace (AD-38)', async () => {
+    const { client } = acceptClient([
+      { status: 200, body: JSON.stringify({ id: WORKSPACE_ID }) },
+    ]);
+
+    await expect(client.acceptInvitation({ token: TOKEN })).rejects.toMatchObject({
+      kind: 'invalid-response',
+      code: 'INVALID_REQUEST',
+    });
+  });
+
+  it('does not retry the POST on a network failure (AC4, AD-48)', async () => {
+    const { transport, client } = acceptClient([{ fail: 'network' }]);
+
+    await expect(client.acceptInvitation({ token: TOKEN })).rejects.toMatchObject({
+      kind: 'network',
+    });
+
+    // Ровно одна попытка: онлайн-мутация не повторяется автоматически.
+    expect(transport.requests).toHaveLength(1);
+    expect(transport.remaining).toBe(0);
+  });
+
+  it.each([
+    ['FORBIDDEN', 403],
+    ['EMAIL_NOT_VERIFIED', 403],
+    ['CONFLICT', 409],
+    ['WORKSPACE_DELETION_IN_PROGRESS', 409],
+    ['GONE', 410],
+  ] as const)('does not retry the POST on %s (%s)', async (code, status) => {
+    const { transport, client } = acceptClient([
+      { status, body: JSON.stringify({ code, traceId: `t-${status}`, status }) },
+    ]);
+
+    await expect(client.acceptInvitation({ token: TOKEN })).rejects.toMatchObject({
+      code,
+      retryable: false,
+    });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('does not retry the POST on 503 and reports the typed problem (AC4)', async () => {
+    const { transport, client } = acceptClient([
+      {
+        status: 503,
+        headers: { 'Retry-After': '2' },
+        body: JSON.stringify({
+          code: 'SERVICE_UNAVAILABLE',
+          traceId: 't-503',
+          status: 503,
+        }),
+      },
+    ]);
+
+    await expect(client.acceptInvitation({ token: TOKEN })).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      retryable: true,
+    });
+
+    // `shouldRetry('POST', …)` ложно при любом отказе: повтор — жест (AD-48).
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('401 — one refresh and exactly one replay with the same body (AC4)', async () => {
+    let refreshed = 0;
+    const { transport, client } = acceptClient(
+      [
+        { status: 401, body: JSON.stringify({ code: 'UNAUTHORIZED', traceId: 't-401', status: 401 }) },
+        { status: 200, body: JSON.stringify(ACCEPTED) },
+      ],
+      {
+        onUnauthorized: async () => {
+          refreshed += 1;
+        },
+      },
+    );
+
+    const result = await client.acceptInvitation({ token: TOKEN });
+
+    expect(result).toEqual({ applied: true, workspace: ACCEPTED });
+    expect(refreshed).toBe(1);
+    expect(transport.requests).toHaveLength(2);
+    expect(transport.requests[1]?.body).toBe(transport.requests[0]?.body);
+    expect(transport.requests[1]?.url).toBe(transport.requests[0]?.url);
+  });
+
+  it('a second 401 is terminal: no third attempt (AC4)', async () => {
+    let refreshed = 0;
+    const { transport, client } = acceptClient(
+      [
+        { status: 401, body: JSON.stringify({ code: 'UNAUTHORIZED', traceId: 't-401', status: 401 }) },
+        { status: 401, body: JSON.stringify({ code: 'UNAUTHORIZED', traceId: 't-402', status: 401 }) },
+      ],
+      {
+        onUnauthorized: async () => {
+          refreshed += 1;
+        },
+      },
+    );
+
+    await expect(client.acceptInvitation({ token: TOKEN })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+
+    expect(refreshed).toBe(1);
+    expect(transport.requests).toHaveLength(2);
+  });
+
+  it('discards a dead-generation response before parsing (AD-36)', async () => {
+    let reads = 0;
+    const { transport, client } = acceptClient(
+      [{ status: 200, body: JSON.stringify({ id: 'not-a-workspace' }) }],
+      {
+        getEpoch: () => {
+          reads += 1;
+
+          return reads % 2 === 1 ? 7 : 8;
+        },
+      },
+    );
+
+    // Даже «битое» тело не разбирается: ответ принадлежит мёртвой сессии.
+    await expect(client.acceptInvitation({ token: TOKEN })).resolves.toEqual({
+      applied: false,
+    });
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('never puts the token into an error message or detail (AC5, AD-39)', async () => {
+    const { client } = acceptClient([
+      {
+        status: 403,
+        body: JSON.stringify({
+          code: 'FORBIDDEN',
+          traceId: 't-403',
+          status: 403,
+          detail: 'invitation belongs to another account',
+        }),
+      },
+    ]);
+
+    const caught = await client.acceptInvitation({ token: TOKEN }).catch((error) => error);
+
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).not.toContain(TOKEN);
+    expect((caught as ApiError).detail ?? '').not.toContain(TOKEN);
+    expect(JSON.stringify((caught as ApiError).raw ?? {})).not.toContain(TOKEN);
   });
 });

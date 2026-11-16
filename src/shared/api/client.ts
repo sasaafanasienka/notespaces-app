@@ -1,4 +1,4 @@
-/**
+﻿/**
  * HTTP-клиент контракта 1.1.0 (AC3–AC7).
  *
  * Клиент — транспорт, а не кэш (AD-51): он не хранит ответы, не дедуплицирует
@@ -33,6 +33,7 @@ import {
   projectionPaths,
   realtimeTicketPath,
   syncPaths,
+  invitationPaths,
   versionQuery,
 } from './endpoints';
 import {
@@ -51,6 +52,8 @@ import {
   type HttpTransport,
 } from './transport';
 import type {
+  AcceptInvitationInput,
+  AcceptInvitationResult,
   AuthTokenPair,
   AuthUser,
   CreateInvitationInput,
@@ -464,6 +467,32 @@ export interface ApiClient {
   revokeWorkspaceInvitation(
     input: RevokeWorkspaceInvitationInput,
   ): Promise<RevokeWorkspaceInvitationResult>;
+  /**
+   * `POST /invitations/accept` — принять приглашение по токену (E8-S5, AC3, AC4;
+   * AD-13, AD-36, AD-38, AD-48).
+   *
+   * Ровно один POST: тело — **ровно** `{ "token": … }` (у requestBody
+   * `additionalProperties: false`, `openapi.yaml:484–489`), `Content-Type:
+   * application/json`. `Idempotency-Key` не передаётся: контракт его для этой
+   * операции не объявляет (`openapi.yaml:475–502`), а идентичность операции — сам
+   * токен. Поэтому ключ здесь не генерируется ни из токена, ни «на попытку».
+   *
+   * Токен не попадает ни в URL, ни в query, ни в заголовки: путь — литерал без
+   * параметров (`invitationPaths.accept`), а значение уходит только телом. В
+   * сообщениях об ошибках его тоже нет: `Problem` даёт `code`/`status`/`traceId`,
+   * а разбор тела — статические формулировки (AD-39).
+   *
+   * Автоповтора нет: `shouldRetry('POST', …)` ложно при любом отказе, поэтому
+   * `403`/`409`/`410` доходят до вызывающего первым же ответом, а сетевой отказ —
+   * решением пользователя (AD-48). `401` — один single-flight refresh и одна
+   * переигровка того же тела (AD-36).
+   *
+   * Ответ — `200` с `Workspace` («Membership created or returned idempotently»).
+   * Контракт объявляет ровно `200`: другой `2xx` — `invalid-response`. Поколение
+   * фиксируется до запроса и сверяется до разбора: ответ мёртвой сессии —
+   * `{ applied: false }`.
+   */
+  acceptInvitation(input: AcceptInvitationInput): Promise<AcceptInvitationResult>;
   /**
    * `GET /workspaces/{id}/notes` — страница метаданных заметок (E2-S3, AC2).
    *
@@ -2035,6 +2064,40 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       // Тела нет: успех — это факт ответа, а не разобранный объект. Список после
       // него перечитывается запросом, а не патчится локально (AD-51).
       return { applied: true };
+    },
+
+    async acceptInvitation(
+      input: AcceptInvitationInput,
+    ): Promise<AcceptInvitationResult> {
+      const epoch = getEpoch?.();
+
+      // Тело — ровно одно поле (`additionalProperties: false`), и в нём токен как
+      // есть: ни нормализации, ни обрезки, ни email рядом (AD-13). Ключа
+      // идемпотентности нет — контракт его для этой операции не объявляет, и
+      // клиент не выдумывает его из токена (AC3).
+      const response = await send('POST', invitationPaths.accept, {
+        body: JSON.stringify({ token: input.token }),
+        signal: input.signal,
+      });
+
+      // Сверка до разбора: ответ старого поколения отбрасывается целиком — ни
+      // области, ни состояния успеха, ни сообщения об ошибке (AD-36).
+      if (getEpoch !== undefined && getEpoch() !== epoch) {
+        return { applied: false };
+      }
+
+      // Контракт объявляет у приёма ровно `200`: другой `2xx` — это не «принято»,
+      // а ответ, которого операция не предусматривает.
+      if (response.status !== 200) {
+        throw ApiError.invalidResponse(
+          response.status,
+          'acceptInvitation must answer 200',
+        );
+      }
+
+      // `Workspace`, в который пригласили: используется только для показа и
+      // никуда не кешируется (AD-51).
+      return { applied: true, workspace: parseWorkspace(response) };
     },
 
     async createRealtimeTicket(

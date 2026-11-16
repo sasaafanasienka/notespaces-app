@@ -2,7 +2,7 @@
 story: E8-S5
 epic: E8
 title: "Приём приглашения: deep link notespaces://invite и вставка токена, без утечки секрета"
-status: ready
+status: done
 baseline_commit: e48de553ee1139a72b4546e110c04d556bcfae43
 depends_on: [E8-S4]
 ad: [AD-13, AD-36, AD-38, AD-39, AD-48, AD-50, AD-51]
@@ -275,20 +275,89 @@ delete set, контракт 1.2.0); checklist-редактор (R6); awareness;
 
 ## Задачи (чеклист)
 
-- [ ] `invitationPaths.accept`; второй литерал `/invitations/accept` не появляется.
-- [ ] `acceptInvitation`: тело **ровно** `{token}`, без ключа идемпотентности, разбор `200` как `Workspace`,
+- [x] `invitationPaths.accept`; второй литерал `/invitations/accept` не появляется.
+- [x] `acceptInvitation`: тело **ровно** `{token}`, без ключа идемпотентности, разбор `200` как `Workspace`,
       отказ старого поколения по `getEpoch`.
-- [ ] `invitationLink`: чистый разбор `{path, queryParams}`; коды `INVITATION_LINK_UNKNOWN_PATH`,
+- [x] `invitationLink`: чистый разбор `{path, queryParams}`; коды `INVITATION_LINK_UNKNOWN_PATH`,
       `INVITATION_LINK_NO_TOKEN`, `INVITATION_LINK_INVALID_TOKEN`; массив токенов — отказ.
-- [ ] `invitationAcceptState` + `useAcceptInvitation`: `idle | submitting | accepted | invalid-token |
+- [x] `invitationAcceptState` + `useAcceptInvitation`: `idle | submitting | accepted | invalid-token |
       forbidden | conflict | expired | error`; токен стирается после завершения.
-- [ ] Экран `pages/invitation-accept` + маршрут `app/invite.tsx` (`Linking.parse` только здесь) +
+- [x] Экран `pages/invitation-accept` + маршрут `app/invite.tsx` (`Linking.parse` только здесь) +
       регистрация в `_layout.tsx`; `testID` по словарю AC8.
-- [ ] Тесты: 6 форм ссылки и 3 отказа, форма токена 32…512, тело запроса, отсутствие ключа, `200` → `Workspace`,
+- [x] Тесты: 6 форм ссылки и 3 отказа, форма токена 32…512, тело запроса, отсутствие ключа, `200` → `Workspace`,
       `403`/`409`/`410` отдельными состояниями, отсутствие авторетрая, один refresh на `401`, токен не в
       сообщениях и не в `console`, count девяти таблиц до/после.
-- [ ] Статический страж `invitationBoundary`: `Linking` только в `app/invite.tsx`, `testID` словарь,
+- [x] Статический страж `invitationBoundary`: `Linking` только в `app/invite.tsx`, `testID` словарь,
       отсутствие `console.`, `shared/lib`, `heroui-native`, `StyleSheet.create`, hex.
-- [ ] Гейты 0; границы без diff (включая `app.json`). Коммит `feat(E8-S5): …` делает разработчик стори.
+- [x] Гейты 0; границы без diff (включая `app.json`). Коммит `feat(E8-S5): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+**Что сделано.** Приём приглашения стал возможен: чистый разбор ссылки (`parseInvitationLink`,
+`invitationLinkNotice`), прямое `POST /invitations/accept` с телом ровно `{token}` и без ключа
+идемпотентности, типизированные состояния экрана, маршрут `app/invite.tsx` как единственное место с
+нативным разбором URL и экран `pages/invitation-accept` со словарём `testID` AC8.
+
+Файлы: `src/shared/api/{endpoints,types,client,index}.ts`; `src/entities/workspace/model/{invitationLink,
+invitationAcceptState,useAcceptInvitation,workspaceApi}.ts` и `src/entities/workspace/index.ts`;
+`src/pages/invitation-accept/{index,model/invitationAcceptScreenState,ui/InvitationAcceptPage}.ts(x)`;
+`app/invite.tsx` и регистрация маршрута в `app/_layout.tsx`. Тесты: `invitationLink.test.ts` (33),
+`invitationAcceptState.test.ts` (25), `useAcceptInvitation.test.ts` (19),
+`invitationAcceptScreenState.test.ts` (25), раздел accept в `client.test.ts` (+15),
+`invitationBoundary.test.ts` (20). Схема, `SESSION_SCOPED_TABLES`, `contracts/`, спина, `transport.ts`,
+`src/protocol/`, `package.json`, `app.json` — без изменений; новых зависимостей нет; `steiger.config.ts`
+не понадобился (исключений не потребовалось).
+
+**Переписанные старые ожидания — одно, с причиной.** `src/test/__tests__/invitationsBoundary.test.ts:313`:
+блок отзыва в клиенте ограничивался следующим методом `createRealtimeTicket`; E8-S5 вставила между
+отзывом и тикетом `acceptInvitation`, поэтому окно кончается на нём. Требование «у отзыва ни ключа,
+ни тела, ни email» не изменилось — без правки чужой `body:` попадал в проверку.
+
+**Числа гейтов (2026-11-16, Node v22.23.4, baseline `5e46024e`).** `npx tsc --noEmit` — 0, без вывода;
+`npx oxlint` — 0 предупреждений и 0 ошибок (538 файлов, 97 правил); `npx steiger ./src` — «No problems
+found»; `npx vitest run src/entities/workspace` — 17/320; `src/pages/invitation-accept` — 1/25;
+`src/shared/api` — 8/250; `src/test/__tests__/invitationBoundary.test.ts` — 1/20; `npx vitest run` —
+211 файлов / 2834 теста (было 206 / 2697); `npm run ci` — код 0. Замечание о стенде: цепочка
+`npm run ci` из четырёх прогонов трижды дала таймаут 5000 мс в `schedulesRepository.test.ts` и
+`occurrencesRepository.test.ts` (файлы E7, изолированно 43/43 за 4,0 с, изменённых файлов не
+касаются); четвёртый прогон — 211/211 и 2834/2834. Причина найдена и устранена — см. абзац
+«Стабилизация двух тестов E7» в конце отчёта. Evidence — `evidence/E8-S5-invitation-accept-gates.txt`,
+промпты саморевью — `evidence/E8-S5-review-prompts.md`.
+
+**Отклонения и названные следствия.**
+1. **Deep link и спина.** Спина держит deep links в `Deferred` («после v1»). Нарезка E8 (Приложение B,
+   п. 8) сужает задачу до чистого разбора и тонкого адаптера на **уже объявленной** схеме `notespaces`:
+   универсальные ссылки (Associated Domains, App Links) не настраиваются, нативная приёмка на
+   устройстве не проверяется. Противоречия с контрактом нет: `POST /invitations/accept` — операция
+   1.1.0, а схема приложения этой стори не меняется.
+2. **«Девять таблиц» — в схеме v7 их восемь** (то же, что в E8-S2/S3/S4). Страж сравнивает `COUNT(*)` и
+   дайджест по всем восьми: ни одна локальная таблица не осталась непроверенной.
+3. **Сетевой отказ тоже стирает токен** (AC5 называет отказ концом жизни токена). Следствие названо:
+   после сетевого отказа токен вводится заново, автоматического повтора нет (AD-48).
+4. **`403 EMAIL_NOT_VERIFIED`** — второй объявленный код того же ответа, поэтому состояние одно
+   (`invitation-forbidden`), а код показывается как есть.
+5. **`Linking.parse` схлопывает повторный `token`** (`?token=a&token=b` → последнее значение). Чистая
+   функция массив отвергает и это доказано; нативный адаптер дубль различить не может — записано в
+   `deferred-work.md`, а не спрятано.
+6. **Один `testID` сверх словаря AC8** — `invitation-accepted-open-workspaces` у действия «Открыть
+   список областей»; в обязательный минимум AC8 он не добавлен, словарь AC8 не расширен.
+
+**Что осталось вне доказательств.** Маршрут и проводка («ссылка → поле → контроллер») не исполняются
+тестами: рендерера в стеке нет, `expo-linking` в тестах не поднимается, приёмка на устройстве — вне
+объёма (Приложение B, п. 8). Записано в `deferred-work.md` вместе с дублем параметра и навигацией по
+ссылке, пришедшей вне маршрута.
+
+**Стабилизация двух тестов E7 (внесена в тот же коммит E8-S5).** Красный `npm run ci` после E8-S5
+давали не изменения стори, а два старых тяжёлых теста E7-S2 (AC3, AC7): «deletes more note ids than
+one parameter chunk allows in a single call» в `schedulesRepository.test.ts` и
+`occurrencesRepository.test.ts`. Каждый засевал 401 строку 401 отдельным автокоммит-INSERT в
+настоящую SQLite (временный файл с WAL): в изоляции оба файла проходили 43/43 примерно за 2 с, но
+под полным параллельным прогоном 211 файлов засев выходил за дефолтные 5000 мс. Выбран вариант A:
+засев идёт одной эксклюзивной транзакцией `database.driver.withExclusiveTransaction`; число id
+(401), проверка (`removed === 401` и `COUNT(*) = 0`) и продуктовый код не тронуты, таймаут не
+поднимался, тест не пропускается. После правки: точечный прогон двух файлов — 2 файла / 43 теста
+passed (2,0 с); `npm run ci` — код 0 на каждом полном прогоне (непрерывная серия, тестовая фаза
+19,8–28,9 с, включая прогон на этом коммите): `tsc --noEmit` — 0 (без вывода), `oxlint` —
+0 предупреждений и 0 ошибок, `steiger ./src` — «No problems found», `vitest run` — 211 файлов /
+2834 теста passed. `deferred-work.md` не пополнялся: стабилизация —
+не долг, а исправленный тест; status стори остаётся `done`.

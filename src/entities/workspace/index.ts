@@ -58,11 +58,13 @@ export {
 } from './model/useWorkspaceList';
 export {
   createWorkspaceApiClient,
+  createInvitationAcceptOperations,
   createWorkspaceInvitationOperations,
   createWorkspaceLifecycleOperations,
   createWorkspaceMemberOperations,
   createWorkspaceOperations,
   type WorkspaceApiOptions,
+  type WorkspaceInvitationAcceptOperations,
   type WorkspaceInvitationOperations,
   type WorkspaceLifecycleOperations,
   type WorkspaceMemberOperations,
@@ -171,6 +173,47 @@ export {
   type WorkspaceInvitationsController,
   type WorkspaceInvitationsControllerDeps,
 } from './model/useWorkspaceInvitations';
+export {
+  invitationLinkNotice,
+  invitationLinkText,
+  invitationTokenIssue,
+  invitationTokenIssueCode,
+  invitationTokenIssueText,
+  INVITATION_LINK_PATH,
+  INVITATION_TOKEN_MAX_LENGTH,
+  INVITATION_TOKEN_MIN_LENGTH,
+  parseInvitationLink,
+  type InvitationLinkCode,
+  type InvitationLinkInput,
+  type InvitationLinkNotice,
+  type InvitationLinkResult,
+  type InvitationLinkValue,
+  type InvitationTokenIssue,
+} from './model/invitationLink';
+export {
+  blockedAcceptFailure,
+  buildInvitationAcceptState,
+  describeAcceptInvitationFailure,
+  invalidTokenFailure,
+  invitationRoleLabel,
+  isKnownInvitationRole,
+  INVITATION_ACCEPT_NEEDS_NETWORK,
+  type AcceptedInvitationView,
+  type InvitationAcceptFailure,
+  type InvitationAcceptFailureKind,
+  type InvitationAcceptInput,
+  type InvitationAcceptPhase,
+  type InvitationAcceptRole,
+  type InvitationAcceptState,
+} from './model/invitationAcceptState';
+export {
+  createAcceptInvitationController,
+  useAcceptInvitation,
+  type AcceptInvitationController,
+  type AcceptInvitationControllerDeps,
+  type UseAcceptInvitationOptions,
+  type UseAcceptInvitationResult,
+} from './model/useAcceptInvitation';
 export type {
   ActiveWorkspaceAuth,
   ActiveWorkspaceResult,

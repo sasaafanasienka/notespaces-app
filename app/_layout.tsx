@@ -147,6 +147,11 @@ function SessionGate() {  const { needsSignIn, restoring } = useSession();
             восстановление. Тот же защищённый список: без сессии маршрут не
             существует, и второй двери к жизненному циклу области нет. */}
         <Stack.Screen name="workspace/[workspaceId]" />
+        {/* Приём приглашения (E8-S5, AC8): ссылка-приглашение открывается только
+            в сессии, потому что клиент не создаёт аккаунт и не подменяет email
+            (AD-13). Маршрут в той же защищённой группе, что и остальные: без
+            сессии его не существует, и приглашение не становится вторым входом. */}
+        <Stack.Screen name="invite" />
         <Stack.Screen name="dev-seed" />
         <Stack.Screen name="dev-content" />
       </Stack.Protected>

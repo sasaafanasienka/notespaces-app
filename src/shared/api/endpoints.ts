@@ -125,6 +125,22 @@ export const projectionPaths = {
 } as const;
 
 /**
+ * Путь приёма приглашения (E8-S5, AC3; AD-13, AD-15, AD-48).
+ *
+ * `POST /invitations/accept` — операция без path- и query-параметров
+ * (`openapi.yaml:475–502`), поэтому путь остаётся ровно литералом: у него нет ни
+ * `workspaceId`, ни `invitationId`, ни курсора, и склеивать здесь нечего. Второго
+ * литерала `/invitations/accept` нет ни в клиенте, ни в тестах, а значит опечатка
+ * в пути видна как расхождение с контрактом, а не как `404` на устройстве.
+ *
+ * Токена в URL не бывает: он уходит телом запроса (AC3). Query-строки у операции
+ * нет вовсе — `pageQuery` здесь не зовётся.
+ */
+export const invitationPaths = {
+  accept: '/invitations/accept',
+} as const;
+
+/**
  * Пути синхронизации (E6-S3, E6-S4, AC1).
  *
  * `push` — `POST /sync/push` из контракта 1.1.0 (`openapi.yaml:733`). Путь не

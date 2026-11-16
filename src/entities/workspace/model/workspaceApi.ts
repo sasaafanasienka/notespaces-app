@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Сборка онлайн-клиента workspace-операций (E8-S1, AC5, AC6; AD-36, AD-48, AD-50).
  *
  * Почему отдельная сборка, а не `createApiClient` по месту в хуке. Клиент
@@ -21,6 +21,8 @@
 import {
   createApiClient,
   createFetchTransport,
+  type AcceptInvitationInput,
+  type AcceptInvitationResult,
   type ApiClient,
   type CreateInvitationInput,
   type CreateInvitationResult,
@@ -219,5 +221,32 @@ export function createWorkspaceInvitationOperations(
     listInvitations: (workspaceId) => client.listWorkspaceInvitations({ workspaceId }),
     createInvitation: (input) => client.createWorkspaceInvitation(input),
     revokeInvitation: (input) => client.revokeWorkspaceInvitation(input),
+  };
+}
+
+/**
+ * Приём приглашения (E8-S5, AC3; AD-13, AD-18, AD-36, AD-48).
+ *
+ * Отдельная группа, а не метод в списке приглашений: другой вход (секрет
+ * приглашения, а не область и адрес) и другой потребитель — экран приёма. Ключа
+ * идемпотентности у операции нет: контракт его не объявляет, а идентичность
+ * операции — сам секрет, который уходит только телом.
+ *
+ * Поколение сессии обязательно: клиент собирается здесь, потому что только срез
+ * знает, что ответ мёртвой сессии не применяется (AD-36, AD-50).
+ */
+export interface WorkspaceInvitationAcceptOperations {
+  /** `POST /invitations/accept` — ровно одно поле в теле, ответ `200` (AC3). */
+  acceptInvitation(input: AcceptInvitationInput): Promise<AcceptInvitationResult>;
+}
+
+/** Приём приглашения: тот же клиент, пятая дверь (E8-S5, AC3). */
+export function createInvitationAcceptOperations(
+  options: WorkspaceApiOptions,
+): WorkspaceInvitationAcceptOperations {
+  const client = createWorkspaceApiClient(options);
+
+  return {
+    acceptInvitation: (input) => client.acceptInvitation(input),
   };
 }

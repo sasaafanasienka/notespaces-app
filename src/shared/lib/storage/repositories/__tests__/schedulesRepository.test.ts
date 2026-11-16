@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { Schedule } from '@/shared/api';
 import * as storageApi from '../../index';
-import type { Db } from '../../db/driver';
+import type { Db, SqlDriver } from '../../db/driver';
 import { openTestDatabase } from '@/test/database';
 
 import {
@@ -58,7 +58,15 @@ async function insertSchedule(
   database: Db,
   overrides: ScheduleInsert = {},
 ): Promise<void> {
-  await database.driver.run(
+  await insertScheduleRow(database.driver, overrides);
+}
+
+/** Вставка в переданный драйвер: тот же SQL, но и внутри транзакции тоже. */
+async function insertScheduleRow(
+  driver: SqlDriver,
+  overrides: ScheduleInsert = {},
+): Promise<void> {
+  await driver.run(
     `INSERT INTO schedules (id, note_id, generation, start_date, timezone, recurrence)
      VALUES (?, ?, ?, ?, ?, ?)`,
     [
@@ -382,9 +390,14 @@ describe('удаление расписаний (E7-S2, AC3, AC7)', () => {
     const database = await openDatabase();
     const noteIds = Array.from({ length: 401 }, (_, index) => `01JNOTE-CHUNK-${index}`);
 
-    for (const [index, noteId] of noteIds.entries()) {
-      await insertSchedule(database, { id: `schedule-chunk-${index}`, noteId });
-    }
+    // Засев — одной эксклюзивной транзакцией: проверяется объём удаления, а не
+    // стоимость 401 автокоммита на настоящей SQLite. Под полным параллельным
+    // прогоном эти вставки не укладывались в дефолтный лимит теста.
+    await database.driver.withExclusiveTransaction(async (tx) => {
+      for (const [index, noteId] of noteIds.entries()) {
+        await insertScheduleRow(tx, { id: `schedule-chunk-${index}`, noteId });
+      }
+    });
 
     const removed = await database.driver.withExclusiveTransaction((tx) =>
       deleteSchedulesByWorkspace(tx, noteIds),

@@ -26,6 +26,7 @@ export {
 } from './client';
 export {
   authPaths,
+  invitationPaths,
   noteContentPath,
   occurrencePaths,
   pageQuery,
@@ -80,6 +81,8 @@ export {
   type TransportErrorKind,
 } from './transport';
 export type {
+  AcceptInvitationInput,
+  AcceptInvitationResult,
   AuthTokenPair,
   AuthUser,
   CreateInvitationInput,

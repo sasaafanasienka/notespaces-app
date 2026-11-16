@@ -322,7 +322,12 @@ describe('ключ идемпотентности там, где он объяв
     expect(create).toContain('Idempotency-Key\': input.idempotencyKey');
 
     const revokeStart = client.indexOf('async revokeWorkspaceInvitation');
-    const revokeEnd = client.indexOf('async createRealtimeTicket', revokeStart);
+    // Границей блока служит следующий метод клиента. В E8-S4 им был
+    // `createRealtimeTicket`; E8-S5 вставила между ними `acceptInvitation`
+    // (приём приглашения), поэтому окно кончается на нём — иначе чужой `body:`
+    // попадал бы в проверку «у отзыва ни ключа, ни тела». Само требование к
+    // отзыву не изменилось: ни `Idempotency-Key`, ни тела, ни email.
+    const revokeEnd = client.indexOf('async acceptInvitation', revokeStart);
     const revoke = client.slice(revokeStart, revokeEnd);
 
     expect(revokeStart).toBeGreaterThan(-1);

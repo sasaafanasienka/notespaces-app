@@ -1,0 +1,89 @@
+E8-S5 — приём приглашения: ссылка, вставка токена и прямой POST /invitations/accept. Гейты и стражи.
+Стенд: Windows, PowerShell 5.1, Node v22.23.4, baseline 5e46024e6775d74f2c964495e34bdd37cf98b2a9.
+Все команды запущены из корня репозитория; вывод ниже — как есть (только счётчики и коды).
+Токенов, их префиксов, email и тел запросов в этом файле нет (AD-39): маркерное значение живёт
+только в тестах и не печатается.
+
+== npx tsc --noEmit ==
+no output (exit=0)
+== npx oxlint ==
+Found 0 warnings and 0 errors.
+Finished in 79ms on 538 files with 97 rules using 20 threads. (exit=0)
+== npx steiger ./src ==
+√ No problems found! (exit=0)
+== npx vitest run (полный прогон) ==
+Test Files  211 passed (211)
+Tests  2834 passed (2834) (exit=0)
+== npm run ci ==
+Found 0 warnings and 0 errors.
+√ No problems found!
+Test Files  211 passed (211)
+Tests  2834 passed (2834)
+exit=0
+
+Замечание о стенде (то же, что в E8-S3/S4 и § [E7]): первый прогон цепочки `npm run ci` дал
+таймаут 5000 мс в `src/shared/lib/storage/repositories/__tests__/schedulesRepository.test.ts`
+(«deletes more note ids than one parameter chunk allows in a single call») и в
+`occurrencesRepository.test.ts` — оба файла не принадлежат этой стори, не касаются ни одного
+изменённого файла и проходят изолированно: 2 файла / 43 теста, 4,0 с. Это чувствительность к
+параллельной нагрузке (настоящая SQLite через `openTestDatabase`, 211 воркеров, лимит теста 5 с).
+Повторы: 4 прогона, три с тем же таймаутом в тех же двух файлах, четвёртый — 211/211 и 2834/2834,
+exit=0. Числа выше — воспроизведённый зелёный результат, а не «в среднем».
+
+== Точечные прогоны ==
+src/entities/workspace                                 17 файлов / 320 тестов  (было 14 / 243)
+src/pages/invitation-accept                             1 файл  /  25 тестов  (новый срез)
+src/shared/api                                          8 файлов / 250 тестов  (было 8 / 235)
+src/test/__tests__/invitationBoundary.test.ts            1 файл  /  20 тестов  (новый)
+src/test/__tests__/invitationsBoundary.test.ts           1 файл  /  18 тестов  (E8-S4; переписано одно ожидание)
+
+== Новые файлы тестов этой стори (числа) ==
+invitationLink.test.ts                 33 теста  (6 форм пути, 3 отказа токена, границы 32/512, массив, неизменность значения, итог для экрана)
+invitationAcceptState.test.ts          25 тестов  (8 фаз, 5 ответов сервера, повторяемость, роль, форма, тексты без секрета)
+useAcceptInvitation.test.ts            19 тестов  (нет автоотправки, одно тело, двойное нажатие, 403/409/410, сеть, 401, стена поколения, стирание, dispose)
+invitationAcceptScreenState.test.ts    25 тестов  (словарь testID, 9 обязательных, сообщения по фазам, кнопка, поле, принятая область)
+invitationBoundary.test.ts             20 тестов  (Linking в одном файле, testID, слои, console., хранилища, ключ, путь, outbox, схема, маршрут, COUNT(*)+дайджест)
+client.test.ts (раздел accept)        +15 тестов (тело ровно {token}, без ключа, 200 обязателен, 403/409/410, сеть без повтора, 401 один refresh, мёртвое поколение, токен не в сообщении)
+
+== Стражи из раздела «Проверка» стори ==
+Get-ChildItem app,src -Recurse -Include *.ts,*.tsx | Select-String -Pattern "Linking"
+  app\invite.tsx (3 вхождения: импорт и два вызова)
+  src\test\__tests__\invitationBoundary.test.ts (страж: 6 вхождений)
+  src\test\__tests__\invitationsBoundary.test.ts:265 (запрещённые строки E8-S4)
+  src\test\__tests__\scheduleBoundary.test.ts:330 (страж «маршрут расписания не содержит Linking»)
+  → продуктовый файл ровно один: app/invite.tsx (AC5, AC8).
+
+Select-String -Path src\entities\workspace\model\invitationLink.ts -Pattern "INVITATION_LINK|32|512"
+  INVITATION_TOKEN_MIN_LENGTH = 32, INVITATION_TOKEN_MAX_LENGTH = 512, три кода INVITATION_LINK_*.
+
+Get-ChildItem src\entities\workspace,src\pages\invitation-accept -Recurse -Include *.ts,*.tsx | Select-String -Pattern "console\."
+  пусто (AC5).
+Get-ChildItem src\entities\workspace,src\pages\invitation-accept -Recurse -Include *.ts,*.tsx | Select-String -Pattern "SecureStore|AsyncStorage|expo-sqlite"
+  пусто (AC5, AC7).
+Select-String -Path src\entities\workspace\model\useAcceptInvitation.ts -Pattern "Idempotency-Key"
+  пусто (AC3).
+Select-String -Path src\shared\api\endpoints.ts -Pattern "invitationPaths|invitations/accept"
+  один литерал: invitationPaths.accept = '/invitations/accept' (остальные вхождения — комментарии).
+Select-String -Path src\pages\invitation-accept -Pattern "shared/lib|heroui-native|StyleSheet.create|#[0-9a-fA-F]{3,8}"
+  пусто (AC8, AD-50/52/53).
+Select-String -Path src\shared\api\client.ts -Pattern "acceptInvitation" -Context 0,20
+  тело ровно { token }, Idempotency-Key нет, статус 200 обязателен, epoch до разбора.
+
+== Схема и локальные данные (AC7) ==
+LATEST_SCHEMA_VERSION = 7 (не менялся), SESSION_SCOPED_TABLES — те же восемь имён: notes, yjs_snapshot,
+yjs_updates, sync_state, outbox, access_revocations, schedules, occurrences. Страж
+`invitationBoundary` сравнивает COUNT(*) и дайджест всех восьми таблиц до и после приёма на настоящей
+SQLite: совпадают. `wipe`, `applyAccessRevoked`, `purge` в срезе приёма не вызываются.
+Расхождение названо: стори говорит «девять таблиц», в схеме v7 их восемь (то же, что в E8-S2/S3/S4).
+
+== Диф границ ==
+git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json app.json
+  пусто
+git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json app.json
+  пусто
+
+== Переписанное старое ожидание (одно, с причиной) ==
+src/test/__tests__/invitationsBoundary.test.ts:313 — блок отзыва в клиенте ограничивался следующим
+методом `createRealtimeTicket`; E8-S5 вставила между отзывом и тикетом `acceptInvitation`, поэтому
+окно кончается на `async acceptInvitation`. Само требование («у отзыва ни ключа, ни тела, ни email»)
+не изменилось; без правки чужой `body:` попадал в проверку.

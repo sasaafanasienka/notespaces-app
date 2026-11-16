@@ -382,6 +382,39 @@ export type RevokeWorkspaceInvitationResult =
   | { readonly applied: false }
   | { readonly applied: true };
 
+/**
+ * Вход `acceptInvitation` — `POST /invitations/accept` (E8-S5, AC3, AC6; AD-13,
+ * AD-48).
+ *
+ * Ровно одно поле и ни одного «на всякий случай»:
+ * - `token` — строка 32…512 из контракта (`openapi.yaml:489`). Она приходит из
+ *   deep link или из поля ввода и уходит **только телом**: ни в URL, ни в query,
+ *   ни в заголовки она не попадает. Нормализации нет — значение передаётся как
+ *   пришло;
+ * - `signal` — отмена запроса экраном.
+ *
+ * `Idempotency-Key` здесь нет и не появится: контракт его для этой операции не
+ * объявляет, а идентичность операции — сам токен. `email` тоже нет: клиент не
+ * подставляет адрес из сессии и не решает за сервер, совпадает ли он с адресом
+ * приглашения (AD-13).
+ */
+export interface AcceptInvitationInput {
+  readonly token: string;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Результат `acceptInvitation` (E8-S5, AC3; AD-36, AD-51).
+ *
+ * `applied: false` — ответ пришёл после смены поколения сессии: он не разобран и
+ * не отдан вызывающему ни успехом, ни ошибкой. `applied: true` несёт `Workspace`
+ * из `200` — ту область, в которую пригласили; она используется только для
+ * показа и никуда не кешируется (AD-51).
+ */
+export type AcceptInvitationResult =
+  | { readonly applied: false }
+  | { readonly applied: true; readonly workspace: Workspace };
+
 
 /**
  * Тело `POST /auth/register` и `POST /auth/login` (E2-S2, AD-13).
