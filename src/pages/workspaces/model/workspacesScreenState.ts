@@ -63,6 +63,8 @@ export const WORKSPACES_SCREEN_TEST_IDS = {
   unsupported: 'workspace-unsupported',
   /** Возврат к списку заметок. */
   back: 'workspaces-back',
+  /** Вход в настройки общей области (E8-S2): переименование, удаление, restore. */
+  settings: 'workspace-row-settings-open',
 } as const;
 
 /**
@@ -84,6 +86,9 @@ export const WORKSPACES_SCREEN_REQUIRED_TEST_IDS = [
   'workspaces-empty',
   'workspaces-error',
   'workspace-unsupported',
+  // Вход в настройки общей области (E8-S2, AC9): жизненный цикл живёт на
+  // отдельном экране, а не в строке списка.
+  'workspace-row-settings-open',
 ] as const;
 
 /**
@@ -126,6 +131,13 @@ export const WORKSPACES_SCREEN_TEXTS = {
     'Сервер вернул состояние рабочей области, которого эта сборка не знает. ' +
     'Удаление и восстановление в таком состоянии не показываются.',
   needsNetwork: 'Нужно соединение с сервером — создание недоступно.',
+  /**
+   * Подпись входа в настройки (E8-S2).
+   *
+   * Только для общей области: у личной нет ни удаления, ни восстановления, и
+   * экран с одними пустыми действиями был бы обещанием, которого нет (AD-10).
+   */
+  settingsOpen: 'Настройки',
 } as const;
 
 /** Что именно показывает экран. */
@@ -141,6 +153,18 @@ export interface WorkspacesScreenRow {
   readonly kindLabel: string;
   /** «Владелец»/«Участник» — роль из контракта (AD-11). */
   readonly roleLabel: string;
+  /**
+   * Показывать ли вход в настройки области (E8-S2, AC9).
+   *
+   * Только у общей: жизненный цикл (rename/delete/restore) у личной не
+   * существует, поэтому и экрана для неё нет — действие не «спрятано», его нет
+   * (AD-10).
+   */
+  readonly showSettings: boolean;
+  /** `testID` входа в настройки; `null` — входа нет. */
+  readonly settingsTestID: string | null;
+  /** Подпись входа в настройки; `null` — входа нет. */
+  readonly settingsLabel: string | null;
 }
 
 /** Форма создания в терминах разметки (AC3, AC4, AC5). */
@@ -244,6 +268,10 @@ export function workspacesScreenState(
         : WORKSPACES_SCREEN_TEST_IDS.sharedRow,
     kindLabel: kindLabel(row),
     roleLabel: roleLabel(row),
+    showSettings: row.kind === 'shared',
+    settingsTestID:
+      row.kind === 'shared' ? WORKSPACES_SCREEN_TEST_IDS.settings : null,
+    settingsLabel: row.kind === 'shared' ? WORKSPACES_SCREEN_TEXTS.settingsOpen : null,
   }));
 
   const create: WorkspacesScreenCreateView = {

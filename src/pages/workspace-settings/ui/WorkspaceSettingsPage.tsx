@@ -1,0 +1,403 @@
+/**
+ * Экран настроек рабочей области (E8-S2, AC1–AC6, AC8, AC9; AD-10, AD-11, AD-24,
+ * AD-32, AD-36, AD-46, AD-50).
+ *
+ * Композиция срезов живёт здесь, потому что только странице разрешено
+ * импортировать несколько срезов (AD-50):
+ * - `entities/session` даёт состояние сессии и доступ к токену;
+ * - `entities/workspace` — хук настроек (`useWorkspaceSettings`) и чистую модель
+ *   жизненного цикла;
+ * - `shared/ui` — единственная дверь к разметке (AD-52).
+ *
+ * Что решает страница, а что — модель: вид, тексты состояний, доступность
+ * кнопок, `testID` строк состояния и отказа приходят из
+ * `workspaceSettingsScreenState`. В JSX не остаётся ни одного сравнения
+ * `kind`, `role` или `lifecycle` — иначе `PERSONAL` защищался бы в разметке.
+ *
+ * Чего здесь нет и почему:
+ * - кнопки «отменить удаление» (сага клиентом не отменяется, AD-11);
+ * - опроса по таймеру (в контракте нет интервала — NFR5): обновление по жесту
+ *   и по возврату в foreground;
+ * - удаления локальных строк после `202`/`DELETING`/`TOMBSTONED`: данные чистит
+ *   только барьер AD-32, и страница о нём не знает (AC7);
+ * - кэша: состояние живёт в контроллере экрана и перечитывается `GET` (AD-51).
+ */
+
+import { useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { ScrollView } from 'react-native';
+
+import { sessionAuth, useSession } from '@/entities/session';
+import { deviceAppState, useWorkspaceSettings } from '@/entities/workspace';
+import { Box, Button, Input, Screen, Skeleton, Text } from '@/shared/ui';
+
+import {
+  WORKSPACE_SETTINGS_SCREEN_TEST_IDS as IDS,
+  WORKSPACE_SETTINGS_SCREEN_TEXTS as TEXTS,
+  workspaceSettingsScreenState,
+} from '../model/workspaceSettingsScreenState';
+
+/** Параметры страницы: идентификатор области приходит из маршрута. */
+export interface WorkspaceSettingsPageProps {
+  readonly workspaceId: string;
+}
+
+/**
+ * Экран настроек области.
+ *
+ * `renameOpen`/`deleteOpen`/`name` — эфемерное состояние экрана (AD-41):
+ * раскрытая форма и черновик имени не хранятся ни в проекции, ни в очереди.
+ * Подтверждённое состояние области — только из `GET /workspaces/{id}`.
+ */
+export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProps) {
+  const router = useRouter();
+  const { state } = useSession();
+
+  const settings = useWorkspaceSettings({
+    workspaceId,
+    auth: sessionAuth,
+    sessionState: state,
+    appState: deviceAppState,
+  });
+
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [name, setName] = useState('');
+
+  const view = workspaceSettingsScreenState({
+    state: settings,
+    online: settings.online,
+    renameOpen,
+    deleteOpen,
+    name,
+  });
+
+  const openRename = useCallback(() => {
+    // Черновик начинается с подтверждённого имени: клиент его не подставляет
+    // заново после отказа и не обрезает (AC1).
+    setName(view.nameText);
+    setRenameOpen(true);
+  }, [view.nameText]);
+
+  const openDelete = useCallback(() => {
+    setDeleteOpen(true);
+  }, []);
+
+  const rename = settings.rename;
+  const submitRename = useCallback(() => {
+    rename(name);
+  }, [name, rename]);
+
+  const remove = settings.remove;
+  const confirmDelete = useCallback(() => {
+    remove();
+  }, [remove]);
+
+  const restore = settings.restore;
+  const runRestore = useCallback(() => {
+    restore();
+  }, [restore]);
+
+  return (
+    <Screen testID={IDS.screen}>
+      <ScrollView className="flex-1">
+        <Box padding="md" gap="md">
+          <Box className="flex-row justify-between items-center" gap="sm">
+            <Button
+              size="sm"
+              onPress={() => {
+                // Штатный `back`: экран не вводит своих переходов.
+                router.back();
+              }}
+              testID={IDS.back}
+              accessibilityLabel="Назад к рабочим областям"
+            >
+              {TEXTS.back}
+            </Button>
+            <Text variant="subtitle">{view.title}</Text>
+          </Box>
+
+          {view.hasWorkspace ? (
+            <Box gap="sm">
+              <Text variant="title" testID={IDS.name}>
+                {view.nameText}
+              </Text>
+              {view.metaText === null ? null : (
+                <Text variant="caption" tone="muted" testID={IDS.meta}>
+                  {view.metaText}
+                </Text>
+              )}
+            </Box>
+          ) : view.kind === 'loading' ? (
+            <Box gap="sm">
+              <Skeleton className="h-6 w-40" />
+              <Skeleton className="h-4 w-56" />
+            </Box>
+          ) : null}
+
+          {/* Обновление — жест, а не таймер: единственный источник статуса —
+              `GET /workspaces/{id}` (AC6). */}
+          <Box className="flex-row" gap="sm" justify="end">
+            <Button
+              size="sm"
+              onPress={settings.refresh}
+              testID={IDS.refresh}
+              accessibilityLabel="Перечитать состояние области"
+            >
+              {TEXTS.refresh}
+            </Button>
+          </Box>
+
+          {/* Состояние жизненного цикла: `deleting`, `tombstoned` или `gone`.
+              `testID` выбирает модель, поэтому разметка не сравнивает
+              `lifecycle` (AC9). */}
+          {view.statusTestID === null ? null : (
+            <Box
+              padding="sm"
+              radius="md"
+              border="subtle"
+              background="surface"
+              gap="sm"
+              testID={view.statusTestID}
+            >
+              <Text variant="label">{view.statusTitle}</Text>
+              <Text variant="caption" tone="muted">
+                {view.statusText}
+              </Text>
+            </Box>
+          )}
+
+          {/* `403` — отдельное состояние с отдельным `testID`: роль в UI и
+              авторитет сервера — разные вещи (AD-11). */}
+          {view.errorTestID === null ? null : (
+            <Box
+              padding="lg"
+              gap="sm"
+              align="center"
+              testID={view.errorTestID}
+            >
+              <Text variant="title">
+                {view.kind === 'forbidden' ? TEXTS.forbiddenTitle : TEXTS.errorTitle}
+              </Text>
+              <Text variant="caption" tone="muted">
+                {view.errorText}
+              </Text>
+              {view.errorCode === null ? null : (
+                <Text variant="caption" tone="muted">
+                  {`${TEXTS.errorCodeLabel}: ${view.errorCode}`}
+                </Text>
+              )}
+              {view.showErrorRetry ? (
+                <Button
+                  size="sm"
+                  onPress={settings.refresh}
+                  testID={IDS.errorRetry}
+                  accessibilityLabel="Прочитать состояние ещё раз"
+                >
+                  {TEXTS.errorRetry}
+                </Button>
+              ) : null}
+            </Box>
+          )}
+
+          {/* Отказ действия в уже прочитанном состоянии: `409` на restore или
+              удалении, сеть во время `PATCH`. Код показывается как есть — иначе
+              `IDEMPOTENCY_KEY_REUSED` и `WORKSPACE_DELETION_IN_PROGRESS`
+              терялись бы на успешно прочитанном экране (AC4, AC5, AD-38). */}
+          {view.failureText === null ? null : (
+            <Box
+              padding="sm"
+              radius="md"
+              border="subtle"
+              background="surface"
+              gap="sm"
+              testID={IDS.failure}
+            >
+              <Text variant="caption" tone="danger">
+                {view.failureCode === null
+                  ? view.failureText
+                  : `${view.failureText} (${view.failureCode})`}
+              </Text>
+              {view.showFailureRetry ? (
+                <Button
+                  size="sm"
+                  onPress={settings.refresh}
+                  testID={IDS.errorRetry}
+                  accessibilityLabel="Перечитать состояние области"
+                >
+                  {TEXTS.errorRetry}
+                </Button>
+              ) : null}
+            </Box>
+          )}
+
+          {/* `409 CONFLICT`: конфликт версии показывается и перечитывается, а
+              повтор остаётся жестом пользователя (AC2). */}
+          {view.conflictText === null ? null : (
+            <Text variant="caption" tone="danger" testID={IDS.conflict}>
+              {view.conflictText}
+            </Text>
+          )}
+
+          {/* Локальный запрет: PERSONAL, роль, идущая сага. Запрос не уходил, и
+              это сказано прямо, а не выдано за отказ сервера (AD-10, AD-11). */}
+          {view.blockedText === null ? null : (
+            <Text variant="caption" tone="danger" testID={IDS.blocked}>
+              {view.blockedText}
+            </Text>
+          )}
+
+          {view.needsNetworkText === null ? null : (
+            <Text variant="caption" tone="muted">
+              {view.needsNetworkText}
+            </Text>
+          )}
+
+          {/* Переименование: `PATCH` с merge-patch и версией. Формы нет для
+              `PERSONAL`, для роли без права и вне `READY` — действие не
+              «спрятано», а не объявлено (AC1, AC8). */}
+          {view.rename.available ? (
+            view.rename.open ? (
+              <Box
+                gap="sm"
+                padding="sm"
+                radius="md"
+                border="subtle"
+                background="surface"
+              >
+                <Text variant="label" tone="muted">
+                  {TEXTS.renameNameLabel}
+                </Text>
+                <Input
+                  value={view.rename.name}
+                  onChangeText={setName}
+                  placeholder={TEXTS.renameNamePlaceholder}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  editable={view.rename.editable}
+                  testID={IDS.renameName}
+                  accessibilityLabel="Новое имя рабочей области"
+                />
+                <Box className="flex-row" gap="sm" justify="end">
+                  <Button
+                    size="sm"
+                    onPress={() => {
+                      setRenameOpen(false);
+                    }}
+                    testID={IDS.renameClose}
+                    accessibilityLabel="Свернуть форму переименования"
+                  >
+                    {TEXTS.renameClose}
+                  </Button>
+                  <Button
+                    size="sm"
+                    onPress={submitRename}
+                    isDisabled={!view.rename.canSubmit}
+                    testID={IDS.renameSubmit}
+                    accessibilityLabel="Сохранить новое имя"
+                  >
+                    {view.rename.submitLabel}
+                  </Button>
+                </Box>
+                {view.rename.errorText === null ? null : (
+                  <Text variant="caption" tone="danger" testID={IDS.renameError}>
+                    {view.rename.errorCode === null
+                      ? view.rename.errorText
+                      : `${view.rename.errorText} (${view.rename.errorCode})`}
+                  </Text>
+                )}
+              </Box>
+            ) : (
+              <Box className="flex-row justify-end">
+                <Button
+                  size="sm"
+                  onPress={openRename}
+                  testID={IDS.renameOpen}
+                  accessibilityLabel="Переименовать рабочую область"
+                >
+                  {TEXTS.renameOpen}
+                </Button>
+              </Box>
+            )
+          ) : null}
+
+          {/* Удаление: один `DELETE` с версией, `202` → `deleting`. Второй
+              запрос не отправляется, отмены саги нет (AC3). */}
+          {view.remove.available ? (
+            view.remove.open ? (
+              <Box
+                gap="sm"
+                padding="sm"
+                radius="md"
+                border="subtle"
+                background="surface"
+              >
+                <Text variant="label">{TEXTS.deleteQuestion}</Text>
+                <Box className="flex-row" gap="sm" justify="end">
+                  <Button
+                    size="sm"
+                    onPress={() => {
+                      setDeleteOpen(false);
+                    }}
+                    testID={IDS.deleteClose}
+                    accessibilityLabel="Свернуть подтверждение удаления"
+                  >
+                    {TEXTS.deleteClose}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onPress={confirmDelete}
+                    isDisabled={!view.remove.canConfirm}
+                    testID={IDS.deleteConfirm}
+                    accessibilityLabel="Подтвердить удаление области"
+                  >
+                    {view.remove.confirmLabel}
+                  </Button>
+                </Box>
+                {view.remove.pendingText === null ? null : (
+                  <Text variant="caption" tone="muted" testID={IDS.deletePending}>
+                    {view.remove.pendingText}
+                  </Text>
+                )}
+              </Box>
+            ) : (
+              <Box className="flex-row justify-end">
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onPress={openDelete}
+                  testID={IDS.deleteOpen}
+                  accessibilityLabel="Удалить рабочую область"
+                >
+                  {TEXTS.deleteOpen}
+                </Button>
+              </Box>
+            )
+          ) : null}
+
+          {/* Восстановление: только `TOMBSTONED` и только владельцу. На `gone`
+              действия нет вовсе — окно закрыто сервером (AC5, AD-46). */}
+          {view.restore.visible ? (
+            <Box gap="sm" padding="sm" radius="md" border="subtle" background="surface">
+              <Button
+                size="sm"
+                onPress={runRestore}
+                isDisabled={!view.restore.canPress}
+                testID={IDS.restore}
+                accessibilityLabel="Восстановить рабочую область"
+              >
+                {view.restore.label}
+              </Button>
+              {view.restore.blockedText === null ? null : (
+                <Text variant="caption" tone="muted">
+                  {view.restore.blockedText}
+                </Text>
+              )}
+            </Box>
+          ) : null}
+        </Box>
+      </ScrollView>
+    </Screen>
+  );
+}

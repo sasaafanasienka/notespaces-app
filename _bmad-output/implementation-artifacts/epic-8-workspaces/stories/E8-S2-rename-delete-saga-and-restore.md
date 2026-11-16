@@ -2,7 +2,7 @@
 story: E8-S2
 epic: E8
 title: "Переименование, удаление-сага и восстановление: merge-patch, 202/DELETING, 409 и 410"
-status: ready
+status: done
 baseline_commit: e48de553ee1139a72b4546e110c04d556bcfae43
 depends_on: [E8-S1]
 ad: [AD-11, AD-24, AD-25, AD-32, AD-36, AD-38, AD-46, AD-48]
@@ -300,25 +300,171 @@ delete set, контракт 1.2.0); checklist-редактор (R6); awareness;
 
 ## Задачи (чеклист)
 
-- [ ] `SendOptions.contentType`; `buildHeaders` не перетирает явно заданный тип; `GET` без тела не ставит
+- [x] `SendOptions.contentType`; `buildHeaders` не перетирает явно заданный тип; `GET` без тела не ставит
       `Content-Type`; `POST` по-прежнему `application/json`.
-- [ ] `updateWorkspace`: `PATCH`, `application/merge-patch+json`, тело **ровно** `{name, version}`.
-- [ ] `deleteWorkspace`: `DELETE` с обязательным `?version=`, разбор `202` + `Workspace`.
-- [ ] `restoreWorkspace`: `POST /restore`, тело `{version}`, `Idempotency-Key` из входа.
-- [ ] `getWorkspace`: `GET /workspaces/{id}` как единственный источник `lifecycle`/`version`.
-- [ ] Отказ старого поколения по `getEpoch` во всех четырёх методах.
-- [ ] `workspaceSettingsState`: `ready → deleting → tombstoned | gone`, `forbidden`, `error`; ни одной
+- [x] `updateWorkspace`: `PATCH`, `application/merge-patch+json`, тело **ровно** `{name, version}`.
+- [x] `deleteWorkspace`: `DELETE` с обязательным `?version=`, разбор `202` + `Workspace`.
+- [x] `restoreWorkspace`: `POST /restore`, тело `{version}`, `Idempotency-Key` из входа.
+- [x] `getWorkspace`: `GET /workspaces/{id}` как единственный источник `lifecycle`/`version`.
+- [x] Отказ старого поколения по `getEpoch` во всех четырёх методах.
+- [x] `workspaceSettingsState`: `ready → deleting → tombstoned | gone`, `forbidden`, `error`; ни одной
       операции отмены саги.
-- [ ] `useWorkspaceSettings`: чтение + rename/delete/restore, `idle/pending/error`, ключ намерения для
+- [x] `useWorkspaceSettings`: чтение + rename/delete/restore, `idle/pending/error`, ключ намерения для
       `restore`, ни одного таймера.
-- [ ] Экран `pages/workspace-settings` + маршрут `app/workspace/[workspaceId].tsx` + переход из списка.
-- [ ] Тесты: content-type, `version` в теле и query, `202`/`DELETING`, отказ `restore` в `DELETING`, `409
+- [x] Экран `pages/workspace-settings` + маршрут `app/workspace/[workspaceId].tsx` + переход из списка.
+- [x] Тесты: content-type, `version` в теле и query, `202`/`DELETING`, отказ `restore` в `DELETING`, `409
       WORKSPACE_DELETION_IN_PROGRESS`, `restore` для `TOMBSTONED`, `410 GONE`, `409 CONFLICT` без
-      авто-повтора, count/дайджест девяти таблиц до/после, PERSONAL без запросов, единственный вызывающий
+      авто-повтора, count/дайджест восьми таблиц до/после, PERSONAL без запросов, единственный вызывающий
       `applyAccessRevoked`.
-- [ ] Исполнить фикстуру `workspaceLifecycle` на клиентских путях.
-- [ ] Статический страж `workspaceSettingsBoundary`: разметка, отсутствие `shared/lib`, `heroui-native`,
+- [x] Исполнить фикстуру `workspaceLifecycle` на клиентских путях.
+- [x] Статический страж `workspaceSettingsBoundary`: разметка, отсутствие `shared/lib`, `heroui-native`,
       `StyleSheet.create`, hex, отсутствие отмены саги и таймеров.
-- [ ] Гейты 0; границы без diff. Коммит `feat(E8-S2): …` делает разработчик стори.
+- [x] Гейты 0; границы без diff. Коммит `feat(E8-S2): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+### Что изменено
+
+**Транспорт (`shared/api`).**
+- `client.ts` — `SendOptions.contentType`; `buildHeaders` больше не перетирает явно заданный тип:
+  `Content-Type` ставится только при теле, явный параметр/заголовок важнее `application/json`, у `GET`
+  и `DELETE` типа нет вовсе. Добавлены `getWorkspace`, `updateWorkspace` (`PATCH` + merge-patch +
+  ровно `{name, version}`), `deleteWorkspace` (`DELETE?version=`), `restoreWorkspace` (`POST /restore`,
+  `{version}` + `Idempotency-Key` из входа). Все четыре фиксируют поколение до запроса и сверяют его
+  **до разбора** (`{ applied: false }`).
+- `endpoints.ts` — `projectionPaths.workspaceRestore(id)` и `versionQuery(version)`; обе строки
+  собираются из единственного литерала `/workspaces`.
+- `types.ts` / `index.ts` — входы четырёх операций и `WorkspaceResult`.
+
+**Модель (`entities/workspace`).**
+- `workspaceCapabilities.ts` — `lifecycle` входит в набор действий: `READY` — роль, `DELETING` —
+  ничего, `TOMBSTONED` — только restore владельцу; `PERSONAL` без действий в любом состоянии. Это
+  закрывает долг E8-S1 из `deferred-work.md`.
+- `workspaceSettingsState.ts` (новый) — семь фаз, действия с причинами запрета, классификация отказов
+  по `Problem.code` (`CONFLICT`, `WORKSPACE_DELETION_IN_PROGRESS`, `GONE`, `FORBIDDEN`, `NOT_FOUND`,
+  `IDEMPOTENCY_KEY_REUSED`, `UNSUPPORTED` — без маппинга).
+- `useWorkspaceSettings.ts` (новый) — контроллер без React: одно чтение (`GET`) и три мутации,
+  `pending` на одно действие, ключ идемпотентности на намерение, `409 CONFLICT` → показать и
+  перечитать, `410` → `gone`, ни одного таймера. Хук — обвязка `useSyncExternalStore` + подписка на
+  `AppState` (foreground).
+- `workspaceApi.ts` — `createWorkspaceLifecycleOperations` поверх того же клиента с `getEpoch`.
+
+**Экран.**
+- `pages/workspace-settings/{model/workspaceSettingsScreenState.ts,ui/WorkspaceSettingsPage.tsx,index.ts}` —
+  чистый вид экрана и разметка; словарь `testID` из AC9 (13 идентификаторов) плюс отдельные строки
+  состояния/отказа/конфликта/локального запрета/отказа действия.
+- `app/workspace/[workspaceId].tsx` + `app/_layout.tsx` — маршрут в `Stack.Protected`.
+- `pages/workspaces/*` — вход в настройки у общей области (`workspace-row-settings-open`); у личной
+  входа нет, потому что действий для неё не существует (AD-10).
+
+**Тесты.** `workspaceSettingsState.test.ts` (22), `useWorkspaceSettings.test.ts` (23),
+`workspaceSettingsScreenState.test.ts` (19), `workspaceSettingsBoundary.test.ts` (15),
+`client.test.ts` (+11),
+`workspaceLifecycleFixtures.test.ts` (+6: исполнение матрицы и дайджест восьми таблиц),
+`workspaceCapabilities.test.ts` (+5 новых, 1 переписанное ожидание).
+
+### Переписанные старые ожидания и почему
+
+1. `workspaceCapabilities.test.ts`, «OWNER получает все шесть действий» → «OWNER в READY получает
+   управление областью, но не восстановление» (`canRestore: false`). Причина: контракт объявляет
+   restore только для `TOMBSTONED`-области в окне retention; в `READY` кнопка гарантированно получила
+   бы `409`/`404`. Это ровно тот долг, который E8-S1 записал в `deferred-work.md` и закрыла эта стори.
+2. `workspaceSettingsState.test.ts` (в процессе работы): ожидание «причина запрета у `PERSONAL` всегда
+   про личную область» сузилось до `READY`; в фазах `deleting`/`tombstoned` причина называет сагу —
+   более точная причина не прячет запрет, а объясняет его.
+
+### Числа гейтов (evidence/E8-S2-rename-delete-gates.txt)
+
+- `npx tsc --noEmit` — код 0, вывода нет.
+- `npx oxlint` — `Found 0 warnings and 0 errors` (512 файлов, 97 правил).
+- `npx steiger ./src` — `No problems found!`
+- `npx vitest run` — **197 test files, 2471 tests**, все зелёные.
+- Точечный прогон среза и контракта (`src/entities/workspace`, `src/pages/workspace-settings`,
+  `src/shared/api`, `src/test/contract/workspaceLifecycleFixtures.test.ts`,
+  `src/test/__tests__/workspaceSettingsBoundary.test.ts`) — 20 файлов, 371 тест.
+- `npm run ci` — код 0 (typecheck + lint + steiger + 197/2471).
+- Границы: `git diff --stat`/`git status` по `contracts`, `ARCHITECTURE-SPINE.md`,
+  `src/shared/api/transport.ts`, `src/protocol`, `package.json` — пусто.
+
+### Отклонения и трактовки (названы, а не спрятаны)
+
+1. **`transport.ts` не менялся.** `HttpRequest.method` объявлен `'GET' | 'POST'`, а `PATCH`/`DELETE`
+   нужны. `fetch` принимает строку и передаёт её как есть, поэтому приведение типа стоит ровно в одном
+   месте — при сборке запроса в `client.ts`, с комментарием. `shouldRetry` по-прежнему разрешает повтор
+   только `GET`, так что онлайн-мутации не ретраятся.
+2. **`steiger.config.ts` не правился.** `fsd/insignificant-slice` на `pages/workspace-settings` не
+   жалуется, `local/pages-no-shared-lib` остаётся включённым и зелёным — повода для точечного
+   исключения не возникло.
+3. **`deviceAppState` экспортирован из среза, хук принимает `appState` снаружи.** Индекс
+   `entities/workspace` тянет `react-native` через `useActiveWorkspace`, поэтому тест в node не может
+   импортировать срез; страница передаёт адаптер явно, а тест страницы собирает входы литералами (тот
+   же приём, что в `workspacesScreenState.test.ts`).
+4. **Страж из «Проверки» про `setInterval|setTimeout` не пуст целиком: он находит
+   `src/entities/workspace/model/__tests__/projectionTrigger.test.ts:239`** — предсуществующий тест
+   E2-S3, сливающий микрозадачи (`setTimeout(resolve, 0)`), не опрос. В продуктовом коде обоих срезов
+   совпадений 0, и это проверяет `workspaceSettingsBoundary` (он сканирует без `__tests__`).
+5. **В стори сказано «девять таблиц», фактически таблиц восемь** (`SESSION_SCOPED_TABLES`: `notes`,
+   `yjs_snapshot`, `yjs_updates`, `sync_state`, `outbox`, `access_revocations`, `schedules`,
+   `occurrences`). Измерены все восемь (COUNT и FNV-1a дайджест до/после) плюс `PRAGMA user_version`
+   (остаётся 7) — «схема не меняется» тоже стало числом.
+6. **«Порядок пяти шагов» `PURGE_STEPS` — шесть именованных шагов:** вычищение разделено на
+   `purge-content` и `purge-projection` (проекция и контент в разных таблицах одного хранилища).
+   Порядок AD-32 сохранён: `fence → close-sockets → purge-* → drop-commands → marker`; страж сравнивает
+   массив по порядку.
+7. **`404` после `restore` переводит экран в `error`, а не оставляет его в `tombstoned`.** AC5 требует
+   «`forbidden`/`error` с ручным обновлением»: показывать окно retention поверх ответа «области больше
+   нет» значило бы обещать действие. Ручное обновление всегда на экране.
+8. **`409 CONFLICT` на `DELETE`/`restore` тоже перечитывает состояние.** AC2 говорит о конфликте версии
+   вообще, а версия у области одна: конфликт на любой мутации показывает сообщение и делает `GET`, но не
+   повторяет запрос.
+9. **Создан spec-файл** `_bmad-output/implementation-artifacts/spec-e8-s2-rename-delete-saga-and-restore.md`
+   (шаг 02 скилла): в нём Code Map, задачи, Implementation Notes и `## Review Triage Log`. Стори-файл
+   остаётся источником AC и этого отчёта.
+10. **Субагенты ревью недоступны** (глубина делегирования исчерпана): вместо HALT выполнено саморевью
+    трёх линз, промпты выписаны в `evidence/E8-S2-review-prompts.md`, вердикты — в `## Review Triage Log`
+    спеки. Найдено и исправлено 5 реальных дефектов (два из них — невидимые отказы действий), 2 пункта
+    отложены, 4 отклонены как `false`.
+
+### Изменённые файлы
+
+```
+app/_layout.tsx
+app/workspace/[workspaceId].tsx                                   (новый)
+src/entities/workspace/index.ts
+src/entities/workspace/model/workspaceApi.ts
+src/entities/workspace/model/workspaceCapabilities.ts
+src/entities/workspace/model/workspaceSettingsState.ts            (новый)
+src/entities/workspace/model/useWorkspaceSettings.ts              (новый)
+src/entities/workspace/model/__tests__/workspaceCapabilities.test.ts
+src/entities/workspace/model/__tests__/workspaceSettingsState.test.ts     (новый)
+src/entities/workspace/model/__tests__/useWorkspaceSettings.test.ts       (новый)
+src/pages/workspace-settings/index.ts                             (новый)
+src/pages/workspace-settings/model/workspaceSettingsScreenState.ts (новый)
+src/pages/workspace-settings/model/__tests__/workspaceSettingsScreenState.test.ts (новый)
+src/pages/workspace-settings/ui/WorkspaceSettingsPage.tsx         (новый)
+src/pages/workspaces/model/workspacesScreenState.ts
+src/pages/workspaces/ui/WorkspacesPage.tsx
+src/shared/api/client.ts
+src/shared/api/endpoints.ts
+src/shared/api/index.ts
+src/shared/api/types.ts
+src/shared/api/__tests__/client.test.ts
+src/test/__tests__/workspaceSettingsBoundary.test.ts              (новый)
+src/test/contract/workspaceLifecycleFixtures.test.ts
+_bmad-output/implementation-artifacts/spec-e8-s2-rename-delete-saga-and-restore.md   (новый)
+_bmad-output/implementation-artifacts/deferred-work.md
+_bmad-output/implementation-artifacts/evidence/E8-S2-rename-delete-gates.txt         (новый)
+_bmad-output/implementation-artifacts/evidence/E8-S2-review-prompts.md               (новый)
+```
+
+### Открытые вопросы
+
+1. **Проводка foreground не покрыта поведенческим тестом.** `useWorkspaceSettings` подписывается на
+   `AppState` и зовёт тот же `refresh`, что и жест, но связка «событие `active` → второй `GET`» требует
+   рендерера хука, которого в стеке нет. Записано в `deferred-work.md`.
+2. **«Список перечитывается после переименования»** доказано отсутствием кэша и созданием контроллера
+   списка на монтирование, а не тестом навигации. Записано в `deferred-work.md`.
+3. **Серверную сагу клиент не проверяет и не изображает.** Между `202` и `TOMBSTONED` происходит
+   серверная работа; доказано только то, что клиент читает статус через `GET /workspaces/{id}`, не
+   повторяет `DELETE` и не отменяет сагу. Что сага на стенде доходит до `TOMBSTONED` — backend и
+   фикстура, и это прямо названо в эпике («что не доказывает»).

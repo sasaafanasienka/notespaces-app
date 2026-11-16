@@ -1360,3 +1360,221 @@ describe('api client workspaces (E8-S1)', () => {
     });
   });
 });
+
+describe('api client workspace lifecycle (E8-S2)', () => {
+  const OWNER_ID = '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
+  const WORKSPACE_ID = '01JWORKSPACE000000000000001';
+  const WORKSPACE_URL = `https://api.test/v1/workspaces/${WORKSPACE_ID}`;
+
+  const WORKSPACE = {
+    id: WORKSPACE_ID,
+    kind: 'SHARED',
+    lifecycle: 'READY',
+    name: 'Dacha',
+    role: 'OWNER',
+    ownerId: OWNER_ID,
+    version: 3,
+    createdAt: '2026-11-16T09:00:00Z',
+    updatedAt: '2026-11-16T09:00:00Z',
+  };
+
+  function bodyOf(overrides: Readonly<Record<string, unknown>> = {}): string {
+    return JSON.stringify({ ...WORKSPACE, ...overrides });
+  }
+
+  function workspaceClient(
+    steps: ConstructorParameters<typeof FakeTransport>[0],
+    options: Partial<ApiClientOptions> = {},
+  ) {
+    return makeHarness(steps, { getAccessToken: () => 'access-1', ...options });
+  }
+
+  it('sends PATCH with merge-patch and exactly {name, version} (AC1)', async () => {
+    const updated = { ...WORKSPACE, name: 'Dacha 2', version: 4 };
+    const { transport, client } = workspaceClient([
+      { status: 200, body: JSON.stringify(updated) },
+    ]);
+
+    const result = await client.updateWorkspace({
+      workspaceId: WORKSPACE_ID,
+      name: 'Dacha 2',
+      version: 3,
+    });
+
+    expect(result).toEqual({ applied: true, workspace: updated });
+    expect(transport.requests).toHaveLength(1);
+
+    const request = transport.requests[0];
+    expect(request?.method).toBe('PATCH');
+    expect(request?.url).toBe(WORKSPACE_URL);
+    expect(request?.headers['Content-Type']).toBe('application/merge-patch+json');
+    expect(request?.headers['Authorization']).toBe('Bearer access-1');
+    // Ни одного другого заголовка идемпотентности: контракт его здесь не объявляет.
+    expect(request?.headers['Idempotency-Key']).toBeUndefined();
+    // Тело сравнивается строкой: порядок ключей и отсутствие лишних полей видны
+    // только так (`additionalProperties: false`).
+    expect(request?.body).toBe('{"name":"Dacha 2","version":3}');
+  });
+
+  it('reads one workspace with GET and no Content-Type at all (AC6, AC1)', async () => {
+    const { transport, client } = workspaceClient([
+      { status: 200, body: bodyOf() },
+    ]);
+
+    const result = await client.getWorkspace({ workspaceId: WORKSPACE_ID });
+
+    expect(result).toEqual({ applied: true, workspace: WORKSPACE });
+    expect(transport.requests[0]?.method).toBe('GET');
+    expect(transport.requests[0]?.url).toBe(WORKSPACE_URL);
+    expect(transport.requests[0]?.headers['Content-Type']).toBeUndefined();
+  });
+
+  it('deletes with the mandatory ?version= and parses 202 as DELETING (AC3)', async () => {
+    const deleting = { ...WORKSPACE, lifecycle: 'DELETING', version: 4 };
+    const { transport, client } = workspaceClient([
+      { status: 202, body: JSON.stringify(deleting) },
+    ]);
+
+    const result = await client.deleteWorkspace({
+      workspaceId: WORKSPACE_ID,
+      version: 3,
+    });
+
+    expect(result).toEqual({ applied: true, workspace: deleting });
+    expect(transport.requests).toHaveLength(1);
+
+    const request = transport.requests[0];
+    expect(request?.method).toBe('DELETE');
+    expect(request?.url).toBe(`${WORKSPACE_URL}?version=3`);
+    expect(request?.body).toBeUndefined();
+    // У DELETE нет тела — типа содержимого нет тоже (AC1).
+    expect(request?.headers['Content-Type']).toBeUndefined();
+  });
+
+  it('does not retry DELETE on 503: one request and the typed problem (AC3)', async () => {
+    const { transport, client } = workspaceClient([
+      {
+        status: 503,
+        headers: { 'Retry-After': '2' },
+        body: JSON.stringify({ code: 'SERVICE_UNAVAILABLE', traceId: 't-503', status: 503 }),
+      },
+    ]);
+
+    await expect(
+      client.deleteWorkspace({ workspaceId: WORKSPACE_ID, version: 3 }),
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', retryable: true });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('does not retry PATCH on 409 CONFLICT: the caller decides, not the client (AC2)', async () => {
+    const { transport, client } = workspaceClient([
+      {
+        status: 409,
+        body: JSON.stringify({ code: 'CONFLICT', traceId: 't-409', status: 409 }),
+      },
+    ]);
+
+    await expect(
+      client.updateWorkspace({ workspaceId: WORKSPACE_ID, name: 'Dacha 2', version: 3 }),
+    ).rejects.toMatchObject({ code: 'CONFLICT', retryable: false });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('restores with {version}, an Idempotency-Key and JSON content type (AC5)', async () => {
+    const restored = { ...WORKSPACE, version: 8 };
+    const { transport, client } = workspaceClient([
+      { status: 200, body: JSON.stringify(restored) },
+    ]);
+
+    const result = await client.restoreWorkspace({
+      workspaceId: WORKSPACE_ID,
+      version: 7,
+      idempotencyKey: '01JIDEMPOTENCY0000000000001',
+    });
+
+    expect(result).toEqual({ applied: true, workspace: restored });
+
+    const request = transport.requests[0];
+    expect(request?.method).toBe('POST');
+    expect(request?.url).toBe(`${WORKSPACE_URL}/restore`);
+    expect(request?.headers['Content-Type']).toBe('application/json');
+    expect(request?.headers['Idempotency-Key']).toBe('01JIDEMPOTENCY0000000000001');
+    expect(request?.body).toBe('{"version":7}');
+  });
+
+  it('passes 410 GONE through as a typed problem and does not retry (AC5)', async () => {
+    const { transport, client } = workspaceClient([
+      {
+        status: 410,
+        body: JSON.stringify({ code: 'GONE', traceId: 't-410', status: 410 }),
+      },
+    ]);
+
+    await expect(
+      client.restoreWorkspace({
+        workspaceId: WORKSPACE_ID,
+        version: 7,
+        idempotencyKey: '01JIDEMPOTENCY0000000000001',
+      }),
+    ).rejects.toMatchObject({ code: 'GONE', retryable: false });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('discards all four responses of a dead generation before parsing (AC6)', async () => {
+    const calls: Array<() => Promise<unknown>> = [];
+    const client = (() => {
+      let reads = 0;
+      const { client: built } = workspaceClient(
+        [
+          { status: 200, body: JSON.stringify({ id: 'not-a-workspace' }) },
+          { status: 200, body: JSON.stringify({ id: 'not-a-workspace' }) },
+          { status: 202, body: JSON.stringify({ id: 'not-a-workspace' }) },
+          { status: 200, body: JSON.stringify({ id: 'not-a-workspace' }) },
+        ],
+        {
+          getEpoch: () => {
+            reads += 1;
+
+            return reads % 2 === 1 ? 7 : 8;
+          },
+        },
+      );
+
+      return built;
+    })();
+
+    calls.push(() => client.getWorkspace({ workspaceId: WORKSPACE_ID }));
+    calls.push(() =>
+      client.updateWorkspace({ workspaceId: WORKSPACE_ID, name: 'Dacha 2', version: 3 }),
+    );
+    calls.push(() => client.deleteWorkspace({ workspaceId: WORKSPACE_ID, version: 3 }));
+    calls.push(() =>
+      client.restoreWorkspace({
+        workspaceId: WORKSPACE_ID,
+        version: 7,
+        idempotencyKey: '01JIDEMPOTENCY0000000000001',
+      }),
+    );
+
+    for (const call of calls) {
+      await expect(call()).resolves.toEqual({ applied: false });
+    }
+  });
+
+  it('keeps application/json for POST with a body (AC1)', async () => {
+    const { transport, client } = workspaceClient([
+      { status: 201, body: bodyOf({ version: 1 }) },
+    ]);
+
+    await client.createWorkspace({
+      id: WORKSPACE_ID,
+      name: 'Dacha',
+      idempotencyKey: '01JIDEMPOTENCY0000000000001',
+    });
+
+    expect(transport.requests[0]?.headers['Content-Type']).toBe('application/json');
+  });
+});

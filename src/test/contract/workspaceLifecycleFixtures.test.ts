@@ -3,10 +3,23 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import {
+  ApiError,
+  createApiClient,
+  parseProblemResponse,
+  realtimeTicketAction,
+  TransportError,
+  type HttpRequest,
+  type HttpResponse,
+  type HttpTransport,
+} from '@/shared/api';
 import { isWorkspaceFenced, resetFenceForTests } from '@/shared/lib/content';
 import { realtimeSocketsCount } from '@/shared/lib/realtime';
+import { SESSION_SCOPED_TABLES } from '@/shared/lib/session/wipe';
 import { readAccessRevocations } from '@/shared/lib/sync/purge';
 import { readSyncState } from '@/shared/lib/sync/state';
+import { LATEST_SCHEMA_VERSION } from '@/shared/lib/storage/migrations';
+import type { Db } from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
 
 import {
@@ -27,8 +40,12 @@ import {
   BARRIER_WORKSPACE_ID,
   connectSocket,
   resetBarrierStand,
+  seedCommand,
   seedNoteRow,
+  seedOccurrenceRow,
+  seedScheduleRow,
   seedSnapshot,
+  seedUpdate,
 } from '@/shared/lib/sync/__tests__/barrierSupport';
 
 /**
@@ -279,5 +296,355 @@ describe('sync: переход поколения на барьере — исп
     });
     expect(await tableCount(database, 'access_revocations')).toBe(1);
     expect(SYNC_GENERATION_TRANSITION.executedHere).toBe(true);
+  });
+});
+
+/**
+ * Исполнение матрицы `workspaceLifecycle` на клиентских путях (E8-S2, AC10;
+ * AD-44) и доказательство AD-32: ни одна локальная строка не меняется (AC7).
+ *
+ * Что исполняется здесь:
+ * - `ownerGetStatus: ALLOWED` — `GET /workspaces/{id}` во время саги читается и
+ *   отдаёт `DELETING`, то есть единственный источник статуса работает;
+ * - `dataMutations: CONFLICT` — мутация метаданных области во время саги
+ *   приходит типизированным `409 CONFLICT` и не повторяется клиентом;
+ * - `realtimeTicket: CONFLICT` — тикет во время саги даёт `readOnly`, а не
+ *   ретрай;
+ * - `ownerRestore: WORKSPACE_DELETION_IN_PROGRESS` — восстановление во время
+ *   саги приходит дословным кодом и не повторяется;
+ * - `afterTombstoned.ownerRestore: ALLOWED` — после `TOMBSTONED` восстановление
+ *   проходит и возвращает `READY`.
+ *
+ * Что не исполняется и названо честно: `createInvitation`/`revokeInvitation`/
+ * `acceptInvitation` — операции E8-S4/S5, их путей в клиенте ещё нет; здесь
+ * проверяется, что серверный код такой операции доезжает до вызывающего
+ * дословно (AD-38), а не маппится.
+ */
+
+const LIFECYCLE_USER_ID = '01JUSER-LIFECYCLE-000000001';
+const LIFECYCLE_WORKSPACE_ID = '01JWORKSPACE-LIFECYCLE-0001';
+const LIFECYCLE_NOTE_ID = '01JNOTE-LIFECYCLE-0000000001';
+const LIFECYCLE_SCHEDULE_ID = '01JSCHEDULE-LIFECYCLE-00001';
+const LIFECYCLE_OCCURRENCE_ID = '01JOCCURRENCE-LIFECYCLE-001';
+const LIFECYCLE_COMMAND_ID = '01JCOMMAND-LIFECYCLE-00001';
+const LIFECYCLE_API_ORIGIN = 'https://api.test/v1';
+const LIFECYCLE_ACCESS_TOKEN = 'access-lifecycle-1';
+const LIFECYCLE_IDEMPOTENCY_KEY = '01JIDEMPOTENCY-LIFECYCLE-1';
+
+/** Сценарный транспорт: записывает запросы и отдаёт объявленные ответы. */
+class LifecycleTransport implements HttpTransport {
+  readonly requests: Array<{ readonly method: string; readonly url: string }> = [];
+
+  private readonly steps: Array<
+    { readonly status: number; readonly body: string } | { readonly fail: 'network' }
+  >;
+
+  constructor(
+    steps: Array<
+      { readonly status: number; readonly body: string } | { readonly fail: 'network' }
+    >,
+  ) {
+    this.steps = [...steps];
+  }
+
+  async request(request: HttpRequest): Promise<HttpResponse> {
+    this.requests.push({ method: request.method, url: request.url });
+
+    const step = this.steps.shift();
+    if (step === undefined) {
+      throw new Error('LifecycleTransport: no scripted response left');
+    }
+
+    if ('fail' in step) {
+      throw new TransportError('network', 'scripted network failure');
+    }
+
+    return { status: step.status, headers: {}, text: step.body };
+  }
+
+  get remaining(): number {
+    return this.steps.length;
+  }
+}
+
+/** Клиент с поколением и сценарным транспортом. */
+function lifecycleClient(
+  steps: Array<
+    { readonly status: number; readonly body: string } | { readonly fail: 'network' }
+  >,
+) {
+  const transport = new LifecycleTransport(steps);
+  const client = createApiClient({
+    transport,
+    apiOrigin: LIFECYCLE_API_ORIGIN,
+    getAccessToken: () => LIFECYCLE_ACCESS_TOKEN,
+    getEpoch: () => 1,
+    sleep: async () => undefined,
+    random: () => 0.5,
+  });
+
+  return { transport, client };
+}
+
+/** `Workspace` контракта в нужном состоянии. */
+function lifecycleWorkspace(
+  lifecycle: 'READY' | 'DELETING' | 'TOMBSTONED',
+  version: number,
+): string {
+  return JSON.stringify({
+    id: LIFECYCLE_WORKSPACE_ID,
+    kind: 'SHARED',
+    lifecycle,
+    name: 'Дача',
+    role: 'OWNER',
+    ownerId: LIFECYCLE_USER_ID,
+    version,
+    createdAt: '2026-11-14T09:00:00Z',
+    updatedAt: '2026-11-14T10:00:00Z',
+  });
+}
+
+/** Документ `application/problem+json` с кодом фикстуры. */
+function lifecycleProblem(code: string, status: number): string {
+  return JSON.stringify({ type: 'about:blank', title: code, status, code, traceId: `t-${status}-lc` });
+}
+
+describe('workspaceLifecycle — исполнение на клиентских путях (AC10)', () => {
+  it('ownerGetStatus: ALLOWED — GET во время саги отдаёт DELETING (AC6)', async () => {
+    const { transport, client } = lifecycleClient([
+      { status: 200, body: lifecycleWorkspace('DELETING', 4) },
+    ]);
+
+    const result = await client.getWorkspace({ workspaceId: LIFECYCLE_WORKSPACE_ID });
+
+    expect(result.applied).toBe(true);
+    if (!result.applied) return;
+    expect(result.workspace.lifecycle).toBe('DELETING');
+    expect(result.workspace.version).toBe(4);
+    expect(transport.requests).toHaveLength(1);
+    expect(transport.requests[0]?.url).toBe(
+      `${LIFECYCLE_API_ORIGIN}/workspaces/${LIFECYCLE_WORKSPACE_ID}`,
+    );
+  });
+
+  it('dataMutations: CONFLICT — мутация во время саги не повторяется (AC1)', async () => {
+    const { transport, client } = lifecycleClient([
+      { status: 409, body: lifecycleProblem('CONFLICT', 409) },
+    ]);
+
+    await expect(
+      client.updateWorkspace({
+        workspaceId: LIFECYCLE_WORKSPACE_ID,
+        name: 'Дача 2',
+        version: 3,
+      }),
+    ).rejects.toMatchObject({ code: 'CONFLICT', retryable: false });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('realtimeTicket: CONFLICT — тикет во время саги остаётся read-only (AC3)', async () => {
+    const { transport, client } = lifecycleClient([
+      { status: 409, body: lifecycleProblem('CONFLICT', 409) },
+    ]);
+
+    const error = await client
+      .createRealtimeTicket({ noteId: LIFECYCLE_NOTE_ID })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).code).toBe('CONFLICT');
+    expect(realtimeTicketAction(error as ApiError)).toEqual({ readOnly: true });
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('ownerRestore: WORKSPACE_DELETION_IN_PROGRESS — код дословно, без повтора (AC4)', async () => {
+    const { transport, client } = lifecycleClient([
+      {
+        status: 409,
+        body: lifecycleProblem('WORKSPACE_DELETION_IN_PROGRESS', 409),
+      },
+    ]);
+
+    await expect(
+      client.restoreWorkspace({
+        workspaceId: LIFECYCLE_WORKSPACE_ID,
+        version: 4,
+        idempotencyKey: LIFECYCLE_IDEMPOTENCY_KEY,
+      }),
+    ).rejects.toMatchObject({
+      code: 'WORKSPACE_DELETION_IN_PROGRESS',
+      retryable: false,
+    });
+
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('afterTombstoned: ownerRestore ALLOWED — восстановление возвращает READY (AC5)', async () => {
+    const { transport, client } = lifecycleClient([
+      { status: 200, body: lifecycleWorkspace('TOMBSTONED', 5) },
+      { status: 200, body: lifecycleWorkspace('READY', 6) },
+    ]);
+
+    const read = await client.getWorkspace({ workspaceId: LIFECYCLE_WORKSPACE_ID });
+    expect(read.applied).toBe(true);
+
+    const restored = await client.restoreWorkspace({
+      workspaceId: LIFECYCLE_WORKSPACE_ID,
+      version: 5,
+      idempotencyKey: LIFECYCLE_IDEMPOTENCY_KEY,
+    });
+
+    expect(restored.applied).toBe(true);
+    if (!restored.applied) return;
+    expect(restored.workspace.lifecycle).toBe('READY');
+    expect(restored.workspace.version).toBe(6);
+    expect(transport.requests).toHaveLength(2);
+  });
+
+  it('invitation-коды приходят дословно; сами операции — E8-S4/S5 (AD-38)', async () => {
+    // Пути приглашений появятся со своими стори, поэтому здесь исполняется
+    // только то, что принадлежит клиенту: серверный код не маппится.
+    for (const code of [
+      'WORKSPACE_DELETION_IN_PROGRESS',
+      'IDEMPOTENCY_KEY_REUSED',
+      'GONE',
+    ] as const) {
+      const error = parseProblemResponse({
+        status: code === 'GONE' ? 410 : 409,
+        headers: {},
+        text: lifecycleProblem(code, code === 'GONE' ? 410 : 409),
+      });
+
+      expect(error.code).toBe(code);
+      expect(error.retryable).toBe(false);
+    }
+
+    expect(linesOf('workspaceLifecycle')).toContain(
+      'createInvitation: WORKSPACE_DELETION_IN_PROGRESS',
+    );
+  });
+});
+
+describe('AD-32: ни одна локальная строка не меняется (AC7)', () => {
+  /** Дамп таблицы: строки как есть, без опоры на порядок `SELECT *`. */
+  async function digest(db: Db, table: string): Promise<string> {
+    const rows = await db.driver.getAll<Record<string, unknown>>(`SELECT * FROM ${table}`);
+    const text = JSON.stringify(rows, (_key, value) =>
+      value instanceof Uint8Array ? Array.from(value).join(',') : value,
+    );
+
+    // FNV-1a: нужна не криптостойкость, а «то же самое или нет».
+    let hash = 0x811c9dc5;
+    for (let index = 0; index < text.length; index += 1) {
+      hash ^= text.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+
+    return `${table}:${rows.length}:${hash.toString(16)}`;
+  }
+
+  it('PATCH, DELETE, 202, DELETING, GET, restore и 410 не трогают восемь таблиц', async () => {
+    const db = await openTestDatabase();
+
+    try {
+      await seedNoteRow(db, LIFECYCLE_NOTE_ID, LIFECYCLE_WORKSPACE_ID);
+      await seedSnapshot(db, LIFECYCLE_NOTE_ID, 1, 0x01);
+      await seedUpdate(db, LIFECYCLE_NOTE_ID, 1, 1, 0x02);
+      await seedScheduleRow(db, {
+        noteId: LIFECYCLE_NOTE_ID,
+        scheduleId: LIFECYCLE_SCHEDULE_ID,
+      });
+      await seedOccurrenceRow(db, {
+        id: LIFECYCLE_OCCURRENCE_ID,
+        noteId: LIFECYCLE_NOTE_ID,
+        scheduleId: LIFECYCLE_SCHEDULE_ID,
+      });
+      await seedCommand(db, {
+        commandId: LIFECYCLE_COMMAND_ID,
+        state: 'PENDING',
+        payload: {
+          type: 'CREATE_NOTE',
+          commandId: LIFECYCLE_COMMAND_ID,
+          noteId: LIFECYCLE_NOTE_ID,
+          workspaceId: LIFECYCLE_WORKSPACE_ID,
+        },
+        entityId: LIFECYCLE_NOTE_ID,
+        type: 'CREATE_NOTE',
+      });
+      await db.driver.run(
+        'INSERT INTO sync_state (user_id, cursor, watermark, authorization_generation) VALUES (?, ?, ?, ?)',
+        [LIFECYCLE_USER_ID, 'cursor-1', 'watermark-1', 7],
+      );
+
+      const before = await Promise.all(
+        SESSION_SCOPED_TABLES.map((table) => digest(db, table)),
+      );
+      const countsBefore = await Promise.all(
+        SESSION_SCOPED_TABLES.map((table) => tableCount(db, table)),
+      );
+
+      // Полный жизненный цикл на клиентских путях: чтение, переименование,
+      // сага `202`, чтение `DELETING`, восстановление и `410`.
+      const { client } = lifecycleClient([
+        { status: 200, body: lifecycleWorkspace('READY', 3) },
+        { status: 200, body: lifecycleWorkspace('READY', 4) },
+        { status: 202, body: lifecycleWorkspace('DELETING', 5) },
+        { status: 200, body: lifecycleWorkspace('DELETING', 5) },
+        { status: 200, body: lifecycleWorkspace('TOMBSTONED', 5) },
+        { status: 200, body: lifecycleWorkspace('READY', 6) },
+        { status: 410, body: lifecycleProblem('GONE', 410) },
+      ]);
+
+      await client.getWorkspace({ workspaceId: LIFECYCLE_WORKSPACE_ID });
+      await client.updateWorkspace({
+        workspaceId: LIFECYCLE_WORKSPACE_ID,
+        name: 'Дача 2',
+        version: 3,
+      });
+      await client.deleteWorkspace({ workspaceId: LIFECYCLE_WORKSPACE_ID, version: 4 });
+      await client.getWorkspace({ workspaceId: LIFECYCLE_WORKSPACE_ID });
+      await client.getWorkspace({ workspaceId: LIFECYCLE_WORKSPACE_ID });
+      await client.restoreWorkspace({
+        workspaceId: LIFECYCLE_WORKSPACE_ID,
+        version: 5,
+        idempotencyKey: LIFECYCLE_IDEMPOTENCY_KEY,
+      });
+      await expect(
+        client.restoreWorkspace({
+          workspaceId: LIFECYCLE_WORKSPACE_ID,
+          version: 6,
+          idempotencyKey: LIFECYCLE_IDEMPOTENCY_KEY,
+        }),
+      ).rejects.toMatchObject({ code: 'GONE' });
+
+      const after = await Promise.all(
+        SESSION_SCOPED_TABLES.map((table) => digest(db, table)),
+      );
+      const countsAfter = await Promise.all(
+        SESSION_SCOPED_TABLES.map((table) => tableCount(db, table)),
+      );
+
+      // Восемь таблиц сессии — ровно тот список, который объявлен в схеме v7.
+      expect(SESSION_SCOPED_TABLES).toEqual([
+        'notes',
+        'yjs_snapshot',
+        'yjs_updates',
+        'sync_state',
+        'outbox',
+        'access_revocations',
+        'schedules',
+        'occurrences',
+      ]);
+
+      expect(after).toEqual(before);
+      expect(countsAfter).toEqual(countsBefore);
+      expect(await tableCount(db, 'access_revocations')).toBe(0);
+      expect(await db.driver.getAll('PRAGMA user_version')).toEqual([
+        { user_version: LATEST_SCHEMA_VERSION },
+      ]);
+    } finally {
+      await db.close();
+    }
   });
 });

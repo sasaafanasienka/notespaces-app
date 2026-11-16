@@ -25,7 +25,11 @@ import {
   type CreateWorkspaceInput,
   type CreateWorkspaceResult,
   type HttpTransport,
+  type WorkspaceDeleteInput,
   type WorkspaceListResult,
+  type WorkspaceRestoreInput,
+  type WorkspaceResult,
+  type WorkspaceUpdateInput,
 } from '@/shared/api';
 import { PROJECTION_MAX_PAGES } from '@/shared/lib/sync';
 
@@ -63,6 +67,24 @@ export interface WorkspaceOperations {
 }
 
 /**
+ * Операции жизненного цикла одной области (E8-S2, AC1–AC6; AD-11, AD-48).
+ *
+ * Отдельная группа, а не расширение списка: у неё другой вход (идентификатор и
+ * версия одной области) и другой потребитель — экран настроек. Ни одна из
+ * четырёх не ставится в очередь и не повторяется автоматически.
+ */
+export interface WorkspaceLifecycleOperations {
+  /** `GET /workspaces/{id}` — единственный источник `lifecycle`/`version` (AC6). */
+  getWorkspace(workspaceId: string): Promise<WorkspaceResult>;
+  /** `PATCH` с merge-patch-телом `{name, version}` (AC1). */
+  renameWorkspace(input: WorkspaceUpdateInput): Promise<WorkspaceResult>;
+  /** `DELETE` с обязательным `?version=` (AC3). */
+  deleteWorkspace(input: WorkspaceDeleteInput): Promise<WorkspaceResult>;
+  /** `POST /restore` с `{version}` и ключом намерения (AC5). */
+  restoreWorkspace(input: WorkspaceRestoreInput): Promise<WorkspaceResult>;
+}
+
+/**
  * Клиент `shared/api` с поколением сессии (AC6).
  *
  * `getEpoch` передаётся функцией, а не значением: поколение читается в момент
@@ -94,5 +116,24 @@ export function createWorkspaceOperations(
   return {
     listWorkspaces: () => client.listAllWorkspaces({ maxPages: PROJECTION_MAX_PAGES }),
     createWorkspace: (input) => client.createWorkspace(input),
+  };
+}
+
+/**
+ * Операции жизненного цикла: тот же клиент, другая дверь (E8-S2, AC6).
+ *
+ * Клиент собирается здесь, а не в хуке: только срез знает, что поколение
+ * сессии обязательно, а `shared/api` не знает про сессию вовсе.
+ */
+export function createWorkspaceLifecycleOperations(
+  options: WorkspaceApiOptions,
+): WorkspaceLifecycleOperations {
+  const client = createWorkspaceApiClient(options);
+
+  return {
+    getWorkspace: (workspaceId) => client.getWorkspace({ workspaceId }),
+    renameWorkspace: (input) => client.updateWorkspace(input),
+    deleteWorkspace: (input) => client.deleteWorkspace(input),
+    restoreWorkspace: (input) => client.restoreWorkspace(input),
   };
 }

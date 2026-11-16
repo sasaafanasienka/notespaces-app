@@ -143,6 +143,10 @@ function SessionGate() {  const { needsSignIn, restoring } = useSession();
             Маршрут в той же защищённой группе, что и остальные: без сессии его
             не существует, и список областей не открывается анонимно. */}
         <Stack.Screen name="workspaces" />
+        {/* Настройки области (E8-S2, AC9): переименование, сага удаления и
+            восстановление. Тот же защищённый список: без сессии маршрут не
+            существует, и второй двери к жизненному циклу области нет. */}
+        <Stack.Screen name="workspace/[workspaceId]" />
         <Stack.Screen name="dev-seed" />
         <Stack.Screen name="dev-content" />
       </Stack.Protected>

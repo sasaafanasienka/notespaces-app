@@ -70,16 +70,20 @@ describe('PERSONAL — инвариант (AC7, AD-10)', () => {
 });
 
 describe('SHARED и две роли (AC7, AD-11)', () => {
-  it('OWNER получает все шесть действий', () => {
+  it('OWNER в READY получает управление областью, но не восстановление', () => {
     const capabilities = workspaceCapabilities(workspace({ role: 'OWNER' }));
 
+    // Ожидание переписано в E8-S2 (было `canRestore: true`): восстановление
+    // объявлено контрактом только для `TOMBSTONED`-области в окне retention, и
+    // кнопка, которая в `READY` гарантированно получила бы отказ, — это ложь о
+    // возможностях, а не забота (AC5). Остальные пять действий у владельца есть.
     expect(capabilities).toMatchObject({
       kind: 'shared',
       role: 'owner',
       canCreateNotes: true,
       canRename: true,
       canDelete: true,
-      canRestore: true,
+      canRestore: false,
       canManageMembers: true,
       canInvite: true,
       unsupportedField: null,
@@ -103,14 +107,61 @@ describe('SHARED и две роли (AC7, AD-11)', () => {
   });
 
   it('распознаёт DELETING и TOMBSTONED, а не считает их Unsupported', () => {
-    // Влияние жизненного цикла на действия (сага, restore в retention) —
-    // предмет E8-S2; здесь проверяется только то, что значение известно этой
-    // сборке и не превращается в отказ (AD-38).
     for (const lifecycle of ['DELETING', 'TOMBSTONED'] as const) {
       const capabilities = workspaceCapabilities(workspace({ lifecycle }));
 
       expect(capabilities.kind).toBe('shared');
       expect(capabilities.unsupportedField).toBeNull();
+    }
+  });
+});
+
+describe('жизненный цикл сужает набор действий (E8-S2, AC3–AC5; AD-11)', () => {
+  it('DELETING не оставляет ни одного действия: сага идёт', () => {
+    const capabilities = workspaceCapabilities(
+      workspace({ role: 'OWNER', lifecycle: 'DELETING' }),
+    );
+
+    // Фикстура `workspaceLifecycle`: во время саги мутации данных — `CONFLICT`,
+    // восстановление — `409 WORKSPACE_DELETION_IN_PROGRESS`. Показать действие
+    // значило бы обещать отказ.
+    expect(capabilities).toMatchObject({
+      kind: 'shared',
+      role: 'owner',
+      canCreateNotes: false,
+      canRename: false,
+      canDelete: false,
+      canRestore: false,
+      canManageMembers: false,
+      canInvite: false,
+    });
+  });
+
+  it('TOMBSTONED оставляет только восстановление — и только владельцу', () => {
+    const owner = workspaceCapabilities(
+      workspace({ role: 'OWNER', lifecycle: 'TOMBSTONED' }),
+    );
+    const member = workspaceCapabilities(
+      workspace({ role: 'MEMBER', lifecycle: 'TOMBSTONED' }),
+    );
+
+    expect(owner.canRestore).toBe(true);
+    expect(owner.canRename).toBe(false);
+    expect(owner.canDelete).toBe(false);
+    expect(owner.canCreateNotes).toBe(false);
+    expect(member.canRestore).toBe(false);
+  });
+
+  it('PERSONAL остаётся неприкосновенным в любом lifecycle (AD-10)', () => {
+    for (const lifecycle of ['READY', 'DELETING', 'TOMBSTONED'] as const) {
+      const capabilities = workspaceCapabilities(
+        workspace({ kind: 'PERSONAL', role: 'OWNER', lifecycle }),
+      );
+
+      expect(capabilities.kind).toBe('personal');
+      expect(capabilities.canRename).toBe(false);
+      expect(capabilities.canDelete).toBe(false);
+      expect(capabilities.canRestore).toBe(false);
     }
   });
 });

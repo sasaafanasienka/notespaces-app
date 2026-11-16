@@ -259,6 +259,24 @@ export function WorkspacesPage() {
                       </Text>
                     </Box>
                   </Box>
+                  {/* Вход в настройки области (E8-S2, AC9): переименование,
+                      удаление и восстановление живут на отдельном экране. У
+                      личной области входа нет — действия для неё не существует,
+                      а не «спрятано» (AD-10). */}
+                  {row.settingsTestID === null ? null : (
+                    <Box className="flex-row justify-end">
+                      <Button
+                        size="sm"
+                        onPress={() => {
+                          router.push(`/workspace/${row.id}`);
+                        }}
+                        testID={row.settingsTestID}
+                        accessibilityLabel="Настройки рабочей области"
+                      >
+                        {row.settingsLabel}
+                      </Button>
+                    </Box>
+                  )}
                 </Box>
               ))}
             </Box>

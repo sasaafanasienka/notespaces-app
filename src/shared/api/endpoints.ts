@@ -66,6 +66,15 @@ export const projectionPaths = {
   workspace(workspaceId: string): string {
     return `/workspaces/${encodeURIComponent(workspaceId)}`;
   },
+  /**
+   * `/workspaces/{id}/restore` — восстановление `TOMBSTONED`-области (E8-S2, AC5).
+   *
+   * Собирается из того же литерала `/workspaces`, а не из второй строки: путь
+   * знает один список, и тест сравнивает URL целиком.
+   */
+  workspaceRestore(workspaceId: string): string {
+    return `/workspaces/${encodeURIComponent(workspaceId)}/restore`;
+  },
   notes(workspaceId: string): string {
     return `/workspaces/${encodeURIComponent(workspaceId)}/notes`;
   },
@@ -123,6 +132,18 @@ export const occurrencePaths = {
     return `/notes/${encodeURIComponent(noteId)}/occurrences?from=${from}&to=${to}`;
   },
 } as const;
+
+/**
+ * `?version=N` — обязательный query-параметр `DELETE /workspaces/{id}` (E8-S2, AC3).
+ *
+ * Вынесен сюда, а не собран по месту в клиенте: синтаксис URL живёт в одном
+ * модуле, поэтому «второго `?version=`» с другим кодированием не появляется.
+ * Число — целое `≥ 1` по контракту, но проверка диапазона не делается: клиент не
+ * «исправляет» значение вызывающего, а передаёт его как есть.
+ */
+export function versionQuery(version: number): string {
+  return `?version=${encodeURIComponent(String(version))}`;
+}
 
 /** Параметры постраничного чтения в query-строке (AC1, AC2). */
 export interface PageQuery {

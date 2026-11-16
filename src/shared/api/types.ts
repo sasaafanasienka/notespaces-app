@@ -140,6 +140,76 @@ export type WorkspaceListResult =
   | { readonly applied: false }
   | { readonly applied: true; readonly list: WorkspaceList };
 
+/**
+ * Вход `getWorkspace` (E8-S2, AC6).
+ *
+ * Кроме идентификатора — только отмена: у `GET /workspaces/{id}` нет ни query,
+ * ни тела, а версия и `lifecycle` приходят ответом, а не параметром.
+ */
+export interface GetWorkspaceInput {
+  readonly workspaceId: string;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Вход `updateWorkspace` — `PATCH /workspaces/{id}` (E8-S2, AC1; AD-48).
+ *
+ * `name` и `version` — ровно те два поля, которые требует merge-patch контракта
+ * (`additionalProperties: false`): тело собирается из них, и ни одного другого
+ * поля в нём не появляется. `version` — из подтверждённого `Workspace`, а не
+ * «последняя известная на глаз»: устаревшая версия и есть `409 CONFLICT`,
+ * который показывается, а не обходится.
+ */
+export interface WorkspaceUpdateInput {
+  readonly workspaceId: string;
+  /** Новое имя как ввёл пользователь: 1…120, без обрезки и нормализации. */
+  readonly name: string;
+  /** Версия подтверждённого `Workspace`; обязательна по контракту. */
+  readonly version: number;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Вход `deleteWorkspace` — `DELETE /workspaces/{id}?version=` (E8-S2, AC3).
+ *
+ * `version` — обязательный query-параметр контракта. Клиент не «повышает» его
+ * сам: удаление начинается только против версии, которую пользователь видел.
+ */
+export interface WorkspaceDeleteInput {
+  readonly workspaceId: string;
+  /** Версия подтверждённого `Workspace`; обязательна по контракту. */
+  readonly version: number;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Вход `restoreWorkspace` — `POST /workspaces/{id}/restore` (E8-S2, AC5; AD-48).
+ *
+ * `idempotencyKey` — вход, а не внутреннее состояние клиента: ключ принадлежит
+ * намерению, и повтор после сетевого отказа обязан уйти с тем же ключом и тем же
+ * телом. Клиент его не генерирует и не переиспользует между вызовами.
+ */
+export interface WorkspaceRestoreInput {
+  readonly workspaceId: string;
+  /** Версия `TOMBSTONED`-области из `GET /workspaces/{id}`. */
+  readonly version: number;
+  /** `Idempotency-Key` (16…128 по контракту); один на намерение. */
+  readonly idempotencyKey: string;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Результат одной операции над workspace (E8-S2, AC1, AC3, AC5, AC6; AD-36).
+ *
+ * Ветка `applied: false` — ответ пришёл после смены поколения сессии: он не
+ * разобран и не отдан вызывающему ни успехом, ни ошибкой. Ветка `applied: true`
+ * несёт `Workspace` из ответа: `200` (чтение, `PATCH`, restore) или `202`
+ * (`DELETE`, где `lifecycle` в теле — `DELETING`).
+ */
+export type WorkspaceResult =
+  | { readonly applied: false }
+  | { readonly applied: true; readonly workspace: Workspace };
+
 
 /**
  * Тело `POST /auth/register` и `POST /auth/login` (E2-S2, AD-13).

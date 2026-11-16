@@ -1,0 +1,72 @@
+﻿E8-S2 — переименование, удаление-сага и восстановление. Гейты и стражи.
+Стенд: Windows, PowerShell 5.1, Node v22.23.4, baseline be8f475922a1425f2704c8f1849dab2968cc72a7.
+Все команды запущены из корня репозитория; вывод ниже — как есть (только счётчики и коды).
+
+== npx tsc --noEmit ==
+no output (код 0)
+== npx oxlint ==
+Found 0 warnings and 0 errors.
+Finished in 29ms on 512 files with 97 rules using 20 threads.
+
+== npx steiger ./src ==
+(Use `node --trace-warnings ...` to show where the warning was created)
+√ No problems found!
+
+== npx vitest run (полный прогон) ==
+Test Files  197 passed (197)
+Tests  2471 passed (2471)
+Duration  10.97s (tests 59%, import 25%, transform 9%, setup 5%, worker 2%)
+
+== npx vitest run точечно: E8-S2 ==
+✓ src/shared/api/__tests__/transport.test.ts (11 tests) 33ms
+✓ src/shared/api/__tests__/errors.test.ts (32 tests) 25ms
+✓ src/test/__tests__/workspaceSettingsBoundary.test.ts (15 tests) 149ms
+✓ src/shared/api/__tests__/realtimeTicket.test.ts (48 tests) 46ms
+✓ src/shared/api/__tests__/client.test.ts (79 tests) 61ms
+✓ src/entities/workspace/model/__tests__/workspaceListState.test.ts (15 tests) 11ms
+✓ src/entities/workspace/model/__tests__/workspaceSettingsState.test.ts (22 tests) 17ms
+✓ src/pages/workspace-settings/model/__tests__/workspaceSettingsScreenState.test.ts (19 tests) 22ms
+✓ src/shared/api/__tests__/retry.test.ts (6 tests) 10ms
+✓ src/entities/workspace/model/__tests__/workspaceCapabilities.test.ts (13 tests) 14ms
+✓ src/shared/api/__tests__/contractFixtures.test.ts (8 tests) 17ms
+✓ src/shared/api/__tests__/ticketRedaction.test.ts (14 tests) 95ms
+✓ src/shared/api/__tests__/ticketLeak.test.ts (2 tests) 44ms
+✓ src/entities/workspace/model/__tests__/activeWorkspaceState.test.ts (12 tests) 8ms
+✓ src/entities/workspace/model/__tests__/useWorkspaceList.test.ts (10 tests) 11ms
+✓ src/entities/workspace/model/__tests__/projection.test.ts (2 tests) 6ms
+✓ src/entities/workspace/model/__tests__/useCreateWorkspace.test.ts (21 tests) 20ms
+✓ src/entities/workspace/model/__tests__/useWorkspaceSettings.test.ts (23 tests) 22ms
+✓ src/test/contract/workspaceLifecycleFixtures.test.ts (11 tests) 114ms
+✓ src/entities/workspace/model/__tests__/projectionTrigger.test.ts (8 tests) 169ms
+Test Files  20 passed (20)
+Tests  371 passed (371)
+Duration  1.11s (transform 42%, import 32%, tests 14%, setup 9%, worker 3%)
+
+== npm run ci ==
+Found 0 warnings and 0 errors.
+√ No problems found!
+Test Files  197 passed (197)
+Tests  2471 passed (2471)
+Duration  13.39s (tests 72%, import 17%, transform 6%, setup 3%, worker 1%)
+
+== Стражи из раздела «Проверка» стори ==
+Select-String -Path src\shared\api\client.ts -Pattern 'merge-patch\+json|contentType' -> строк: 10
+Select-String -Path src\entities\workspace\model\useWorkspaceSettings.ts -Pattern 'version' -> строк: 13
+Select-String -Path src\shared\api\endpoints.ts -Pattern 'workspace\(|workspaceRestore':
+  :66 workspace(workspaceId: string): string {
+  :75 workspaceRestore(workspaceId: string): string {
+cancel|undelete в src\entities\workspace и src\pages\workspace-settings -> совпадений: 0 (требование: 0)
+setInterval|setTimeout в продуктовом коде этих срезов -> совпадений: 0
+  все совпадения с тестами: src\entities\workspace\model\__tests__\projectionTrigger.test.ts:239
+packages/barrier:
+  src\shared\lib\sync\changes.ts:56
+  src\shared\lib\sync\changes.ts:1240
+  src\shared\lib\sync\index.ts:207
+  src\shared\lib\sync\index.ts:208
+  src\shared\lib\sync\purge.ts:531
+  src\shared\lib\sync\purge.ts:592
+  src\shared\lib\sync\purge.ts:594
+  src\shared\lib\sync\purge.ts:601
+git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json:
+  (пусто)
+git status --porcelain (границы): (пусто)

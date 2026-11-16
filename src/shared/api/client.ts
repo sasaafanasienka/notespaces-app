@@ -33,6 +33,7 @@ import {
   projectionPaths,
   realtimeTicketPath,
   syncPaths,
+  versionQuery,
 } from './endpoints';
 import {
   ApiError,
@@ -56,6 +57,7 @@ import type {
   CreateRealtimeTicketResult,
   CreateWorkspaceInput,
   CreateWorkspaceResult,
+  GetWorkspaceInput,
   ListAllWorkspacesInput,
   ListNotesMetadataInput,
   ListWorkspacesInput,
@@ -76,8 +78,12 @@ import type {
   SyncPushResult,
   ValidatedRealtimeTicket,
   Workspace,
+  WorkspaceDeleteInput,
   WorkspaceListResult,
   WorkspacePage,
+  WorkspaceRestoreInput,
+  WorkspaceResult,
+  WorkspaceUpdateInput,
 } from './types';
 
 /**
@@ -135,6 +141,47 @@ export const SYNC_PULL_PAGE_LIMIT = 200;
  * права отправлять значение, которое она запрещает.
  */
 const SYNC_CURSOR_MAX_LENGTH = 2048;
+
+/**
+ * `Content-Type` тела по умолчанию (E8-S2, AC1).
+ *
+ * Один литерал на весь клиент: до этой стори он был зашит в `buildHeaders` и
+ * перетирал любой явно заданный тип, поэтому `application/merge-patch+json`
+ * передать было нечем.
+ */
+const JSON_CONTENT_TYPE = 'application/json';
+
+/**
+ * `Content-Type` переименования workspace (E8-S2, AC1).
+ *
+ * Не «ещё один JSON»: `PATCH /workspaces/{id}` объявлен в контракте как
+ * `application/merge-patch+json`, и подмена типа сделала бы запрос другим.
+ */
+const MERGE_PATCH_CONTENT_TYPE = 'application/merge-patch+json';
+
+/**
+ * Методы, которые объявляет контракт, но не тип транспорта (E8-S2).
+ *
+ * `HttpRequest.method` (`transport.ts`) объявлен как `'GET' | 'POST'`, а сама
+ * стори этот файл менять запрещает. `fetch` принимает метод строкой и передаёт
+ * его как есть, поэтому `PATCH`/`DELETE` уходят дословно; приведение типа стоит
+ * ровно в одном месте — при сборке запроса в `send`.
+ */
+type MutationMethod = 'PATCH' | 'DELETE';
+
+/** Метод запроса, который умеет собирать клиент. */
+type RequestMethod = HttpMethod | MutationMethod;
+
+/** Ищет значение заголовка без учёта регистра (транспорт нормализует ответ). */
+function headerValue(headers: HttpHeaders, name: string): string | undefined {
+  const target = name.toLowerCase();
+
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target) return value;
+  }
+
+  return undefined;
+}
 
 /** Пауза между попытками; заменяется в тестах на записывающую (AC5). */
 export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -283,6 +330,47 @@ export interface ApiClient {
    */
   createWorkspace(input: CreateWorkspaceInput): Promise<CreateWorkspaceResult>;
   /**
+   * `GET /workspaces/{id}` — единственный источник `lifecycle` и `version`
+   * (E8-S2, AC6; AD-11, AD-46).
+   *
+   * Второго источника нет: `WORKSPACE_LIFECYCLE` из pull останавливает работу с
+   * областью, но статус удаления не переносит, поэтому экран настроек читает
+   * только этот запрос. Повтор GET по сети/`429`/`503` — политика `send`; `404`
+   * терминален и не ретраится. Поколение фиксируется до запроса и сверяется до
+   * разбора: ответ мёртвой сессии — `{ applied: false }`.
+   */
+  getWorkspace(input: GetWorkspaceInput): Promise<WorkspaceResult>;
+  /**
+   * `PATCH /workspaces/{id}` — переименование с версией (E8-S2, AC1; AD-48).
+   *
+   * Ровно один `PATCH` с `Content-Type: application/merge-patch+json` и телом
+   * **ровно** `{ name, version }`. `Idempotency-Key` не передаётся: контракт его
+   * у операции не объявляет, а придумать заголовок значило бы обещать
+   * идемпотентность, которой сервер не обещал. Автоповтора нет:
+   * `shouldRetry('PATCH', …)` ложно при любом отказе, поэтому `409 CONFLICT` и
+   * `422` доходят до вызывающего, а повтор — явное действие пользователя с
+   * версией, прочитанной после конфликта.
+   */
+  updateWorkspace(input: WorkspaceUpdateInput): Promise<WorkspaceResult>;
+  /**
+   * `DELETE /workspaces/{id}?version=` — начало саги удаления (E8-S2, AC3; AD-11).
+   *
+   * Один запрос с обязательной версией; ответ `202` несёт `Workspace` с
+   * `lifecycle: 'DELETING'`, и именно он (а не догадка клиента) переводит экран
+   * в состояние удаления. Второго `DELETE` клиент не отправляет: состояние уже
+   * `DELETING`, а `shouldRetry('DELETE', …)` ложно при любом отказе.
+   */
+  deleteWorkspace(input: WorkspaceDeleteInput): Promise<WorkspaceResult>;
+  /**
+   * `POST /workspaces/{id}/restore` — восстановление в окне retention
+   * (E8-S2, AC5; AD-46, AD-48).
+   *
+   * Тело — ровно `{ version }`, заголовок `Idempotency-Key` — из входа (ключ
+   * принадлежит намерению, а не попытке). `410 GONE` — серверный сигнал конца
+   * окна: он доходит как типизированный `Problem` и не повторяется.
+   */
+  restoreWorkspace(input: WorkspaceRestoreInput): Promise<WorkspaceResult>;
+  /**
    * `GET /workspaces/{id}/notes` — страница метаданных заметок (E2-S3, AC2).
    *
    * Только метаданные: ни контента, ни заголовка в ответе нет (AD-47).
@@ -363,6 +451,14 @@ interface SendOptions {
   readonly signal?: AbortSignal;
   /** Тело запроса как JSON-строка; вместе с ним ставится `Content-Type`. */
   readonly body?: string;
+  /**
+   * Явный `Content-Type` тела (E8-S2, AC1).
+   *
+   * Нужен ровно одному запросу — `PATCH /workspaces/{id}` с
+   * `application/merge-patch+json`. Без него тип ставится по умолчанию
+   * (`application/json`), а у запроса без тела типа нет вовсе.
+   */
+  readonly contentType?: string;
   /** Отправлять ли `Authorization` (по умолчанию — да). */
   readonly authenticated?: boolean;
   /** Запускать ли single-flight refresh на `401` (по умолчанию — да). */
@@ -1211,14 +1307,27 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     headers: HttpHeaders | undefined,
     authenticated: boolean,
     hasBody: boolean,
+    contentType: string | undefined,
   ): HttpHeaders {
     const merged: Record<string, string> = {
       Accept: 'application/json',
       ...headers,
     };
 
+    // Тип содержимого не перетирается: явный параметр и явный заголовок
+    // вызывающего важнее значения по умолчанию (E8-S2, AC1). У запроса без
+    // тела типа нет вовсе — `GET` и `DELETE` его не ставят.
     if (hasBody) {
-      merged['Content-Type'] = 'application/json';
+      merged['Content-Type'] =
+        contentType ?? headerValue(merged, 'content-type') ?? JSON_CONTENT_TYPE;
+
+      // Один заголовок — одно имя: если вызывающий задал `content-type` в другом
+      // регистре, дубликат удаляется, иначе запрос унёс бы два значения.
+      for (const key of Object.keys(merged)) {
+        if (key !== 'Content-Type' && key.toLowerCase() === 'content-type') {
+          delete merged[key];
+        }
+      }
     }
 
     const token = getAccessToken();
@@ -1249,9 +1358,13 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
   /**
    * Выполняет запрос: повторяет только GET по сети/`429`/`503`, не более
    * `maxAttempts` попыток, и один раз переигрывает запрос после `401`.
+   *
+   * `PATCH` и `DELETE` политика повторов не трогает: `shouldRetry` разрешает
+   * повтор только `GET`, поэтому онлайн-мутации доходят до вызывающего первым же
+   * отказом (AD-48, AC1, AC3).
    */
   async function send(
-    method: HttpMethod,
+    method: RequestMethod,
     path: string,
     sendOptions: SendOptions = {},
   ): Promise<HttpResponse> {
@@ -1260,12 +1373,16 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
 
     for (;;) {
       const request: HttpRequest = {
-        method,
+        // Приведение типа — единственное место, где метод шире объявления
+        // транспорта: `fetch` принимает строку и передаёт её как есть, а сам
+        // `transport.ts` этой стори менять запрещено (граница эпика, E8-S2).
+        method: method as HttpMethod,
         url: `${apiOrigin}${path}`,
         headers: buildHeaders(
           sendOptions.headers,
           sendOptions.authenticated ?? true,
           sendOptions.body !== undefined,
+          sendOptions.contentType,
         ),
         body: sendOptions.body,
         signal: sendOptions.signal,
@@ -1483,6 +1600,75 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       return { applied: true, workspace: parseWorkspace(response) };
     },
 
+    async getWorkspace(input: GetWorkspaceInput): Promise<WorkspaceResult> {
+      // Поколение фиксируется до запроса: смена сессии посреди чтения делает
+      // ответ мёртвым (AC6).
+      const epoch = getEpoch?.();
+
+      const response = await send('GET', projectionPaths.workspace(input.workspaceId), {
+        signal: input.signal,
+      });
+
+      // Сверка до разбора: ответ прошлой сессии не разбираем и не отдаём.
+      if (getEpoch !== undefined && getEpoch() !== epoch) {
+        return { applied: false };
+      }
+
+      return { applied: true, workspace: parseWorkspace(response) };
+    },
+
+    async updateWorkspace(input: WorkspaceUpdateInput): Promise<WorkspaceResult> {
+      const epoch = getEpoch?.();
+
+      // Тело — ровно два поля и ровно тот тип содержимого, который объявлен
+      // контрактом (AC1). Порядок ключей фиксирован: `name`, затем `version`.
+      const response = await send('PATCH', projectionPaths.workspace(input.workspaceId), {
+        body: JSON.stringify({ name: input.name, version: input.version }),
+        contentType: MERGE_PATCH_CONTENT_TYPE,
+        signal: input.signal,
+      });
+
+      if (getEpoch !== undefined && getEpoch() !== epoch) {
+        return { applied: false };
+      }
+
+      return { applied: true, workspace: parseWorkspace(response) };
+    },
+
+    async deleteWorkspace(input: WorkspaceDeleteInput): Promise<WorkspaceResult> {
+      const epoch = getEpoch?.();
+
+      // Версия — обязательный query-параметр контракта (AC3): без неё сервер
+      // отказывает, а клиент не имеет права «подставить последнюю известную».
+      const path = `${projectionPaths.workspace(input.workspaceId)}${versionQuery(
+        input.version,
+      )}`;
+      const response = await send('DELETE', path, { signal: input.signal });
+
+      if (getEpoch !== undefined && getEpoch() !== epoch) {
+        return { applied: false };
+      }
+
+      // `202` разбирается тем же `parseWorkspace`: тело — `Workspace` с
+      // `lifecycle: 'DELETING'`, и статус берётся из ответа, а не додумывается.
+      return { applied: true, workspace: parseWorkspace(response) };
+    },
+
+    async restoreWorkspace(input: WorkspaceRestoreInput): Promise<WorkspaceResult> {
+      const epoch = getEpoch?.();
+
+      const response = await send('POST', projectionPaths.workspaceRestore(input.workspaceId), {
+        body: JSON.stringify({ version: input.version }),
+        headers: { 'Idempotency-Key': input.idempotencyKey },
+        signal: input.signal,
+      });
+
+      if (getEpoch !== undefined && getEpoch() !== epoch) {
+        return { applied: false };
+      }
+
+      return { applied: true, workspace: parseWorkspace(response) };
+    },
     async listNotes(input: ListNotesMetadataInput): Promise<NoteMetadataPage> {
       const query = pageQuery({
         cursor: input.cursor ?? null,

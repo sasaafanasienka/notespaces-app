@@ -27,6 +27,7 @@ export {
 } from './model/activeWorkspaceState';
 export type { ToActiveWorkspaceViewInput } from './model/activeWorkspaceState';
 export { getProjectionRefresher, resetProjectionRefresher } from './model/projection';
+export { deviceAppState } from './model/deviceAppState';
 export { useActiveWorkspace } from './model/useActiveWorkspace';
 export {
   canStartWorkspaceMutation,
@@ -57,8 +58,10 @@ export {
 } from './model/useWorkspaceList';
 export {
   createWorkspaceApiClient,
+  createWorkspaceLifecycleOperations,
   createWorkspaceOperations,
   type WorkspaceApiOptions,
+  type WorkspaceLifecycleOperations,
   type WorkspaceOperations,
   type WorkspaceSessionAuth,
 } from './model/workspaceApi';
@@ -81,6 +84,28 @@ export {
   type WorkspaceListState,
   type WorkspaceRow,
 } from './model/workspaceListState';
+export {
+  blockedFailure,
+  buildWorkspaceSettingsState,
+  describeWorkspaceSettingsFailure,
+  WORKSPACE_SETTINGS_REASONS,
+  type WorkspaceLifecycle,
+  type WorkspaceSettingsActions,
+  type WorkspaceSettingsFailure,
+  type WorkspaceSettingsFailureKind,
+  type WorkspaceSettingsInput,
+  type WorkspaceSettingsPending,
+  type WorkspaceSettingsPhase,
+  type WorkspaceSettingsState,
+} from './model/workspaceSettingsState';
+export {
+  createWorkspaceSettingsController,
+  useWorkspaceSettings,
+  type UseWorkspaceSettingsOptions,
+  type WorkspaceSettingsController,
+  type WorkspaceSettingsControllerDeps,
+  type WorkspaceSettingsResultView,
+} from './model/useWorkspaceSettings';
 export type {
   ActiveWorkspaceAuth,
   ActiveWorkspaceResult,

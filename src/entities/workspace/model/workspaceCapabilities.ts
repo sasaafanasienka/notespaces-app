@@ -20,9 +20,12 @@
  *   единственный, который не распознан. Иначе новая серверная роль молча
  *   получила бы права чужой.
  *
- * `lifecycle` здесь проверяется только на узнаваемость: влияние `DELETING` и
- * `TOMBSTONED` на действия (сага, restore в retention) — предмет E8-S2, и
- * выдавать его за доказанное этой стори нельзя.
+ * `lifecycle` входит в набор действий (E8-S2): пока идёт сага удаления
+ * (`DELETING`), сервер отвечает `409` на любую мутацию данных и
+ * `409 WORKSPACE_DELETION_IN_PROGRESS` на восстановление, поэтому ни одного
+ * действия не предлагается; после `TOMBSTONED` остаётся ровно восстановление в
+ * окне retention. Кнопка, показанная там, где сервер гарантированно откажет, —
+ * это ложь о возможностях, а не «забота».
  */
 
 import type { Workspace } from '@/shared/api';
@@ -46,7 +49,12 @@ export type WorkspaceUnsupportedField = 'kind' | 'role' | 'lifecycle';
 export interface WorkspaceCapabilities {
   readonly kind: WorkspaceCapabilityKind;
   readonly role: WorkspaceCapabilityRole;
-  /** Создание заметок: единственное действие, доступное всегда (AD-10). */
+  /**
+   * Создание заметок и запись в них.
+   *
+   * Единственное действие, которое даёт «просто членство» в `READY`-области
+   * (AD-10) и которое замирает вместе с областью в `DELETING`/`TOMBSTONED`.
+   */
   readonly canCreateNotes: boolean;
   readonly canRename: boolean;
   readonly canDelete: boolean;
@@ -91,6 +99,15 @@ export type WorkspaceCapabilityInput = Pick<Workspace, 'kind' | 'role' | 'lifecy
  * Значения читаются как строки: контрактный тип — объединение литералов, но
  * сервер может прислать то, чего эта сборка не знает, и проверка «равно
  * `PERSONAL`» обязана отработать на произвольной строке, а не упасть на типе.
+ *
+ * Жизненный цикл сужает роль (E8-S2, AC3–AC5):
+ * - `READY` — то, что даёт роль: владелец управляет областью, участник пишет
+ *   заметки. Восстановление не предлагается: удаления ещё не было, и restore
+ *   вернул бы `409`/`404` — действие без смысла;
+ * - `DELETING` — ничего: сага уже идёт, данные и приглашения заморожены, а
+ *   отменить её клиент не может (AD-11);
+ * - `TOMBSTONED` — только восстановление владельцу: это единственное, что
+ *   сервер разрешает до истечения окна retention (AD-46).
  */
 export function workspaceCapabilities(
   workspace: WorkspaceCapabilityInput,
@@ -115,20 +132,41 @@ export function workspaceCapabilities(
     role === 'OWNER' ? 'owner' : 'member';
 
   // Личный workspace: заметки — да, всё остальное — нет (AD-10). Роль здесь не
-  // расширяет набор: «владелец личной области» не получает права её удалить.
+  // расширяет набор: «владелец личной области» не получает права её удалить, и
+  // жизненный цикл этого не меняет.
   if (kind === 'PERSONAL') {
     return {
       ...NO_ACTIONS,
       kind: 'personal',
       role: capabilityRole,
-      canCreateNotes: true,
+      canCreateNotes: lifecycle === 'READY',
       unsupportedField: null,
     };
   }
 
-  // `SHARED` + `OWNER` — все шесть действий; `SHARED` + `MEMBER` — только
-  // заметки (AD-11). Скрытая кнопка и `403` от сервера — разные состояния, и
-  // второе появится в S2/S3, когда эти действия будут на экране.
+  // `SHARED` + `DELETING`: сага удаления уже принята, и мутировать нечего.
+  if (lifecycle === 'DELETING') {
+    return {
+      ...NO_ACTIONS,
+      kind: 'shared',
+      role: capabilityRole,
+      unsupportedField: null,
+    };
+  }
+
+  // `SHARED` + `TOMBSTONED`: остаётся только восстановление в retention.
+  if (lifecycle === 'TOMBSTONED') {
+    return {
+      ...NO_ACTIONS,
+      kind: 'shared',
+      role: capabilityRole,
+      canRestore: capabilityRole === 'owner',
+      unsupportedField: null,
+    };
+  }
+
+  // `SHARED` + `READY`: то, что даёт роль. `MEMBER` создаёт и редактирует
+  // заметки, `OWNER` дополнительно управляет областью и участниками (AD-11).
   const isOwner = capabilityRole === 'owner';
 
   return {
@@ -137,7 +175,8 @@ export function workspaceCapabilities(
     canCreateNotes: true,
     canRename: isOwner,
     canDelete: isOwner,
-    canRestore: isOwner,
+    // Восстановление в `READY` не предлагается: удаления ещё не было (E8-S2).
+    canRestore: false,
     canManageMembers: isOwner,
     canInvite: isOwner,
     unsupportedField: null,

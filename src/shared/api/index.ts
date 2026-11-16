@@ -32,6 +32,7 @@ export {
   projectionPaths,
   realtimeTicketPath,
   syncPaths,
+  versionQuery,
 } from './endpoints';
 export type { OccurrenceRangeQuery, PageQuery } from './endpoints';
 export {
@@ -85,6 +86,7 @@ export type {
   CreateRealtimeTicketResult,
   CreateWorkspaceInput,
   CreateWorkspaceResult,
+  GetWorkspaceInput,
   ListAllWorkspacesInput,
   ListNotesMetadataInput,
   ListWorkspacesInput,
@@ -112,7 +114,11 @@ export type {
   SyncPushResult,
   ValidatedRealtimeTicket,
   Workspace,
+  WorkspaceDeleteInput,
   WorkspaceList,
   WorkspaceListResult,
   WorkspacePage,
+  WorkspaceRestoreInput,
+  WorkspaceResult,
+  WorkspaceUpdateInput,
 } from './types';
