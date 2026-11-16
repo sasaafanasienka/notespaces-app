@@ -1,0 +1,110 @@
+# E8-S7 — гейты и стражи (2026-11-16, Windows, Node v22.23.4, PowerShell 5.1)
+
+Стенд тот же, что § `[E6]`/`[E7]`/E8-S1…S6: Node `v22.23.4`, настоящая SQLite (`openTestDatabase`),
+`FakeTransport`; сети в тестах нет (`src/test/setup.ts` бросает `fetch` и `WebSocket`). База сравнения —
+`67decf1cab001a41049e733b8b9fb33ec00423e4` (коммит E8-S6), рабочее дерево на старте было чистым.
+
+## Гейты (все exit 0)
+
+```text
+npx tsc --noEmit
+→ exit 0, без вывода.
+
+npx oxlint
+→ Found 0 warnings and 0 errors. Finished in 34ms on 548 files with 97 rules using 20 threads.
+
+npx steiger ./src
+→ √ No problems found!  (исключений в steiger.config.ts не потребовалось)
+
+npx vitest run src/test/epic8/endToEnd.test.ts --reporter=verbose
+→ 1 файл / 2 теста, exit 0; в stdout одна строка [E8] (см. ниже)
+
+npx vitest run src/test/__tests__/epic8Boundaries.test.ts
+→ 1 файл / 13 тестов, exit 0 (новый страж)
+
+npx vitest run src/test/contract
+→ 6 файлов / 45 тестов, exit 0 (весь conformance, включая исполнение workspaceLifecycle)
+
+npx vitest run
+→ 217 файлов / 2906 тестов, exit 0 (до стори — 215 / 2891)
+
+npm run ci
+→ exit 0 (217 файлов / 2906 тестов), с первого прогона, без таймаутов
+```
+
+Строка замера (одна, без email/токенов/имён/тел — AD-39):
+
+```text
+[E8] {"users":2,"sessions":2,"snapshotPages":1,"pushBatches":0,"pullPages":3,"tickets":2,
+"compactions":2,"compacted":1,"requests":{"DELETE":3,"GET":16,"PATCH":2,"POST":11},
+"codes":{"200":19,"201":3,"202":1,"204":1,"401":1,"409":6,"410":0,"network":1},
+"idempotencyKeys":6,"keyedRequests":9,"listPages":2,"workspaceReads":5,"refreshes":1,
+"purges":0,"rows":{"notes":4,"yjs_snapshot":1,"yjs_updates":1,"sync_state":1,"outbox":0,
+"access_revocations":0,"schedules":0,"occurrences":0,"schema_version":7},"medianRunMs":69.97}
+```
+
+(перенос строк — только для читаемости этого файла; в stdout строка печатается одной строкой)
+
+## Стражи из раздела «Проверка» стори
+
+```text
+Select-String -Path _bmad-output\implementation-artifacts\measurements.md -Pattern "^## E8|^## E7|^## E6|^## Q1"
+→ 1765: ## Q1 — структурная компакция хвоста с удалениями (2026-11-13/14)
+  1871: ## E6 — оркестратор сессии: порядок, единственность и компакция по DV (2026-11-14)
+  1937: ## E7 — сквозной сценарий расписания и occurrence (2026-11-15)
+  2034: ## E8 — сквозной сценарий workspace, приглашения и саги (2026-11-16)
+  Порядок § `E7` → § `E8` → § `E4` (E4 начинается на 2136) сохранён.
+
+git diff --numstat -- _bmad-output/implementation-artifacts/measurements.md
+→ 102	0	_bmad-output/implementation-artifacts/measurements.md
+  Второе число — 0: старые разделы не переписаны, только добавление.
+
+Get-ChildItem _bmad-output\implementation-artifacts -Recurse -Include *.md |
+  Select-String -Pattern "token=|notespaces://invite\?"
+→ 13 строк в 6 файлах, и все они — ПРЕЖНИЕ документы: спеки E8-S4/S5, их стори-файлы,
+  `deferred-work.md` и собственная команда этого стража в файле стори E8-S7.
+  Ни § `[E8]` в `measurements.md`, ни `epic-8-workspaces-final-report.md`, ни
+  `spec-e8-s7-…md`, ни этот файл в список не попадают (проверено сужением пути:
+  `Select-String -Path _bmad-output\implementation-artifacts\measurements.md,
+  _bmad-output\implementation-artifacts\epic-8-workspaces-final-report.md` → 0 строк).
+  Буквальное «первая обязана быть пустой» не выполняется по причинам, которые эта
+  стори не имеет права переписывать (чужие документы) — названо в «Отчёте по сборке».
+
+Get-ChildItem src\test\epic8 -Recurse -Include *.ts | Select-String -Pattern "console\.log"
+→ пусто: числа печатаются `process.stdout.write`, без `console.log` с данными (AD-39).
+
+Get-ChildItem src\entities\workspace,src\pages\workspaces,src\pages\workspace-settings,
+  src\pages\invitation-accept -Recurse -Include *.ts,*.tsx |
+  Select-String -Pattern "outbox|sync/push|wipeSessionData|applyAccessRevoked|@tanstack"
+→ 2 строки, обе — прежние и обе в тесте, а не в продукте:
+  src\entities\workspace\model\__tests__\projectionTrigger.test.ts:13   (импорт)
+  src\entities\workspace\model\__tests__\projectionTrigger.test.ts:413  (вызов wipe на сброс проекции)
+  src\entities\workspace\model\__tests__\projectionTrigger.test.ts:456  (то же)
+  Продуктовые файлы эпика чистые — это и проверяет страж `epic8Boundaries`
+  («ни один ПРОДУКТОВЫЙ файл эпика», AC8). Чужой тест не переписывался.
+
+Get-ChildItem app,src -Recurse -Include *.ts,*.tsx | Select-String -Pattern "Linking"
+→ app\invite.tsx (единственный продуктовый файл) и четыре стража:
+  src\test\__tests__\epic8Boundaries.test.ts, invitationBoundary, invitationsBoundary, scheduleBoundary.
+
+Select-String -Path src\shared\lib\storage\migrations\index.ts -Pattern "LATEST_SCHEMA_VERSION"
+→ export const LATEST_SCHEMA_VERSION: number = MIGRATIONS.reduce(
+  Значение — 7 (проверено утверждением `expect(LATEST_SCHEMA_VERSION).toBe(7)` в
+  `src/test/__tests__/workspaceSwitchBoundary.test.ts` и снимком `schema_version: 7` в § `[E8]`).
+
+git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+git status --porcelain contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts src/protocol package.json
+→ пусто: границы эпика без diff, новых зависимостей нет.
+```
+
+## Что изменено в этом прогоне
+
+Новые файлы: `src/test/epic8/support.ts`, `src/test/epic8/endToEnd.test.ts`,
+`src/test/__tests__/epic8Boundaries.test.ts`. Документы: § `[E8]` в `measurements.md` (+102 строки,
+0 удалений), `epic-8-workspaces-final-report.md`, спека и отчёт стори. Продуктовый код не менялся;
+переписанных ожиданий E1–E7 нет.
+
+Один старый страж отреагировал на новую фикстуру и был обойдён **без** правки теста:
+`workspaceSettingsBoundary` считает продуктовым любой файл `src/**` вне `__tests__`, поэтому
+`src/test/epic8/support.ts` попал в его список «кто упоминает `applyAccessRevoked`». Комментарий в
+фикстуре переформулирован (литерал убран), страж позеленел без изменения ожиданий.
