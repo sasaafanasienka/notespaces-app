@@ -1,0 +1,229 @@
+import { useCallback, useState } from 'react';
+import { Modal, Pressable, View } from 'react-native';
+
+import { Box, Icon, Text, type IconName } from '@/shared/ui';
+
+/**
+ * AppTabBar — нижний таб-бар приложения (AD-50: виджет, не страница).
+ *
+ * Почему виджет. Ряд действий живёт над списком и не знает ни про SQLite, ни
+ * про сессию: страница передаёт готовые обработчики и пункты меню, а бар
+ * отвечает только за раскладку, состояние «меню открыто» и доступность.
+ *
+ * Почему `Modal` для меню. Пункты «что создать» и пункты бургера всплывают над
+ * баром, и тап вне панели обязан их закрывать. `Modal` даёт это без абсолютных
+ * слоёв на весь экран и без нового пакета; панель — обычная карточка на
+ * семантике (`surface`, `border`).
+ *
+ * Почему кнопка «+» поднята. Она — главное действие экрана, поэтому рисуется
+ * кругом акцента и выходит над полосой; остальные четыре пункта остаются
+ * равными и не конкурируют за внимание.
+ */
+export type AppTabBarItem = {
+  readonly key: string;
+  readonly label: string;
+  readonly icon: IconName;
+  /** Уточнение под подписью: «Текст», «скоро». */
+  readonly hint?: string;
+  readonly disabled?: boolean;
+  readonly onPress?: () => void;
+};
+
+export type AppTabBarTestIDs = {
+  readonly bar?: string;
+  readonly back?: string;
+  readonly workspaces?: string;
+  readonly create?: string;
+  readonly trash?: string;
+  readonly menu?: string;
+  readonly createMenu?: string;
+  readonly burgerMenu?: string;
+};
+
+export type AppTabBarProps = {
+  /** Есть ли куда вернуться: на корневом экране «назад» недоступен. */
+  readonly canGoBack: boolean;
+  readonly onBack: () => void;
+  readonly onWorkspaces: () => void;
+  /** Пункты меню «+»: что именно создать. */
+  readonly createOptions: readonly AppTabBarItem[];
+  readonly onCreate: (key: string) => void;
+  readonly trashActive: boolean;
+  readonly onTrash: () => void;
+  /** Пункты бургера: синхронизация, настройки области и т. п. */
+  readonly menu: readonly AppTabBarItem[];
+  readonly testIDs?: AppTabBarTestIDs;
+};
+
+type MenuKind = 'create' | 'burger' | null;
+
+function TabButton({
+  icon,
+  label,
+  active = false,
+  disabled = false,
+  onPress,
+  testID,
+}: {
+  readonly icon: IconName;
+  readonly label: string;
+  readonly active?: boolean;
+  readonly disabled?: boolean;
+  readonly onPress: () => void;
+  readonly testID?: string;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      className="items-center gap-1 px-2 py-1"
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled, selected: active }}
+    >
+      <Icon name={icon} size={22} tone={disabled ? 'muted' : active ? 'accent' : 'default'} />
+      <Text variant="hint" tone={disabled ? 'muted' : active ? 'accent' : 'muted'}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function MenuRow({
+  item,
+  onPress,
+  testID,
+}: {
+  readonly item: AppTabBarItem;
+  readonly onPress: () => void;
+  readonly testID?: string;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={item.disabled === true}
+      className="flex-row items-center gap-3 rounded-xl px-3 py-3"
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={item.label}
+      accessibilityState={{ disabled: item.disabled === true }}
+    >
+      <Icon name={item.icon} size={22} tone={item.disabled === true ? 'muted' : 'default'} />
+      <Box className="flex-1">
+        <Text variant="body" tone={item.disabled === true ? 'muted' : 'default'}>
+          {item.label}
+        </Text>
+        {item.hint === undefined ? null : (
+          <Text variant="hint" tone="muted">
+            {item.hint}
+          </Text>
+        )}
+      </Box>
+    </Pressable>
+  );
+}
+
+export function AppTabBar({
+  canGoBack,
+  onBack,
+  onWorkspaces,
+  createOptions,
+  onCreate,
+  trashActive,
+  onTrash,
+  menu,
+  testIDs,
+}: AppTabBarProps) {
+  const [open, setOpen] = useState<MenuKind>(null);
+
+  const close = useCallback(() => setOpen(null), []);
+
+  const items = open === 'create' ? createOptions : menu;
+
+  const choose = useCallback(
+    (item: AppTabBarItem) => {
+      setOpen(null);
+      if (item.disabled === true) return;
+      if (open === 'create') {
+        onCreate(item.key);
+        return;
+      }
+      item.onPress?.();
+    },
+    [onCreate, open],
+  );
+
+  return (
+    <>
+      <Box
+        className="flex-row items-end justify-between border-t border-border bg-surface px-3 pb-1 pt-2"
+        testID={testIDs?.bar ?? 'app-tab-bar'}
+      >
+        <TabButton
+          icon="arrow-back"
+          label="Назад"
+          disabled={!canGoBack}
+          onPress={onBack}
+          testID={testIDs?.back}
+        />
+        <TabButton
+          icon="albums-outline"
+          label="Области"
+          onPress={onWorkspaces}
+          testID={testIDs?.workspaces}
+        />
+
+        <Pressable
+          onPress={() => setOpen('create')}
+          className="-mt-7 h-14 w-14 items-center justify-center rounded-full border-4 border-bg bg-accent"
+          testID={testIDs?.create ?? 'app-tab-bar-create'}
+          accessibilityRole="button"
+          accessibilityLabel="Создать"
+        >
+          <Icon name="add" size={28} tone="on-accent" />
+        </Pressable>
+
+        <TabButton
+          icon="trash-outline"
+          label="Корзина"
+          active={trashActive}
+          onPress={onTrash}
+          testID={testIDs?.trash}
+        />
+        <TabButton
+          icon="menu"
+          label="Меню"
+          onPress={() => setOpen('burger')}
+          testID={testIDs?.menu ?? 'app-tab-bar-menu'}
+        />
+      </Box>
+
+      <Modal
+        transparent
+        visible={open !== null}
+        animationType="fade"
+        onRequestClose={close}
+        statusBarTranslucent
+      >
+        <View className="flex-1 justify-end">
+          <Pressable className="absolute inset-0" onPress={close} accessibilityLabel="Закрыть" />
+
+          <Box
+            className="mx-3 mb-24 gap-1 rounded-2xl border border-border bg-surface p-2"
+            testID={open === 'create' ? testIDs?.createMenu : testIDs?.burgerMenu}
+          >
+            {items.map((item) => (
+              <MenuRow
+                key={item.key}
+                item={item}
+                onPress={() => choose(item)}
+                testID={item.key}
+              />
+            ))}
+          </Box>
+        </View>
+      </Modal>
+    </>
+  );
+}

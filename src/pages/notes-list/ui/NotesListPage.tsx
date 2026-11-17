@@ -22,9 +22,10 @@ import {
   useWorkspaceSelection,
 } from '@/entities/workspace';
 import { SignOutButton } from '@/features/auth';
-import { CreateNoteButton } from '@/features/create-note';
+import { createAppCreateNoteController } from '@/features/create-note';
 import { DeleteNoteButton, RestoreNoteButton, trashItemView } from '@/features/delete-note';
 import { Box, Button, Screen, Text } from '@/shared/ui';
+import { AppTabBar } from '@/widgets/app-tab-bar';
 import { ConflictSheet } from '@/widgets/conflict-sheet';
 
 import {
@@ -231,6 +232,34 @@ export function NotesListPage() {
   const bumpLocalRevision = useCallback(() => {
     setLocalRevision((value) => value + 1);
   }, []);
+
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  /**
+   * Создание из меню «+» (E6-S8, AC1): та же дверь, что была у кнопки, —
+   * контроллер `features/create-note`. Страница только запускает его и
+   * показывает отказ; транзакцию и команду по-прежнему пишет срез.
+   */
+  const createNote = useCallback(async () => {
+    if (activeWorkspaceId === null) return;
+
+    setCreateError(null);
+
+    const controller = createAppCreateNoteController({
+      workspaceId: activeWorkspaceId,
+      onCreated: bumpLocalRevision,
+    });
+
+    try {
+      const created = await controller.run();
+
+      if (created === null) {
+        setCreateError(controller.getState().error ?? 'Не удалось создать заметку.');
+      }
+    } finally {
+      controller.dispose();
+    }
+  }, [activeWorkspaceId, bumpLocalRevision]);
 
   const openTrash = useCallback(() => {
     setMode('trash');
@@ -565,13 +594,7 @@ export function NotesListPage() {
             `DEGRADED`, потому что в `REJECTED`/`LOGGED_OUT` экран уже на входе.
             Отдельная строка — чтобы подтверждение не сжимало заголовок. */}
         {screen.showSignOut ? (
-          <Box className="flex-row justify-end" gap="sm">
-            {/* Вход в список рабочих областей (E8-S1, AC8): он показывает все
-                области и создаёт общую, но не меняет то, какие заметки читает
-                этот список — активный workspace остаётся прежним. */}
-            <Button size="sm" onPress={openWorkspaces} testID={NOTES_WORKSPACES_OPEN_TEST_ID}>
-              Области
-            </Button>
+          <Box className="flex-row justify-end">
             <SignOutButton />
           </Box>
         ) : null}
@@ -579,41 +602,20 @@ export function NotesListPage() {
             изменения недоступны: баннер приходит из `entities/session`. */}
         {screen.showDegradedBanner ? <SessionNotice /> : null}
         {refreshBanner}
-        {/* Действия экрана (E6-S8, AC6): создание — только `features/create-note`,
-            корзина — режим того же экрана. Кнопки не инициируют движок сами:
-            команды строят срезы действий. */}
-        <Box className="flex-row justify-between items-center" gap="sm">
-          {inTrash ? (
-            <Text variant="caption" tone="muted">
-              Удалённые заметки хранятся до срока очистки
-            </Text>
-          ) : (
-            <CreateNoteButton
-              workspaceId={activeWorkspaceId}
-              onCreated={bumpLocalRevision}
-            />
-          )}
-          <Button size="sm" onPress={inTrash ? closeTrash : openTrash} testID={NOTES_TRASH_OPEN_TEST_ID}>
-            {inTrash ? 'К заметкам' : 'Корзина'}
-          </Button>
-        </Box>
-        {/* Индикатор и жест синхронизации (E6-S7, AC3): текст и доступность
-            кнопки решает чистая модель, а не JSX. */}
-        <Box className="flex-row justify-between items-center" gap="sm">
-          <Text variant="caption" tone={syncView.tone} testID="notes-sync-status">
-            {syncView.label}
+        {/* Действия экрана переехали в нижний бар: создание — меню «+», корзина —
+            отдельный пункт, области и бургер — рядом. Здесь остаётся только
+            состояние синхронизации и отказ создания. */}
+        <Text variant="caption" tone={syncView.tone} testID="notes-sync-status">
+          {syncView.label}
+        </Text>
+        {createError === null ? null : (
+          <Text variant="caption" tone="danger" testID="notes-create-error">
+            {createError}
           </Text>
-          <Button
-            size="sm"
-            onPress={requestSyncNow}
-            isDisabled={!syncView.canSync}
-            testID="notes-sync-now"
-          >
-            {syncView.actionLabel}
-          </Button>
-        </Box>
+        )}
       </Box>
 
+      <Box fill>
       {screen.kind === 'workspace-missing' ? (
         <NotesListError
           testID="notes-list-workspace-missing"
@@ -674,6 +676,61 @@ export function NotesListPage() {
           />
         </Box>
       )}
+      </Box>
+
+      <AppTabBar
+        canGoBack={router.canGoBack()}
+        onBack={() => router.back()}
+        onWorkspaces={openWorkspaces}
+        createOptions={[
+          {
+            key: 'note',
+            label: 'Новая заметка',
+            hint: 'Текст',
+            icon: 'document-text-outline',
+          },
+          {
+            key: 'checklist',
+            label: 'Чек-лист',
+            hint: 'скоро',
+            icon: 'checkbox-outline',
+            disabled: true,
+          },
+        ]}
+        onCreate={() => {
+          void createNote();
+        }}
+        trashActive={inTrash}
+        onTrash={inTrash ? closeTrash : openTrash}
+        menu={[
+          {
+            key: 'sync',
+            label: syncView.actionLabel,
+            hint: syncView.label,
+            icon: 'sync-outline',
+            disabled: !syncView.canSync,
+            onPress: requestSyncNow,
+          },
+          {
+            key: 'settings',
+            label: 'Настройки области',
+            icon: 'settings-outline',
+            disabled: activeWorkspaceId === null,
+            onPress: () => {
+              if (activeWorkspaceId === null) return;
+
+              router.push({
+                pathname: '/workspace/[workspaceId]',
+                params: { workspaceId: activeWorkspaceId },
+              });
+            },
+          },
+        ]}
+        testIDs={{
+          workspaces: NOTES_WORKSPACES_OPEN_TEST_ID,
+          trash: NOTES_TRASH_OPEN_TEST_ID,
+        }}
+      />
 
       {/* Лист конфликта монтируется по публичному API виджета (AD-50): решение
           о видимости принято `resolveConflictSheet`, а закрытие только скрывает

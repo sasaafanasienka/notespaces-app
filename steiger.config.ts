@@ -209,6 +209,21 @@ export default defineConfig([
   },
   {
     /*
+     * AD-50: `widgets/app-tab-bar` — раскладка навигации над списком, а не часть
+     * страницы. Потребитель сегодня один (`pages/notes-list`), и
+     * `fsd/insignificant-slice` предлагает слить срез со страницей; но бар — это
+     * виджет по определению слоя: он не знает ни про SQLite, ни про сессию, и
+     * обязан пережить переезд на другие экраны. Слияние протащило бы меню и
+     * раскладку в `pages` и нарушило бы `local/pages-no-shared-lib`-разделение.
+     * Исключение точечное — на срез, а не на слой `widgets`.
+     */
+    files: ['src/widgets/app-tab-bar/**'],
+    rules: {
+      'fsd/insignificant-slice': 'off',
+    },
+  },
+  {
+    /*
      * AD-50, E6-S8 AC6: `features/create-note` и `features/delete-note` —
      * действия пользователя, и их потребитель ровно один: экран списка. Правило
      * `fsd/insignificant-slice` предлагает слить их со страницей, но это прямо
