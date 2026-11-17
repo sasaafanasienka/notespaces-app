@@ -1,0 +1,102 @@
+# E10-S6 — гейты, числа и границы (2026-11-17, Windows, Node v22.23.4, PowerShell 5.1)
+
+Стенд тот же, что § `[E6]`–§ `[E10-S5]`: Node `v22.23.4`, npm `10.9.9`, `yjs 13.6.33`, `y-protocols 1.0.7`,
+две настоящие SQLite (`openTestDatabase`), два настоящих `Y.Doc`; сети в тестах нет (`src/test/setup.ts`
+бросает `fetch` и `WebSocket`), рендерера нет. База сравнения — `e6702aa4fe4f3d104e0e45fd47354a5efb7e83bb`,
+рабочее дерево на старте было чистым (`git status --porcelain` пуст).
+
+Добавлено: `src/test/epic10/support.ts` (новый harness двух клиентов), `src/test/epic10/endToEnd.test.ts`
+(новый сквозной сценарий), § `[E10]` в `measurements.md` (только добавление),
+`epic-10-collaboration-final-report.md` (новый), этот файл, спека и стори. Продуктовый код, `contracts/`,
+спина, `src/protocol/`, `src/shared/api/transport.ts`, `package.json`, `editor-web/`, `scripts/`, миграции —
+без diff.
+
+## Гейты (все exit 0)
+
+```text
+npx tsc --noEmit
+→ exit 0, без вывода.
+
+npx oxlint
+→ Found 0 warnings and 0 errors. Finished in 94ms on 591 files with 97 rules using 20 threads.
+
+npx steiger ./src
+→ √ No problems found!
+
+npx vitest run
+→ 237 файлов / 3279 тестов, exit 0 (baseline E10-S5: 236 / 3278; +1 файл, +1 тест).
+
+npm run ci
+→ tsc + oxlint + steiger + vitest, exit 0 (237 / 3279).
+```
+
+Точечные прогоны:
+
+```text
+npx vitest run src/test/epic10/endToEnd.test.ts --reporter=verbose  → 1 файл / 1 тест (5 повторов), exit 0
+npx vitest run src/test/__tests__/epic10Boundaries.test.ts          → 1 файл / 27 тестов, exit 0
+npx vitest run src/test/contract                                    → 7 файлов / 64 теста, exit 0
+npx vitest run src/test/__tests__                                   → 22 файла / 304 теста, exit 0
+```
+
+## Числа
+
+Строка замера, напечатанная прогоном (только счётчики, коды, размеры и время — AD-39):
+
+```text
+[E10] {"dataFrames":17,"dataDelivered":6,"duplicates":2,"delays":2,"awareness":{"frames":9,"applied":6,"dropped":3,"published":4},"peers":{"meeting":1,"afterLeave":0},"refusals":{"codes":["CHECKLIST_DUPLICATE_ITEM_ID"],"count":2},"reorder":{"blocked":2,"offline":2,"rowsAfterLeave":1,"framesAfterLeave":1},"items":2,"documentBytes":{"clientA":354,"clientB":319},"yjsUpdates":{"clientA":1,"clientB":11,"beforeCompaction":12},"sessions":4,"pull":{"calls":6,"pages":6},"pushBatches":0,"tickets":2,"compactions":{"called":1,"compacted":1,"covered":12},"deleteSetRows":{"rows":1,"acked":0},"requests":{"GET":8},"endpoints":{"content":2,"pull":6},"rows":{"clientA":{"notes":1,"yjs_snapshot":1,"yjs_updates":1,"sync_state":1,"outbox":0,"access_revocations":0,"schedules":0,"occurrences":0},"clientB":{"notes":1,"yjs_snapshot":1,"yjs_updates":11,"sync_state":1,"outbox":0,"access_revocations":0,"schedules":0,"occurrences":0}},"schemaVersion":7,"medianRunMs":203.75}
+```
+
+Пять повторов: геометрия (кадры, дубли, задержки, отказы, пункты, строки хвоста, сессии, страницы, тикеты,
+компакции, таблицы, запросы) совпала; время и байтовые размеры (352…354 и 317…319) разошлись — причина
+названа в § `[E10]`. Число файлов и тестов полного прогона — 237 / 3279.
+
+## Стражи (Select-String)
+
+```text
+npx vitest run src/test/epic10/endToEnd.test.ts --reporter=verbose 2>&1 | Select-String -Pattern "\[E10\]"
+→ одна строка [E10] {…} (выше).
+
+Select-String -Path src\test\epic10\endToEnd.test.ts -Pattern "clientA|clientB|REORDER_BLOCKED_PEER|CHECKLIST_DUPLICATE_ITEM_ID|removal"
+→ 68 строк: шаги сценария названы (оба клиента, код отказа политики, код отказа входящего, removal-update).
+
+Get-ChildItem -Recurse src\test\epic10 -Include *.ts | Select-String -Pattern "POST /sync/push|CREATE_NOTE|INSERT INTO yjs_updates|fetch\(|new WebSocket"
+→ пусто: второго пути записи, сети и ручной записи в yjs_updates нет.
+```
+
+Раздел, отчёт и evidence:
+
+```text
+Select-String -Path _bmad-output\implementation-artifacts\measurements.md -Pattern "^## E10"
+→ 1 строка: «## E10 — сквозной двухклиентский сценарий совместной правки (2026-11-17)».
+
+Select-String -Path _bmad-output\implementation-artifacts\measurements.md -Pattern "\[E10\]"
+→ упоминания раздела и маркера внутри него; новых разделов не появилось.
+
+Get-Content _bmad-output\implementation-artifacts\measurements.md -Encoding UTF8 | Select-String -Pattern "^## "
+→ все старые заголовки на месте (S1.3…E9), новый — перед § E4; ни один не переименован и не удалён.
+
+Select-String -Path _bmad-output\implementation-artifacts\epic-10-collaboration-final-report.md -Pattern "^## "
+→ восемь разделов отчёта (стори, доказательства, числа, переписанные ожидания, «что не доказывает»,
+   открытые вопросы, гейты и границы, как читать доказательства).
+
+Select-String -Path _bmad-output\implementation-artifacts\evidence\E10-gates.txt -Pattern "\[E10\]"
+→ 1 строка: строка замера выше.
+```
+
+## Границы
+
+```text
+git diff --numstat -- _bmad-output/implementation-artifacts/measurements.md
+→ 112	0	_bmad-output/implementation-artifacts/measurements.md   (0 удалений)
+
+git diff --stat -- contracts _bmad-output/planning-artifacts/architecture src/shared/api/transport.ts src/protocol package.json editor-web scripts
+→ пусто
+
+git status --porcelain contracts _bmad-output/planning-artifacts/architecture src/shared/api/transport.ts src/protocol package.json editor-web scripts
+→ пусто
+```
+
+Схема — v7, миграций и новых таблиц нет, `SESSION_SCOPED_TABLES` — те же восемь; новых зависимостей нет;
+`steiger.config.ts` без diff. Ни текста пунктов, ни состояния awareness, ни payload, ни base64 в этом файле
+нет (AD-39).
