@@ -7,6 +7,7 @@
  */
 export * from './box';
 export * from './button';
+export * from './field';
 export * from './input';
 export * from './provider';
 export * from './screen';

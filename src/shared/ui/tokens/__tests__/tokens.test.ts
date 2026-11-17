@@ -28,6 +28,7 @@ const REQUIRED_SEMANTICS = [
   'bg',
   'border',
   'danger',
+  'field',
   'on-accent',
   'success',
   'surface',
@@ -104,6 +105,7 @@ describe('tokens/tokens.json', () => {
 
     // Фон дневной темы снят с макета: light-100 существует рядом с базовым light-400.
     expect(Object.keys(tokensFile.primitives.light).sort((a, b) => Number(a) - Number(b))).toEqual([
+      '50',
       '100',
       '400',
     ]);

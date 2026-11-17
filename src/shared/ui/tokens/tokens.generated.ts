@@ -13,6 +13,7 @@ export const semanticKeys = [
   'bg',
   'border',
   'danger',
+  'field',
   'on-accent',
   'success',
   'surface',
@@ -25,7 +26,7 @@ export type SemanticKey = (typeof semanticKeys)[number];
 export const primitiveHues = ['blue', 'brown', 'dark', 'gray', 'light', 'orange'] as const;
 export type PrimitiveHue = (typeof primitiveHues)[number];
 
-export const primitiveSteps = ['100', '400'] as const;
+export const primitiveSteps = ['50', '100', '400', '500'] as const;
 export type PrimitiveStep = (typeof primitiveSteps)[number];
 
 /**
@@ -40,11 +41,13 @@ export const palette = {
   },
   dark: {
     '400': 'hsla(212.7, 28.2%, 15.3%, 1)',
+    '500': 'hsla(212.7, 28.2%, 11%, 1)',
   },
   gray: {
     '400': 'hsla(37.1, 18.3%, 77.5%, 1)',
   },
   light: {
+    '50': 'hsla(40, 29%, 97%, 1)',
     '100': 'hsla(40, 29%, 94%, 1)',
     '400': 'hsla(44, 29.4%, 90%, 1)',
   },
@@ -62,6 +65,7 @@ export const tokens = {
     'bg': 'hsla(212.7, 28.2%, 15.3%, 1)',
     'border': 'hsla(213.1, 17%, 33.5%, 1)',
     'danger': 'hsla(13.6, 48.2%, 43.1%, 1)',
+    'field': 'hsla(212.7, 28.2%, 11%, 1)',
     'on-accent': 'hsla(212.7, 28.2%, 15.3%, 1)',
     'success': 'hsla(213.1, 17%, 33.5%, 1)',
     'surface': 'hsla(213.1, 17%, 33.5%, 1)',
@@ -74,6 +78,7 @@ export const tokens = {
     'bg': 'hsla(40, 29%, 94%, 1)',
     'border': 'hsla(37.1, 18.3%, 77.5%, 1)',
     'danger': 'hsla(13.6, 48.2%, 43.1%, 1)',
+    'field': 'hsla(40, 29%, 97%, 1)',
     'on-accent': 'hsla(212.7, 28.2%, 15.3%, 1)',
     'success': 'hsla(213.1, 17%, 33.5%, 1)',
     'surface': 'hsla(44, 29.4%, 90%, 1)',

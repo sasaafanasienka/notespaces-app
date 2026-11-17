@@ -1,7 +1,7 @@
 import { useCallback, useReducer } from 'react';
 
 import { sessionActions } from '@/entities/session';
-import { Box, Button, Input, Text } from '@/shared/ui';
+import { Box, Button, Field, Input, Text } from '@/shared/ui';
 import {
   EMPTY_SIGN_IN_STATE,
   hasFieldErrors,
@@ -71,11 +71,13 @@ export function SignInForm() {
   const busy = state.submitting !== null;
 
   return (
-    <Box gap="md" testID="sign-in-form">
-      <Box gap="sm">
-        <Text variant="label" tone="muted">
-          Email
-        </Text>
+    <Box testID="sign-in-form">
+      <Field
+        label="Email"
+        error={state.fieldErrors.email}
+        errorTestID="sign-in-email-error"
+        testID="sign-in-email-field"
+      >
         <Input
           value={state.email}
           onChangeText={(value) => dispatch({ type: 'email-changed', value })}
@@ -89,17 +91,14 @@ export function SignInForm() {
           testID="sign-in-email"
           accessibilityLabel="Email"
         />
-        {state.fieldErrors.email === undefined ? null : (
-          <Text variant="caption" tone="danger" testID="sign-in-email-error">
-            {state.fieldErrors.email}
-          </Text>
-        )}
-      </Box>
+      </Field>
 
-      <Box gap="sm">
-        <Text variant="label" tone="muted">
-          Пароль
-        </Text>
+      <Field
+        label="Пароль"
+        error={state.fieldErrors.password}
+        errorTestID="sign-in-password-error"
+        testID="sign-in-password-field"
+      >
         <Input
           value={state.password}
           onChangeText={(value) => dispatch({ type: 'password-changed', value })}
@@ -115,37 +114,34 @@ export function SignInForm() {
           testID="sign-in-password"
           accessibilityLabel="Пароль"
         />
-        {state.fieldErrors.password === undefined ? null : (
-          <Text variant="caption" tone="danger" testID="sign-in-password-error">
-            {state.fieldErrors.password}
+      </Field>
+
+      <Box gap="md">
+        {state.formError === null ? null : (
+          <Text tone="danger" testID="sign-in-error">
+            {state.formError}
           </Text>
         )}
+
+        <Button
+          onPress={signIn}
+          isDisabled={busy}
+          testID="sign-in-submit"
+          accessibilityLabel="Войти"
+        >
+          {state.submitting === 'sign-in' ? 'Входим…' : 'Войти'}
+        </Button>
+
+        <Button
+          size="sm"
+          onPress={register}
+          isDisabled={busy}
+          testID="sign-in-register"
+          accessibilityLabel="Зарегистрироваться"
+        >
+          {state.submitting === 'register' ? 'Создаём аккаунт…' : 'Зарегистрироваться'}
+        </Button>
       </Box>
-
-      {state.formError === null ? null : (
-        <Text tone="danger" testID="sign-in-error">
-          {state.formError}
-        </Text>
-      )}
-
-      <Button
-        onPress={signIn}
-        isDisabled={busy}
-        testID="sign-in-submit"
-        accessibilityLabel="Войти"
-      >
-        {state.submitting === 'sign-in' ? 'Входим…' : 'Войти'}
-      </Button>
-
-      <Button
-        size="sm"
-        onPress={register}
-        isDisabled={busy}
-        testID="sign-in-register"
-        accessibilityLabel="Зарегистрироваться"
-      >
-        {state.submitting === 'register' ? 'Создаём аккаунт…' : 'Зарегистрироваться'}
-      </Button>
     </Box>
   );
 }

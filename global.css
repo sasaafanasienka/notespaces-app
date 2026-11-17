@@ -13,7 +13,9 @@
   --color-blue-400: hsla(213.1, 17%, 33.5%, 1);
   --color-brown-400: hsla(13.6, 48.2%, 43.1%, 1);
   --color-dark-400: hsla(212.7, 28.2%, 15.3%, 1);
+  --color-dark-500: hsla(212.7, 28.2%, 11%, 1);
   --color-gray-400: hsla(37.1, 18.3%, 77.5%, 1);
+  --color-light-50: hsla(40, 29%, 97%, 1);
   --color-light-100: hsla(40, 29%, 94%, 1);
   --color-light-400: hsla(44, 29.4%, 90%, 1);
   --color-orange-400: hsla(30.6, 98.7%, 68.8%, 1);
@@ -30,6 +32,7 @@
       --color-bg: var(--color-dark-400);
       --color-border: var(--color-blue-400);
       --color-danger: var(--color-brown-400);
+      --color-field: var(--color-dark-500);
       --color-on-accent: var(--color-dark-400);
       --color-success: var(--color-blue-400);
       --color-surface: var(--color-blue-400);
@@ -51,6 +54,7 @@
       --color-bg: var(--color-light-100);
       --color-border: var(--color-gray-400);
       --color-danger: var(--color-brown-400);
+      --color-field: var(--color-light-50);
       --color-on-accent: var(--color-dark-400);
       --color-success: var(--color-blue-400);
       --color-surface: var(--color-light-400);

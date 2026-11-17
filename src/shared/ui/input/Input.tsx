@@ -22,7 +22,7 @@ import { tv, type VariantProps } from 'tailwind-variants';
  */
 
 const input = tv({
-  base: 'rounded-xl border bg-surface text-text',
+  base: 'rounded-xl border bg-field text-text',
   variants: {
     size: {
       md: 'px-3 py-3 text-base',
