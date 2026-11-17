@@ -51,6 +51,9 @@ function editorState(overrides: Partial<ChecklistEditorState> = {}): ChecklistEd
     // заметке). Литерал дополнен полем — существующие ожидания не менялись:
     // по умолчанию переставлять можно, как в E9.
     canReorder: true,
+    // E10-S4: код коллизии входящего апдейта появился в состоянии экрана.
+    // Литерал дополнен полем (коллизии нет) — существующие ожидания не менялись.
+    collisionCode: null,
     ...overrides,
   };
 }
@@ -288,5 +291,40 @@ describe('E10-S3: перестановка по политике вариант�
 
     expect(state.enabled).toBe(false);
     expect(state.label).toBe(CHECKLIST_ACTION_TEXTS.moveUp);
+  });
+});
+
+/*
+ * Коллизия входящего апдейта (E10-S4, AC4, AC5; AD-38, AD-43).
+ *
+ * Текст причины живёт в модели экрана (`pages/note-view`): у среза действий нет
+ * второго текста про то же состояние, поэтому здесь доказывается только то, что
+ * ему принадлежит — действия выключены решением модели, а не разметкой.
+ */
+describe('E10-S4: коллизия выключает действия решением модели (AC4, AC5)', () => {
+  it('код коллизии в состоянии экрана гасит все действия', () => {
+    const blocked = editorState({
+      kind: 'items',
+      editable: false,
+      collisionCode: 'CHECKLIST_DUPLICATE_ITEM_ID',
+      canAdd: false,
+      canEditText: false,
+      canRemove: false,
+      canToggle: false,
+      canReorder: false,
+    });
+
+    for (const action of CHECKLIST_ACTIONS) {
+      expect(canRunChecklistAction(blocked, action)).toBe(false);
+    }
+  });
+
+  it('без коллизии действия прежние, а причина перестановки — по-прежнему словарь', () => {
+    const free = editorState();
+
+    expect(free.collisionCode).toBeNull();
+    expect(canRunChecklistAction(free, 'add')).toBe(true);
+    expect(canRunChecklistAction(free, 'moveUp')).toBe(true);
+    expect(checklistReorderReason(free)).toBeNull();
   });
 });

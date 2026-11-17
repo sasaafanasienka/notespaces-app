@@ -17,6 +17,8 @@ import * as Y from 'yjs';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { encodeSyncStep2, encodeSyncUpdate } from '@/protocol/sync';
+import { PROTOCOL_LIMITS } from '@/protocol/limits';
+import { CHECKLIST_ERROR_CODES, readChecklistItems } from '@/shared/lib/content';
 import { insertMany, type Db, type SqlDriver, type SqlValue } from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
 
@@ -503,5 +505,340 @@ describe('NOTE_GENERATION_STALE: read-only (S3) и сохранение кара
       { seq: 2, quarantined: true },
       { seq: 3, quarantined: true },
     ]);
+  });
+});
+
+/*
+ * Форма документа на входящем пути (E10-S4, AC1–AC3; AD-5, AD-27, AD-34, AD-38,
+ * AD-43, AD-44).
+ *
+ * Здесь проверяется то, чего до этой стори не было: апдейт, после которого
+ * документ не проходит схему v1, отвергается **целиком** до записи в tail и до
+ * применения. Следствие отказа — не «нет строки в tail», а «состояние прежнее»:
+ * байты `Y.encodeStateAsUpdate` совпадают, `yjs_snapshot` не тронут, заголовок не
+ * пересчитан, карантина нет (это не непонятные байты, а отвергнутая форма).
+ *
+ * Апдейт строится так, как его построил бы второй клиент: общая база из байтов и
+ * дельта, посчитанная от state vector первого. Поэтому апдейт настоящий: он
+ * применяется к копии, а не «выглядит как апдейт».
+ */
+describe('receiveRemoteUpdate: форма документа (E10-S4, AC1, AC2)', () => {
+  const ITEM_A = '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
+  const ITEM_B = '01K8E9J6DGNQ4X2ZH4T7W3C5YN';
+
+  /** Пункт чек-листа по контракту: `id` ULID, `text` — `Y.Text`. */
+  function checklistItem(id: string, text: string): Y.Map<unknown> {
+    const item = new Y.Map<unknown>();
+    const ytext = new Y.Text();
+
+    ytext.insert(0, text);
+    item.set('id', id);
+    item.set('text', ytext);
+
+    return item;
+  }
+
+  /** База двух клиентов: `CHECKLIST`-документ v1 с одним живым пунктом. */
+  function checklistBase(): Uint8Array {
+    const base = new Y.Doc();
+
+    base.getMap('meta').set('schemaVersion', 1);
+    base.getMap('meta').set('noteType', 'CHECKLIST');
+    base.getArray('items').push([checklistItem(ITEM_A, 'хлеб')]);
+
+    const bytes = Y.encodeStateAsUpdate(base);
+
+    base.destroy();
+
+    return bytes;
+  }
+
+  /**
+   * Документ клиента и сообщение «другого клиента»: база → правка → дельта.
+   *
+   * `doc` — копия базы (документ принимающей стороны), `message` — `sync-v1`
+   * конверт с дельтой, `update` — сама дельта (для сравнения с записанным).
+   */
+  function remoteUpdate(
+    edit: (doc: Y.Doc) => void,
+  ): { readonly doc: Y.Doc; readonly message: Uint8Array; readonly update: Uint8Array } {
+    const base = checklistBase();
+    const doc = new Y.Doc();
+    const remote = new Y.Doc();
+
+    Y.applyUpdate(doc, base);
+    Y.applyUpdate(remote, base);
+    edit(remote);
+
+    const update = Y.encodeStateAsUpdate(remote, Y.encodeStateVector(doc));
+
+    remote.destroy();
+
+    return { doc, message: encodeSyncUpdate(update), update };
+  }
+
+  /** Отказ по форме: тот же контракт, что у предела, но со своим кодом. */
+  function expectRefusal(
+    result: unknown,
+    code: string,
+  ): void {
+    expect(result).toEqual({
+      applied: false,
+      rejected: true,
+      reason: 'DOCUMENT_SCHEMA_INVALID',
+      code,
+    });
+  }
+
+  it('дубликат id отвергается целиком: ни строки, ни карантина, ни байта изменения (AC1)', async () => {
+    const database = await openDatabase();
+    await insertNote(database);
+    const { doc, message } = remoteUpdate((remote) => {
+      // Второй живой пункт с тем же `id` — ровно то, что даёт слияние двух
+      // перестановок: `Y.Map` пересоздан, идентификатор тот же.
+      remote.getArray('items').push([checklistItem(ITEM_A, 'второй')]);
+    });
+    const stateBefore = Y.encodeStateAsUpdate(doc);
+    const scheduled: Array<{ readonly noteId: string; readonly doc: Y.Doc }> = [];
+
+    const result = await receiveRemoteUpdate(
+      { noteId: NOTE_ID, generation: GENERATION, update: message, doc },
+      {
+        openDatabase: async () => ({ driver: database.driver }),
+        titleWriter: fakeTitleWriter(scheduled),
+      },
+    );
+
+    expectRefusal(result, CHECKLIST_ERROR_CODES.duplicateItemId);
+    expect(CHECKLIST_ERROR_CODES.duplicateItemId).toBe('CHECKLIST_DUPLICATE_ITEM_ID');
+    // Состояние прежнее: документ байт-в-байт, снапшота нет вовсе.
+    expect(Y.encodeStateAsUpdate(doc)).toEqual(stateBefore);
+    expect(await readSnapshot(database.driver, NOTE_ID, GENERATION)).toBeNull();
+    // Заголовок не пересчитывается: отказ не «применён и не сохранён» (AD-26).
+    expect(scheduled).toEqual([]);
+    // Свой документ валиден и не «починен»: пункт на месте, `id` не переиспользован.
+    expect(readChecklistItems(doc)).toEqual([{ id: ITEM_A, text: 'хлеб' }]);
+    // Ни чистой, ни карантинной строки: байты понятны, форма отвергнута.
+    expect(
+      await readTail(database.driver, { noteId: NOTE_ID, generation: GENERATION }),
+    ).toEqual([]);
+
+    doc.destroy();
+  });
+
+  it('неизвестное поле и строковый text дают тот же исход с кодом словаря (AC2)', async () => {
+    const database = await openDatabase();
+    await insertNote(database);
+
+    const cases: readonly { readonly code: string; readonly edit: (doc: Y.Doc) => void }[] = [
+      {
+        code: CHECKLIST_ERROR_CODES.unsupportedItem,
+        edit: (remote) => {
+          const item = checklistItem(ITEM_B, 'молоко');
+
+          item.set('extra', true);
+          remote.getArray('items').push([item]);
+        },
+      },
+      {
+        code: CHECKLIST_ERROR_CODES.unsupportedText,
+        edit: (remote) => {
+          const item = new Y.Map<unknown>();
+
+          item.set('id', ITEM_B);
+          item.set('text', 'просто строка');
+          remote.getArray('items').push([item]);
+        },
+      },
+    ];
+
+    for (const { code, edit } of cases) {
+      const { doc, message } = remoteUpdate(edit);
+      const stateBefore = Y.encodeStateAsUpdate(doc);
+      const scheduled: Array<{ readonly noteId: string; readonly doc: Y.Doc }> = [];
+
+      const result = await receiveRemoteUpdate(
+        { noteId: NOTE_ID, generation: GENERATION, update: message, doc },
+        {
+          openDatabase: async () => ({ driver: database.driver }),
+          titleWriter: fakeTitleWriter(scheduled),
+        },
+      );
+
+      // Одна ветка, разные коды: второго словаря и второй проверки формы нет.
+      expectRefusal(result, code);
+      expect(Y.encodeStateAsUpdate(doc)).toEqual(stateBefore);
+      expect(scheduled).toEqual([]);
+      expect(readChecklistItems(doc)).toEqual([{ id: ITEM_A, text: 'хлеб' }]);
+
+      doc.destroy();
+    }
+
+    expect(
+      await readTail(database.driver, { noteId: NOTE_ID, generation: GENERATION }),
+    ).toEqual([]);
+  });
+
+  it('предел документа проверяется раньше формы: большой апдейт даёт DOCUMENT_TOO_LARGE (AC3)', async () => {
+    const database = await openDatabase();
+    await insertNote(database);
+
+    // Документ уже большой, а апдейт добавляет второй живой пункт с тем же `id` и
+    // ещё текста: нарушены оба правила сразу. Порядок «размер → форма» — часть
+    // контракта входящего пути (существующее ожидание `DOCUMENT_TOO_LARGE`), и этот
+    // тест его закрепляет: перестановка правил дала бы код формы.
+    const big = 'x'.repeat(300 * 1024);
+    const base = new Y.Doc();
+
+    base.getMap('meta').set('schemaVersion', 1);
+    base.getMap('meta').set('noteType', 'CHECKLIST');
+    base.getArray('items').push([checklistItem(ITEM_A, big)]);
+
+    const baseBytes = Y.encodeStateAsUpdate(base);
+
+    base.destroy();
+
+    const doc = new Y.Doc();
+    const remote = new Y.Doc();
+
+    Y.applyUpdate(doc, baseBytes);
+    Y.applyUpdate(remote, baseBytes);
+    remote.getArray('items').push([checklistItem(ITEM_A, big)]);
+
+    const update = Y.encodeStateAsUpdate(remote, Y.encodeStateVector(doc));
+    const stateBefore = Y.encodeStateAsUpdate(doc);
+    const scheduled: Array<{ readonly noteId: string; readonly doc: Y.Doc }> = [];
+
+    remote.destroy();
+
+    const result = await receiveRemoteUpdate(
+      {
+        noteId: NOTE_ID,
+        generation: GENERATION,
+        update: encodeSyncUpdate(update),
+        doc,
+      },
+      {
+        openDatabase: async () => ({ driver: database.driver }),
+        titleWriter: fakeTitleWriter(scheduled),
+      },
+    );
+
+    expect(result).toMatchObject({ applied: false, rejected: true, reason: 'DOCUMENT_TOO_LARGE' });
+
+    if (result.applied || !('rejected' in result) || result.reason !== 'DOCUMENT_TOO_LARGE') {
+      throw new Error('expected DOCUMENT_TOO_LARGE');
+    }
+
+    expect(result.limitBytes).toBe(PROTOCOL_LIMITS.maxEncodedDocumentBytes);
+    expect(result.documentBytes).toBeGreaterThan(result.limitBytes);
+    // Отказ по размеру — как прежде: ни строки, ни карантина, ни байта изменения.
+    expect(Y.encodeStateAsUpdate(doc)).toEqual(stateBefore);
+    expect(scheduled).toEqual([]);
+    expect(
+      await readTail(database.driver, { noteId: NOTE_ID, generation: GENERATION }),
+    ).toEqual([]);
+
+    doc.destroy();
+  });
+
+  it('корень items не того типа Yjs отвергается тем же исходом (AC2)', async () => {
+    const database = await openDatabase();
+    await insertNote(database);
+
+    // Пустой CHECKLIST-документ: корня `items` ещё нет, и апдейт создаёт его не тем
+    // типом, каким требует схема v1. Читатель формы видит в `items` не-карту и
+    // отказывает кодом словаря — это тот же отказ формы, а не карантин.
+    const emptyBase = (() => {
+      const base = new Y.Doc();
+
+      base.getMap('meta').set('schemaVersion', 1);
+      base.getMap('meta').set('noteType', 'CHECKLIST');
+
+      const bytes = Y.encodeStateAsUpdate(base);
+
+      base.destroy();
+
+      return bytes;
+    })();
+
+    const doc = new Y.Doc();
+    const remote = new Y.Doc();
+
+    Y.applyUpdate(doc, emptyBase);
+    Y.applyUpdate(remote, emptyBase);
+    // `items` как `Y.Text` вместо `Y.Array`: форма документа нарушена корнем, а не
+    // элементом.
+    remote.getText('items').insert(0, 'не массив');
+
+    const update = Y.encodeStateAsUpdate(remote, Y.encodeStateVector(doc));
+    const stateBefore = Y.encodeStateAsUpdate(doc);
+    const scheduled: Array<{ readonly noteId: string; readonly doc: Y.Doc }> = [];
+
+    remote.destroy();
+
+    const result = await receiveRemoteUpdate(
+      {
+        noteId: NOTE_ID,
+        generation: GENERATION,
+        update: encodeSyncUpdate(update),
+        doc,
+      },
+      {
+        openDatabase: async () => ({ driver: database.driver }),
+        titleWriter: fakeTitleWriter(scheduled),
+      },
+    );
+
+    // Код — из словаря читателя: в `items` лежит не элемент-карта. Catch-all
+    // `DOCUMENT_SCHEMA_INVALID` остаётся для того, что читатель не может прочитать
+    // вовсе (корень, материализованный другим типом в живом документе).
+    expectRefusal(result, CHECKLIST_ERROR_CODES.unsupportedItem);
+    expect(Y.encodeStateAsUpdate(doc)).toEqual(stateBefore);
+    expect(scheduled).toEqual([]);
+    expect(
+      await readTail(database.driver, { noteId: NOTE_ID, generation: GENERATION }),
+    ).toEqual([]);
+
+    doc.destroy();
+  });
+
+  it('легитимный апдейт применяется прежним порядком: строка, затем документ (AC3)', async () => {
+    const database = await openDatabase();
+    await insertNote(database);
+    const { doc, message, update } = remoteUpdate((remote) => {
+      remote.getArray('items').push([checklistItem(ITEM_B, 'молоко')]);
+    });
+    const trace: string[] = [];
+    const scheduled: Array<{ readonly noteId: string; readonly doc: Y.Doc }> = [];
+
+    doc.on('update', () => {
+      trace.push('doc:apply');
+    });
+
+    const result = await receiveRemoteUpdate(
+      { noteId: NOTE_ID, generation: GENERATION, update: message, doc },
+      {
+        openDatabase: async () => ({ driver: tracingDriver(database.driver, trace) }),
+        titleWriter: fakeTitleWriter(scheduled),
+      },
+    );
+
+    expect(result).toEqual({ applied: true, seq: 1 });
+    expect(trace).toEqual(['db:append', 'doc:apply']);
+    // Документ принял чужой пункт целиком, заголовок пересчитан один раз.
+    expect(readChecklistItems(doc).map((item) => item.id)).toEqual([ITEM_A, ITEM_B]);
+    expect(scheduled).toHaveLength(1);
+
+    const rows = await readTail(database.driver, {
+      noteId: NOTE_ID,
+      generation: GENERATION,
+    });
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ seq: 1, quarantined: false, acked: false });
+    expect(rows[0]?.update).toEqual(update);
+
+    doc.destroy();
   });
 });

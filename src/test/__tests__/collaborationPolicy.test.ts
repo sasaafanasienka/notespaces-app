@@ -31,6 +31,12 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import { CHECKLIST_ERROR_CODES } from '@/shared/lib/content';
+import {
+  CHECKLIST_COLLISION_TEXTS,
+  describeChecklistCollision,
+} from '@/pages/note-view/model/noteViewState';
+
 const PROJECT_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const SOURCE_EXTENSIONS = ['.ts', '.tsx'];
 
@@ -45,6 +51,7 @@ const EDITOR_STATE = join(NOTE_MODEL, 'checklistEditorState.ts');
 const USE_EDITOR = join(NOTE_MODEL, 'useChecklistEditor.ts');
 const ACTION_STATE = join(SRC, 'features', 'edit-checklist', 'model', 'checklistActionState.ts');
 const PAGE = join(SRC, 'pages', 'note-view', 'ui', 'NoteViewPage.tsx');
+const INCOMING = join(SRC, 'shared', 'lib', 'content', 'tail', 'incoming.ts');
 
 function walk(directory: string): string[] {
   const files: string[] = [];
@@ -208,7 +215,10 @@ describe('модель и экран: число клиентов — пропс
 
   it('модель решает доступность перестановки, а не разметка', () => {
     expect(codeOf(read(EDITOR_STATE))).toContain('canReorder');
-    expect(codeOf(read(EDITOR_STATE))).toContain('canMoveUp: editability.editable && noPeers');
+    // E10-S4: доступность строки теперь умножается и на отсутствие коллизии,
+    // поэтому выражение читает локальное `editable` (схема ∧ нет коллизии), а не
+    // `editability.editable` напрямую. Ожидание переписано вместе с кодом.
+    expect(codeOf(read(EDITOR_STATE))).toContain('canMoveUp: editable && noPeers');
     expect(codeOf(read(ACTION_STATE))).toContain('editor.canReorder');
   });
 
@@ -217,6 +227,69 @@ describe('модель и экран: число клиентов — пропс
 
     expect(code).toContain('checklistReorderReason');
     expect(code).not.toContain('другой участник');
+  });
+});
+
+/*
+ * Коллизия входящего апдейта (E10-S4, AC4, AC5; AD-39, AD-43, AD-44).
+ *
+ * Страж тот же по природе: правило «причина показывается существующей полосой,
+ * `testID` объявлен в словаре, поле эфемерно» нарушается не исключением, а тихой
+ * привычкой — «впишу строку прямо в разметку» или «сохраню код в базу, чтобы не
+ * терять». Рендерера нет, поэтому проверяется разметка, а хранилище — сканом.
+ */
+describe('коллизия входящего апдейта: словарь, поле и границы (E10-S4, AC4, AC5)', () => {
+  it('`testID` полосы объявлен в словаре страницы, а не литералом в разметке', () => {
+    const code = codeOf(read(PAGE));
+
+    // Ровно одно объявление — в словаре `CHECKLIST_ACTION_TEST_IDS`.
+    expect(code.split("'note-view-checklist-collision'").length - 1).toBe(1);
+    expect(code).toContain('collision: ');
+    // Разметка получает значение из словаря и текст из решения, а не литерал.
+    expect(code).toContain('CHECKLIST_ACTION_TEST_IDS.collision');
+    expect(code).toContain('view.checklistCollisionText');
+    expect(code).not.toContain('документе повторяется идентификатор');
+  });
+
+  it('поле коллизии эфемерно: в хранилище и миграциях его нет', () => {
+    expect(filesWith(sources(join(SRC, 'shared', 'lib', 'storage')), 'checklistCollision')).toEqual([]);
+    expect(
+      filesWith(sources(join(SRC, 'shared', 'lib', 'storage')), 'checklistCollisionCode'),
+    ).toEqual([]);
+  });
+
+  it('код причины на экране совпадает со словарём читателя (AD-38)', () => {
+    // Экран не импортирует `shared/lib` (AD-50), поэтому код продублирован
+    // литералом. Этот тест и есть связка: переименование кода в контентном слое
+    // обязано сломать его, а не тихо отправить пользователя в общий текст.
+    expect(describeChecklistCollision(CHECKLIST_ERROR_CODES.duplicateItemId)).toBe(
+      CHECKLIST_COLLISION_TEXTS.duplicate,
+    );
+    for (const code of [
+      CHECKLIST_ERROR_CODES.unsupportedItem,
+      CHECKLIST_ERROR_CODES.unsupportedText,
+      'DOCUMENT_SCHEMA_INVALID',
+    ]) {
+      expect(describeChecklistCollision(code)).toBe(CHECKLIST_COLLISION_TEXTS.fallback);
+    }
+  });
+
+  it('форма читается на входящем пути до записи в tail, а не после', () => {
+    const code = codeOf(read(INCOMING));
+
+    expect(code).toContain('readChecklistItems');
+    // Отказ по форме стоит до первого `appendUpdate` и до `Y.applyUpdate`.
+    const form = code.indexOf('readDocumentSchemaRefusal(');
+    const append = code.indexOf('appendUpdate(db.driver');
+    const apply = code.indexOf('Y.applyUpdate(input.doc');
+
+    expect(form).toBeGreaterThan(-1);
+    expect(append).toBeGreaterThan(-1);
+    expect(apply).toBeGreaterThan(-1);
+    expect(form).toBeLessThan(append);
+    expect(form).toBeLessThan(apply);
+    // Входящий путь не логирует контент (AD-39).
+    expect(code).not.toContain('console.');
   });
 });
 

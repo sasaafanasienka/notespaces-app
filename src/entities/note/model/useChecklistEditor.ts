@@ -71,6 +71,14 @@ export interface UseChecklistEditorOptions {
    * причина приходит из словаря действий (AC2).
    */
   readonly peerCount?: number;
+  /**
+   * Код коллизии входящего апдейта (E10-S4, AC4, AC5; AD-43).
+   *
+   * Берётся из снимка сессии (`NoteSessionView.checklistCollisionCode`), а не
+   * считается здесь: решение об отказе принял контентный слой. Заданный код
+   * делает экран read-only (строки остаются видны), отсутствие — поведение E9.
+   */
+  readonly collisionCode?: string | null;
 }
 
 /** Результат хука: готовое состояние экрана и действия над пунктами (AC2–AC4). */
@@ -130,6 +138,7 @@ export function createChecklistEditor(
   checkMode: ChecklistCheckMode = 'document',
   pendingSend = false,
   peerCount = 0,
+  collisionCode: string | null = null,
 ): ChecklistEditorResult {
   const state = resolveChecklistEditorState({
     noteType,
@@ -142,6 +151,9 @@ export function createChecklistEditor(
     // Число чужих клиентов — факт снимка сессии (E10-S3, AC2): модель умножает на
     // него доступность перестановки, политику не переписывая.
     peerCount,
+    // Коллизия входящего апдейта (E10-S4, AC4): тот же способ — готовый факт
+    // снимка, а не второй расчёт доступности.
+    collisionCode,
     read: document === null ? null : document.readItems(checkMode),
   });
 
@@ -191,10 +203,17 @@ export function createChecklistEditor(
  * пункты могли измениться, и не читает живой документ в обход снимка (AD-41).
  */
 export function useChecklistEditor(options: UseChecklistEditorOptions): ChecklistEditorResult {
-  const { document, noteType, checkMode = 'document', pendingSend = false, peerCount = 0 } = options;
+  const {
+    document,
+    noteType,
+    checkMode = 'document',
+    pendingSend = false,
+    peerCount = 0,
+    collisionCode = null,
+  } = options;
 
   return useMemo(
-    () => createChecklistEditor(document, noteType, checkMode, pendingSend, peerCount),
-    [document, noteType, checkMode, pendingSend, peerCount],
+    () => createChecklistEditor(document, noteType, checkMode, pendingSend, peerCount, collisionCode),
+    [document, noteType, checkMode, pendingSend, peerCount, collisionCode],
   );
 }

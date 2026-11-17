@@ -158,6 +158,14 @@ export interface NoteViewInput {
    * параграф с курсором, в read-only — надпись «Заметка пуста» (UX-DR4, UX-DR5).
    */
   readonly hasBlocks: boolean;
+  /**
+   * Код коллизии входящего апдейта; `null` — коллизии нет (E10-S4, AC4).
+   *
+   * Причина пришла из снимка сессии (`entities/note`), а текст для неё даёт
+   * словарь этого модуля (`describeChecklistCollision`): страница не пишет
+   * литерал и не выдумывает второй текст. Читается только у вида `checklist`.
+   */
+  readonly checklistCollisionCode: string | null;
 }
 
 /** Решение экрана: что рисовать и что из этого следует (AC2, AC3, AC5). */
@@ -193,6 +201,16 @@ export interface NoteView {
    */
   readonly readOnlyText: string | null;
   /**
+   * Текст причины коллизии входящего апдейта; `null` — коллизии нет (E10-S4, AC4).
+   *
+   * Живёт только у вида `checklist`: это не поломка схемы и не предел документа, а
+   * приостановленная совместная правка. Текст приходит из словаря причины этого
+   * модуля (`describeChecklistCollision`), а не из литерала в разметке; полоса у
+   * него своя — `note-view-checklist-collision`, поэтому `readOnlyText` не
+   * подменяется.
+   */
+  readonly checklistCollisionText: string | null;
+  /**
    * Показывать ли надпись «Заметка пуста» (UX-DR4, UX-DR5).
    *
    * Пустой документ в правке — не надпись, а пустой параграф с курсором внутри
@@ -216,6 +234,33 @@ const UNAVAILABLE_REASON_TEXT: Readonly<Record<NoteSessionUnavailableReason, str
   EVICTED: 'контент вытеснен с устройства по бюджету',
   NOTE_DELETED: 'заметка удалена на сервере',
 };
+
+/**
+ * Тексты причины коллизии входящего апдейта (E10-S4, AC4; AD-38, AD-43).
+ *
+ * Один словарь на состояние: точный текст у названного кода (дубликат `id`) и
+ * общий — у остальных нарушений формы v1. Второй набор на каждый код
+ * `CHECKLIST_ERROR_CODES` был бы вторым словарём текстов при одном и том же
+ * состоянии экрана, а литерал в JSX — третьим.
+ */
+export const CHECKLIST_COLLISION_TEXTS = {
+  duplicate:
+    'Правка не принята: в документе повторяется идентификатор пункта — пока только чтение',
+  fallback: 'Правка не принята: документ не прошёл проверку формы — пока только чтение',
+} as const;
+
+/**
+ * Текст причины коллизии по её коду (E10-S4, AC4).
+ *
+ * Неизвестный код не маппится в известный (AD-38): он уже назван отказом, и
+ * объяснение у него одно — «документ не прошёл проверку формы». Возвращается
+ * всегда непустая строка: пустая полоса была бы дырой в вёрстке.
+ */
+export function describeChecklistCollision(code: string): string {
+  return code === 'CHECKLIST_DUPLICATE_ITEM_ID'
+    ? CHECKLIST_COLLISION_TEXTS.duplicate
+    : CHECKLIST_COLLISION_TEXTS.fallback;
+}
 
 /** Причина недоступности человеческим языком; неизвестная — без подстановки. */
 export function describeUnavailableReason(reason: NoteSessionUnavailableReason): string {
@@ -275,6 +320,7 @@ export function resolveNoteView(input: NoteViewInput): NoteView {
     errorText: null,
     documentLimitText: null,
     readOnlyText: null,
+    checklistCollisionText: null,
     showEmptyNote: false,
   } as const;
 
@@ -328,6 +374,13 @@ export function resolveNoteView(input: NoteViewInput): NoteView {
           input.checklistReadOnlyReason === 'SCHEMA_UNSUPPORTED'
             ? describeUnavailableReason('SCHEMA_UNSUPPORTED')
             : null,
+        // Коллизия входящего апдейта (E10-S4, AC4): та же полоса read-only, но со
+        // своим `testID` и текстом из словаря причины. Вид остаётся `checklist`,
+        // строки пунктов — на месте: read-only не значит «пусто».
+        checklistCollisionText:
+          input.checklistCollisionCode === null
+            ? null
+            : describeChecklistCollision(input.checklistCollisionCode),
         // «Заметка пуста» — текст тела, а у чек-листа своё состояние
         // «Пунктов пока нет» с действием (AC1): второй пустой экран не нужен.
         showEmptyNote: false,

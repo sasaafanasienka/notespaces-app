@@ -115,7 +115,7 @@ export interface ChecklistEditorState {
   readonly counts: ChecklistEditorCounts;
   /** Пустой чек-лист: состояние «Добавить пункт», а не ошибка (AC1). */
   readonly empty: boolean;
-  /** Правка пунктов доступна (схема известна и чтение прошло, AC5). */
+  /** Правка пунктов доступна: схема известна, чтение прошло и коллизии нет (AC5; E10-S4). */
   readonly editable: boolean;
   /** Почему правка выключена; `null` — доступна (AD-43). */
   readonly readOnlyReason: NoteEditabilityReason | null;
@@ -165,6 +165,15 @@ export interface ChecklistEditorState {
    * уходят только счётчики, которые действительно посчитаны).
    */
   readonly pendingSend: boolean;
+  /**
+   * Код коллизии документа; `null` — коллизии нет (E10-S4, AC4, AC5; AD-43).
+   *
+   * Пока код не `null`, экран read-only: входящая правка отвергнута по форме, и
+   * продолжать писать в расходящийся документ нельзя. Строки при этом остаются в
+   * `rows` — read-only не значит «пусто»; доступность решает `editable` и
+   * `can*`, а не разметка. Поле приходит из снимка сессии, модель его не выводит.
+   */
+  readonly collisionCode: string | null;
 }
 
 /** Вход решения: тип заметки, версия схемы и результат чтения (AC1, AC5). */
@@ -201,6 +210,14 @@ export interface ChecklistEditorStateInput {
    * awareness — свойство соединения, а не документа (AD-33).
    */
   readonly peerCount?: number;
+  /**
+   * Код коллизии документа (E10-S4, AC4, AC5).
+   *
+   * Необязателен и по умолчанию `null` — поведение E9: доступность решает схема и
+   * позиция. Заданный код выключает правку целиком (`editable` и все `can*`), но
+   * строки остаются: документ клиента валиден, отвергнут входящий апдейт.
+   */
+  readonly collisionCode?: string | null;
 }
 
 /** Счётчики по строкам: число пунктов и число отмеченных. */
@@ -237,7 +254,11 @@ export function resolveChecklistEditorState(
   // Переключатель пишет `checked` только там, где документ авторитетен: в режиме
   // overlay экран заметки не имеет выбранного дня, и запись в документ была бы
   // вторым источником правды, который контракт игнорирует (AD-20, AD-49).
-  const canToggle = editability.editable && checkMode === 'document';
+  // С E10-S4 он выключается и активной коллизией: read-only — это ни одного
+  // действия, а не «все, кроме отметки».
+  const collisionCode = input.collisionCode ?? null;
+  const editable = editability.editable && collisionCode === null;
+  const canToggle = editable && checkMode === 'document';
 
   // Флаг «ещё не передано» — готовый факт из сессии (E9-S5, AC1): модель не
   // считает строки хвоста и не читает базу. Без него поведение S2–S4.
@@ -271,6 +292,7 @@ export function resolveChecklistEditorState(
       refusalText: null,
       checkMode,
       pendingSend,
+      collisionCode,
       ...noActions,
     };
   }
@@ -290,6 +312,7 @@ export function resolveChecklistEditorState(
       refusalText: input.read.code,
       checkMode,
       pendingSend,
+      collisionCode,
       ...noActions,
     };
   }
@@ -304,9 +327,10 @@ export function resolveChecklistEditorState(
     // Доступность перестановки — решение модели, а не `disabled`-логика в
     // разметке (E9-S3, AC5): первый пункт не поднимается, последний не опускается.
     // С E10-S3 оба условия умножаются на политику варианта A: пока сессия видит
-    // другого клиента, переставлять нельзя ни один пункт (AC2).
-    canMoveUp: editability.editable && noPeers && position > 0,
-    canMoveDown: editability.editable && noPeers && position < itemCount - 1,
+    // другого клиента, переставлять нельзя ни один пункт (AC2). С E10-S4 — и на
+    // отсутствие коллизии входящего апдейта.
+    canMoveUp: editable && noPeers && position > 0,
+    canMoveDown: editable && noPeers && position < itemCount - 1,
     nextChecked: !item.checked,
   }));
 
@@ -315,18 +339,19 @@ export function resolveChecklistEditorState(
     rows,
     counts: countsOf(rows),
     empty: rows.length === 0,
-    editable: editability.editable,
+    editable,
     readOnlyReason: editability.reason,
     refusalCode: null,
     refusalText: null,
     checkMode,
     pendingSend,
-    canAdd: editability.editable,
-    canEditText: editability.editable,
-    canRemove: editability.editable,
+    collisionCode,
+    canAdd: editable,
+    canEditText: editable,
+    canRemove: editable,
     canToggle,
     // Общий запрет перестановки при видимом соседе (E10-S3, AC2): не зависит от
     // числа строк, поэтому отдельный boolean, а не вывод из `rows`.
-    canReorder: editability.editable && noPeers,
+    canReorder: editable && noPeers,
   };
 }

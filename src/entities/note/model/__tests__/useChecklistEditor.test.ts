@@ -121,6 +121,20 @@ interface Harness {
    * двери, поэтому тест проверяет именно сигнал, а не сохранённый флаг.
    */
   setPeers(peers: number): void;
+  /**
+   * Доставляет входящий апдейт так, как это сделал бы движок (E10-S4).
+   *
+   * Байты — маркер: `receiveUpdate` подменён портом теста, а проверяется исход
+   * отказа и его следствия в сессии, документе и базе.
+   */
+  emitRemote(): Promise<void>;
+  /**
+   * Доставляет число чужих клиентов так, как это сделал бы движок (E10-S4).
+   *
+   * Обновляет и снимок `getAwareness()`: «клиент ушёл» приходит одним событием, и
+   * сессия обязана снять коллизию тем же сигналом (AC6).
+   */
+  emitPeers(peers: number): void;
 }
 
 interface HarnessOptions {
@@ -132,6 +146,11 @@ interface HarnessOptions {
   readonly scheduleKind?: string | null;
   /** Сколько чужих клиентов видит снимок awareness (E10-S3): по умолчанию 0. */
   readonly peers?: number;
+  /**
+   * Исход приёма входящего апдейта (E10-S4): по умолчанию `undefined` — сессия
+   * ничего не публикует, поведение E9.
+   */
+  readonly receiveResult?: () => unknown;
 }
 
 async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
@@ -157,6 +176,11 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
   // Снимок «чужих клиентов»: ровно то, что отдаёт `handle.getAwareness()` движка
   // (E10-S3). Своего клиента в снимке нет по определению (E10-S2).
   let peers = options.peers ?? 0;
+  // Порт входящего апдейта: тест доставляет кадр так, как это сделал бы движок,
+  // и подменяет только исход приёма (E10-S4).
+  let deliver: ((bytes: Uint8Array, meta: { kind: 'update'; generation: number }) => void) | null =
+    null;
+  let deliverPeers: ((peers: number) => void) | null = null;
   const note = {
     ...NOTE,
     noteType: options.noteType ?? 'CHECKLIST',
@@ -167,37 +191,45 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
     readNote: async () => note,
     readAvailability: async () => ({ state: 'loaded', reason: null }),
     openDocument: async () => doc,
-    receiveUpdate: async () => undefined,
+    receiveUpdate: async () => options.receiveResult?.() ?? undefined,
     recordDurableStateVector: () => undefined,
     commitLocalUpdate: async () => ({ seq: 1, sent: false }),
     // Настоящая дверь записи: та же, что в приложении, с тестовой базой.
     commitChecklistMutation: (input) =>
       commitChecklistMutation(input, { openDatabase: async () => ({ driver: db.driver }) }),
     realtime: {
-      open: (input) => ({
-        userId: input.userId,
-        noteId: input.noteId,
-        epoch: input.getEpoch(),
-        generation: GENERATION,
-        getStatus: () => ({ status: 'connected', attempt: 0, nextDelayMs: null, lastError: null }),
-        subscribeStatus: () => () => undefined,
-        statusListenerCount: 0,
-        getAwareness: () =>
-          new Map(
-            Array.from({ length: peers }, (_, index) => [
-              index + 1,
-              { clock: 1, state: {} as Readonly<Record<string, unknown>> },
-            ] as const),
-          ),
-        // E10-S2: новый метод интерфейса RealtimeHandle; заглушка обязана его
-        // реализовать — иначе TypeScript не примет handle.
-        subscribeAwareness: () => () => undefined,
-        sendUpdate: (update: Uint8Array) => {
-          sends.push(update);
+      open: (input) => {
+        deliver = input.onUpdate;
 
-          return options.sendResult?.() ?? true;
-        },
-      }),
+        return {
+          userId: input.userId,
+          noteId: input.noteId,
+          epoch: input.getEpoch(),
+          generation: GENERATION,
+          getStatus: () => ({ status: 'connected', attempt: 0, nextDelayMs: null, lastError: null }),
+          subscribeStatus: () => () => undefined,
+          statusListenerCount: 0,
+          getAwareness: () =>
+            new Map(
+              Array.from({ length: peers }, (_, index) => [
+                index + 1,
+                { clock: 1, state: {} as Readonly<Record<string, unknown>> },
+              ] as const),
+            ),
+          // E10-S2: новый метод интерфейса RealtimeHandle; заглушка обязана его
+          // реализовать — иначе TypeScript не примет handle.
+          subscribeAwareness: (listener) => {
+            deliverPeers = listener;
+
+            return () => undefined;
+          },
+          sendUpdate: (update: Uint8Array) => {
+            sends.push(update);
+
+            return options.sendResult?.() ?? true;
+          },
+        };
+      },
       close: () => undefined,
     },
     ticketProvider: {
@@ -226,6 +258,14 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
     sends,
     setPeers(next: number) {
       peers = next;
+    },
+    async emitRemote() {
+      deliver?.(new Uint8Array([1]), { kind: 'update', generation: GENERATION });
+      await controller.settle();
+    },
+    emitPeers(next: number) {
+      peers = next;
+      deliverPeers?.(next);
     },
     port: () => {
       const port = controller.readChecklistDocument();
@@ -1081,5 +1121,167 @@ describe('E10-S3: guard перестановки на порту (AC2, AC3, AC6)
     expect(result).toEqual({ ok: false, code: 'SESSION_CLOSED' });
     expect(harness.sends).toHaveLength(0);
     expect(documentBytes(harness.doc)).toEqual(before);
+  });
+});
+
+/*
+ * Коллизия входящего апдейта на порту (E10-S4, AC4, AC5; AD-27, AD-38, AD-43).
+ *
+ * Документ клиента валиден — отвергнут чужой апдейт. Поэтому проверяется, что
+ * экран read-only, но строки видны, а обе правки отвергаются кодом коллизии до
+ * двери: ни строки `yjs_updates`, ни кадра, ни байта изменения.
+ */
+describe('E10-S4: коллизия входящего апдейта на порту (AC4, AC5)', () => {
+  let harness: Harness | undefined;
+
+  /** Отказ по форме так, как его отдаёт `receiveRemoteUpdate` (AD-38). */
+  function schemaRefusal(code = 'CHECKLIST_DUPLICATE_ITEM_ID') {
+    return {
+      applied: false as const,
+      rejected: true as const,
+      reason: 'DOCUMENT_SCHEMA_INVALID' as const,
+      code,
+    };
+  }
+
+  beforeEach(() => {
+    resetFenceForTests();
+  });
+
+  afterEach(async () => {
+    resetFenceForTests();
+    harness?.controller.dispose();
+    await harness?.db.close();
+    harness = undefined;
+  });
+
+  it('отказ по форме: экран read-only, строки видимы, правка и перестановка без следа', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([
+        { id: ITEM_A, text: 'хлеб' },
+        { id: ITEM_B, text: 'молоко' },
+      ]),
+      receiveResult: () => schemaRefusal(),
+    });
+
+    await harness.emitRemote();
+
+    const collision = harness.controller.getView().checklistCollisionCode;
+
+    expect(collision).toBe('CHECKLIST_DUPLICATE_ITEM_ID');
+
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false, 0, collision);
+
+    // Строки остаются в порядке документа: read-only не значит «пусто».
+    expect(editor.state.kind).toBe('items');
+    expect(editor.state.rows.map((row) => row.id)).toEqual([ITEM_A, ITEM_B]);
+    expect(editor.state.empty).toBe(false);
+    expect(editor.state.canAdd).toBe(false);
+    expect(editor.state.canEditText).toBe(false);
+    expect(editor.state.canRemove).toBe(false);
+    expect(editor.state.canToggle).toBe(false);
+    expect(editor.state.canReorder).toBe(false);
+    expect(editor.state.rows.every((row) => !row.canMoveUp && !row.canMoveDown)).toBe(true);
+
+    const before = documentBytes(harness.doc);
+
+    // Одна ветка на все правки: код коллизии, а не «документ вне схемы».
+    expect(await editor.addItem()).toEqual({ ok: false, code: 'CHECKLIST_DUPLICATE_ITEM_ID' });
+    expect(await editor.setItemText(ITEM_A, 'другой')).toEqual({
+      ok: false,
+      code: 'CHECKLIST_DUPLICATE_ITEM_ID',
+    });
+    expect(await editor.removeItem(ITEM_B)).toEqual({
+      ok: false,
+      code: 'CHECKLIST_DUPLICATE_ITEM_ID',
+    });
+    expect(await editor.moveUp(ITEM_B)).toEqual({
+      ok: false,
+      code: 'CHECKLIST_DUPLICATE_ITEM_ID',
+    });
+
+    // Следствия отказа: ноль строк, ноль кадров, документ байт-в-байт прежний.
+    expect(await tailRows(harness.db)).toHaveLength(0);
+    expect(harness.sends).toHaveLength(0);
+    expect(documentBytes(harness.doc)).toEqual(before);
+    expect(liveIds(harness.doc)).toEqual([ITEM_A, ITEM_B]);
+    // Коллизия не снимается отказом правки.
+    expect(harness.controller.getView().checklistCollisionCode).toBe(
+      'CHECKLIST_DUPLICATE_ITEM_ID',
+    );
+  });
+
+  it('клиент ушёл — коллизия снята, перестановка снова даёт ровно одну строку (AC6)', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([{ id: ITEM_A, text: 'хлеб' }, { id: ITEM_B, text: 'молоко' }]),
+      receiveResult: () => schemaRefusal(),
+    });
+
+    await harness.emitRemote();
+    // Коллизия публикуется и запирает правку на настоящей двери.
+    expect(harness.controller.getView().checklistCollisionCode).toBe(
+      'CHECKLIST_DUPLICATE_ITEM_ID',
+    );
+    expect(
+      await createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false, 0, 'CHECKLIST_DUPLICATE_ITEM_ID').moveUp(ITEM_B),
+    ).toEqual({ ok: false, code: 'CHECKLIST_DUPLICATE_ITEM_ID' });
+
+    // Второго клиента больше не видно: сигнал пуст — коллизия снимается, и та же
+    // перестановка проходит одной строкой и одним кадром.
+    harness.emitPeers(0);
+    expect(harness.controller.getView().checklistCollisionCode).toBeNull();
+
+    const editor = createChecklistEditor(
+      harness.port(),
+      'CHECKLIST',
+      'document',
+      false,
+      0,
+      harness.controller.getView().checklistCollisionCode,
+    );
+
+    expect(editor.state.canReorder).toBe(true);
+
+    const moved = await editor.moveUp(ITEM_B);
+
+    expect(moved.ok).toBe(true);
+    expect(await tailRows(harness.db)).toHaveLength(1);
+    expect(harness.sends).toHaveLength(1);
+    expect(liveIds(harness.doc)).toEqual([ITEM_B, ITEM_A]);
+  });
+
+  it('чистый входящий апдейт снимает коллизию, правка снова даёт строку (AC6)', async () => {
+    let next: unknown = schemaRefusal();
+    harness = await createHarness({
+      doc: documentWithItems([{ id: ITEM_A, text: 'хлеб' }, { id: ITEM_B, text: 'молоко' }]),
+      receiveResult: () => next,
+    });
+
+    await harness.emitRemote();
+    expect(harness.controller.getView().checklistCollisionCode).toBe(
+      'CHECKLIST_DUPLICATE_ITEM_ID',
+    );
+
+    next = { applied: true, seq: 1 };
+    await harness.emitRemote();
+    expect(harness.controller.getView().checklistCollisionCode).toBeNull();
+
+    const editor = createChecklistEditor(
+      harness.port(),
+      'CHECKLIST',
+      'document',
+      false,
+      0,
+      harness.controller.getView().checklistCollisionCode,
+    );
+
+    expect(editor.state.canAdd).toBe(true);
+
+    const added = await editor.addItem();
+
+    expect(added.ok).toBe(true);
+    expect(await tailRows(harness.db)).toHaveLength(1);
+    expect(harness.sends).toHaveLength(1);
+    expect(liveIds(harness.doc)).toHaveLength(3);
   });
 });

@@ -68,6 +68,14 @@ const CHECKLIST_ACTION_TEST_IDS = {
   moveUp: 'note-checklist-item-move-up',
   moveDown: 'note-checklist-item-move-down',
   toggle: 'note-checklist-item-toggle',
+  /**
+   * Полоса причины коллизии входящего апдейта (E10-S4, AC4).
+   *
+   * Новый `testID` — потому что это другое состояние, чем read-only по схеме:
+   * документ клиента валиден, приостановлен обмен. Объявление здесь, а не
+   * литералом в разметке: слова страницы живут в одном месте.
+   */
+  collision: 'note-view-checklist-collision',
 } as const;
 
 export type NoteViewPageProps = {
@@ -132,6 +140,9 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
     // Сколько чужих клиентов видит сессия (E10-S3, AC2): факт снимка, а не
     // измерение страницы. Модель умножает на него доступность перестановки.
     peerCount: note.checklistPeers,
+    // Коллизия входящего апдейта (E10-S4, AC4): тот же способ — факт снимка;
+    // модель выключает правку, строки остаются видимыми.
+    collisionCode: note.checklistCollisionCode,
   });
 
   /**
@@ -162,6 +173,7 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
     // передаёт решение дальше, она не читает `meta` и не выводит режим сама.
     noteType: note.noteType,
     checklistReadOnlyReason: note.checklistReadOnlyReason,
+    checklistCollisionCode: note.checklistCollisionCode,
     hasBlocks: note.blocks.length > 0,
   });
 
@@ -267,6 +279,19 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
             <NoteViewStripes
               documentLimitText={view.documentLimitText}
               readOnlyText={view.readOnlyText}
+              /*
+                Коллизия входящего апдейта (E10-S4, AC4): та же полоса, свой
+                `testID` из словаря страницы и текст из решения. Строки пунктов
+                остаются ниже: read-only не значит «пусто».
+              */
+              collision={
+                view.checklistCollisionText === null
+                  ? null
+                  : {
+                      text: view.checklistCollisionText,
+                      testID: CHECKLIST_ACTION_TEST_IDS.collision,
+                    }
+              }
             />
             {view.showTitle ? <NoteTitle title={note.title} /> : null}
             <ChecklistEditor
@@ -433,9 +458,18 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
 function NoteViewStripes({
   documentLimitText,
   readOnlyText,
+  collision,
 }: {
   readonly documentLimitText: string | null;
   readonly readOnlyText: string | null;
+  /**
+   * Полоса коллизии входящего апдейта (E10-S4, AC4): текст и `testID` вместе.
+   *
+   * Пара, а не два независимых пропса: полоса без текста и текст без `testID` —
+   * два способа показать одно состояние дважды. Остальные виды чек-листа и
+   * `TEXT`-контент её не передают.
+   */
+  readonly collision?: { readonly text: string; readonly testID: string } | null;
 }) {
   return (
     <>
@@ -464,6 +498,20 @@ function NoteViewStripes({
         >
           <Text variant="caption" tone="muted">
             {readOnlyText}
+          </Text>
+        </Box>
+      )}
+      {collision === undefined || collision === null ? null : (
+        <Box
+          padding="sm"
+          gap="sm"
+          radius="md"
+          border="subtle"
+          background="surface"
+          testID={collision.testID}
+        >
+          <Text variant="caption" tone="muted">
+            {collision.text}
           </Text>
         </Box>
       )}

@@ -38,6 +38,19 @@
  * изменения в `Y.Doc`: отказ типизирован (`DOCUMENT_TOO_LARGE` с `limitBytes`), а
  * не «применили и не сохранили».
  *
+ * Форма документа после апдейта (E10-S4, AC1, AC2; AD-43, AD-44). Тот же клон, на
+ * котором считался размер, читается существующим читателем пунктов: если после
+ * апдейта два живых пункта имеют один `id`, элемент получил неизвестное поле или
+ * `text` перестал быть `Y.Text`, апдейт отвергается **целиком** — типизированный
+ * `rejected` с `reason: 'DOCUMENT_SCHEMA_INVALID'` и `code` из словаря читателя.
+ * Это не карантин: байты понятны, документ после них не проходит схему v1, и
+ * строки в tail'е не появляется вовсе (ни чистой, ни карантинной). `Y.Doc` остаётся
+ * байт-в-байт прежним, `notes.title` не пересчитывается, документ не «чинится»
+ * (AD-43). Проверка стоит до записи и до применения — иначе отказ оставил бы в
+ * хвосте неприменимую строку либо потребовал отката уже изменённого документа
+ * (AD-5, AD-34). Второго пути правки это не добавляет: локальные правки идут
+ * дверью записи, а не сюда.
+ *
  * Проверка не атомарна относительно самого документа: два параллельных вызова
  * для одной заметки могут оба увидеть «влезает» и вместе превысить лимит.
  * Вызывающий обязан сериализовать приёмы для одной заметки — в приложении это
@@ -56,7 +69,8 @@ import { PROTOCOL_LIMITS } from '../../../../protocol/limits';
 import { ProtocolFrameError } from '../../../../protocol/protocolError';
 import { openAppDatabase, type Db } from '../../storage';
 import { ContentError } from '../bootstrap';
-import { measureDocumentWithUpdate } from '../document/measure';
+import { ChecklistReadError, readChecklistItems, type ChecklistErrorCode } from '../checklist/read';
+import { copyDocumentWithUpdate, measureDocumentCopy } from '../document/measure';
 import { getTitleWriter, type TitleWriter } from '../title/titleWriter';
 import { appendUpdate, quarantine } from './tailRepository';
 import type { TailQuarantineReason } from './types';
@@ -87,17 +101,36 @@ export interface ReceiveRemoteUpdateOptions {
 }
 
 /**
- * Итог приёма: применённый апдейт, сохранённый карантин или отказ по лимиту
- * (AC4, AC5; E3-S7 AC3).
+ * Код отказа входящего апдейта по форме документа (E10-S4, AC1, AC2; AD-38).
+ *
+ * Ровно существующий словарь читателя чек-листа (`CHECKLIST_ERROR_CODES`): дубликат
+ * `id`, неизвестное поле, строковый `text` — это уже названные причины, и второй
+ * словарь разошёлся бы с первым молча. `DOCUMENT_SCHEMA_INVALID` добавляется
+ * только для того, что читатель формы не может назвать кодом (корень `items`,
+ * созданный другим типом Yjs): контрактный `DOCUMENT_SCHEMA_INVALID` — это и есть
+ * ответ «пост-апдейтный документ не той формы».
+ */
+export type IncomingDocumentRefusalCode = ChecklistErrorCode | 'DOCUMENT_SCHEMA_INVALID';
+
+/**
+ * Итог приёма: применённый апдейт, сохранённый карантин, отказ по пределу
+ * документа или отказ по форме документа (AC4, AC5; E3-S7 AC3; E10-S4 AC1–AC3).
  *
  * `reason` есть только у карантина и не хранится в строке: причина — диагностика
  * вызова, а не состояние таблицы (AC1 фиксирует колонки).
  *
- * `rejected` — третий исход, которого не было в S4: апдейт формально корректен и
- * относится к текущей generation, но документ после него стал бы больше
+ * `rejected: DOCUMENT_TOO_LARGE` — апдейт формально корректен и относится к текущей
+ * generation, но документ после него стал бы больше
  * `maxEncodedDocumentBytes`. Такой апдейт **не персистится** (строки, которую
  * нельзя применить, в tail'е не появляется) и не применяется; `limitBytes` и
  * `documentBytes` — типизированная причина отказа для вызывающего (AC3).
+ *
+ * `rejected: DOCUMENT_SCHEMA_INVALID` — второй типизированный отказ (E10-S4):
+ * документ после апдейта не проходит схему v1, то есть `id` перестал быть
+ * уникальным или элемент перестал быть контрактным. Это не карантин: байты
+ * понятны, а форма отвергнута целиком, поэтому строки нет вообще (ни чистой, ни
+ * карантинной), `Y.Doc` байт-в-байт прежний, `titleWriter.schedule` не вызван.
+ * `code` несёт конкретную причину формы.
  */
 export type ReceiveRemoteUpdateResult =
   | { readonly applied: true; readonly seq: number }
@@ -115,6 +148,13 @@ export type ReceiveRemoteUpdateResult =
       readonly limitBytes: number;
       /** Размер документа, каким он стал бы после применения апдейта. */
       readonly documentBytes: number;
+    }
+  | {
+      readonly applied: false;
+      readonly rejected: true;
+      readonly reason: 'DOCUMENT_SCHEMA_INVALID';
+      /** Причина формы из словаря читателя чек-листа (AD-38). */
+      readonly code: IncomingDocumentRefusalCode;
     };
 
 /**
@@ -203,9 +243,14 @@ export async function receiveRemoteUpdate(
   // применения к настоящему документу. Иначе «отвергнуть» означало бы либо
   // оставить в БД строку, которую нельзя применить, либо откатывать уже
   // изменённый `Y.Doc` — а состояние обязано остаться прежним.
-  const documentBytes = measureDocumentWithUpdate(input.doc, update);
+  //
+  // С E10-S4 тот же клон отвечает и на второй вопрос: проходит ли документ схему
+  // v1 после апдейта. Порядок — размер, затем форма: существующее ожидание
+  // «документ сверх предела → DOCUMENT_TOO_LARGE с limitBytes» не переписывается,
+  // а форма читается только у апдейта, который по размеру прошёл.
+  const candidate = copyDocumentWithUpdate(input.doc, update);
 
-  if (documentBytes === null) {
+  if (candidate === null) {
     // Конверт корректен, а байты апдейта — нет: оставить строку чистой значило
     // бы навсегда сломать открытие заметки (её применили бы снова и снова).
     // Строка сохраняется карантинной: это ровно тот случай, когда «содержимое
@@ -221,13 +266,54 @@ export async function receiveRemoteUpdate(
     };
   }
 
-  if (documentBytes > PROTOCOL_LIMITS.maxEncodedDocumentBytes) {
+  let documentBytes: number | null = null;
+
+  try {
+    documentBytes = measureDocumentCopy(candidate);
+
+    if (documentBytes > PROTOCOL_LIMITS.maxEncodedDocumentBytes) {
+      return {
+        applied: false,
+        rejected: true,
+        reason: 'DOCUMENT_TOO_LARGE',
+        limitBytes: PROTOCOL_LIMITS.maxEncodedDocumentBytes,
+        documentBytes,
+      };
+    }
+
+    // Форма документа после апдейта (E10-S4, AC1, AC2; AD-43, AD-44). Стоит до
+    // записи и до применения: отказ не оставляет ни строки (и ни карантина — это
+    // не «непонятные байты», а отвергнутая форма), ни изменения документа, ни
+    // пересчёта заголовка. Проверка — существующий читатель чек-листа, второго
+    // описания формы нет.
+    const refusal = readDocumentSchemaRefusal(candidate);
+
+    if (refusal !== null) {
+      return {
+        applied: false,
+        rejected: true,
+        reason: 'DOCUMENT_SCHEMA_INVALID',
+        code: refusal,
+      };
+    }
+  } catch {
+    // Копия применилась, но не кодируется — тот же исход, что и нечитаемые байты:
+    // строка сохраняется карантинной, документ не тронут (поведение E3-S7). Здесь
+    // это страховка: кодирование уже применённого клона падать не должно, но
+    // «непредставимый» исход обязан остаться типизированным, а не исключением.
+    documentBytes = null;
+  } finally {
+    candidate.destroy();
+  }
+
+  if (documentBytes === null) {
+    const seq = await appendQuarantined(db, input, update, 'SCHEMA_UNSUPPORTED');
+
     return {
       applied: false,
-      rejected: true,
-      reason: 'DOCUMENT_TOO_LARGE',
-      limitBytes: PROTOCOL_LIMITS.maxEncodedDocumentBytes,
-      documentBytes,
+      quarantined: true,
+      seq,
+      reason: 'SCHEMA_UNSUPPORTED',
     };
   }
 
@@ -270,6 +356,34 @@ export async function receiveRemoteUpdate(
   (options.titleWriter ?? getTitleWriter()).schedule(input.noteId, input.doc);
 
   return { applied: true, seq };
+}
+
+/**
+ * Проходит ли документ-копия схему v1 после апдейта (E10-S4, AC1, AC2; AD-43).
+ *
+ * Читатель — существующий `readChecklistItems`: он же отвергает дубликат `id`,
+ * неизвестное поле и строковый `text` на экране и в двери записи, поэтому второго
+ * описания формы элемента не появляется (AD-38). Пустой или отсутствующий корень
+ * `items` — «пунктов нет», а не отказ: у `TEXT`-документа его и не должно быть.
+ *
+ * `null` — документ по форме. Код читателя отдаётся как есть (`ChecklistReadError`),
+ * а всё остальное — корень `items`, созданный другим типом Yjs, который Yjs не
+ * даёт прочитать, — это тот же документ вне схемы v1, поэтому один код:
+ * `DOCUMENT_SCHEMA_INVALID`. Документ при этом не «чинится» (AD-43): функция
+ * только читает копию, а копия уничтожается вызывающим.
+ */
+function readDocumentSchemaRefusal(doc: Y.Doc): IncomingDocumentRefusalCode | null {
+  try {
+    readChecklistItems(doc);
+
+    return null;
+  } catch (error) {
+    if (error instanceof ChecklistReadError) {
+      return error.code;
+    }
+
+    return 'DOCUMENT_SCHEMA_INVALID';
+  }
 }
 
 async function appendQuarantined(

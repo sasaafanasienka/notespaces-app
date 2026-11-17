@@ -323,3 +323,63 @@ describe('resolveChecklistEditorState: политика варианта A (E10-
     expect(state.counts).toEqual({ items: 3, checked: 1 });
   });
 });
+
+/*
+ * E10-S4: коллизия входящего апдейта (AC4, AC5; AD-38, AD-43). Документ клиента
+ * валиден — отвергнут чужой апдейт, поэтому строки остаются, а правка выключена
+ * целиком: read-only значит «ни одного действия», а не «кроме отметки».
+ */
+describe('resolveChecklistEditorState: коллизия входящего апдейта (E10-S4, AC4, AC5)', () => {
+  const COLLISION = 'CHECKLIST_DUPLICATE_ITEM_ID';
+
+  it('выключает все действия, но строки остаются видимыми', () => {
+    const state = resolveChecklistEditorState(input({ collisionCode: COLLISION }));
+
+    expect(state.kind).toBe('items');
+    expect(state.collisionCode).toBe(COLLISION);
+    expect(state.editable).toBe(false);
+    expect(state.canAdd).toBe(false);
+    expect(state.canEditText).toBe(false);
+    expect(state.canRemove).toBe(false);
+    expect(state.canToggle).toBe(false);
+    expect(state.canReorder).toBe(false);
+    expect(state.rows.every((row) => !row.canMoveUp && !row.canMoveDown)).toBe(true);
+    // Пустое состояние не подменяется: пункты не исчезают из-за отказа.
+    expect(state.rows.map((row) => row.id)).toEqual([ITEM_A.id, ITEM_B.id, ITEM_C.id]);
+    expect(state.counts).toEqual({ items: 3, checked: 1 });
+    expect(state.empty).toBe(false);
+    // Причина схемы не подменяется: коллизия — не read-only по схеме.
+    expect(state.readOnlyReason).toBeNull();
+    expect(state.refusalCode).toBeNull();
+  });
+
+  it('снятие кода возвращает действия без ручного сброса (AC6)', () => {
+    const blocked = resolveChecklistEditorState(input({ collisionCode: COLLISION }));
+    const released = resolveChecklistEditorState(input({ collisionCode: null }));
+
+    expect(blocked.editable).toBe(false);
+    expect(released.collisionCode).toBeNull();
+    expect(released.editable).toBe(true);
+    expect(released.canAdd).toBe(true);
+    expect(released.canReorder).toBe(true);
+    expect(released.rows[1]?.canMoveUp).toBe(true);
+  });
+
+  it('без поля поведение E9: `collisionCode` — null, правка доступна', () => {
+    const state = resolveChecklistEditorState(input());
+
+    expect(state.collisionCode).toBeNull();
+    expect(state.editable).toBe(true);
+  });
+
+  it('коллизия не включает действия и на read-only по схеме', () => {
+    const state = resolveChecklistEditorState(
+      input({ schemaVersion: 2, collisionCode: COLLISION }),
+    );
+
+    expect(state.editable).toBe(false);
+    expect(state.readOnlyReason).toBe('SCHEMA_UNSUPPORTED');
+    expect(state.canAdd).toBe(false);
+    expect(state.canReorder).toBe(false);
+  });
+});

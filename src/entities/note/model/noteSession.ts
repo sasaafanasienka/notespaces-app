@@ -41,6 +41,7 @@
 import * as Y from 'yjs';
 
 import {
+  CHECKLIST_ERROR_CODES,
   EDITOR_MIRROR_ORIGIN,
   ChecklistSchemaError,
   ContentError,
@@ -52,6 +53,7 @@ import {
   resolveChecklistEditability,
   resolveNoteEditability,
   resolveNoteTitle,
+  type ChecklistErrorCode,
   type ChecklistMutation,
   type ChecklistMutationRefusalCode,
   type CommitChecklistMutationResult,
@@ -235,6 +237,22 @@ export type NoteChecklistMutationResult =
       readonly documentBytes?: number;
     };
 
+/**
+ * Код коллизии документа (E10-S4, AC4; AD-38).
+ *
+ * Ровно словарь читателя чек-листа плюс контрактный `DOCUMENT_SCHEMA_INVALID`:
+ * это те коды, которыми входящий путь называет отвергнутую форму. Второго
+ * словаря нет — код приходит из контентного слоя как есть.
+ */
+export type NoteSessionChecklistCollisionCode = ChecklistErrorCode | 'DOCUMENT_SCHEMA_INVALID';
+
+/** Известен ли код: только словарь читателя и контрактный отказ формы (AD-38). */
+const CHECKLIST_COLLISION_CODES: readonly string[] = Object.values(CHECKLIST_ERROR_CODES);
+
+function isChecklistCollisionCode(code: string): code is NoteSessionChecklistCollisionCode {
+  return CHECKLIST_COLLISION_CODES.includes(code) || code === 'DOCUMENT_SCHEMA_INVALID';
+}
+
 /** Вход записи пунктов: контроллер сам знает `noteId`, поколение и документ. */
 export interface NoteSessionChecklistCommit {
   readonly noteId: string;
@@ -295,6 +313,10 @@ export interface NoteSessionChecklistDocument {
    * Отказ типизирован кодом и не оставляет ни строки `yjs_updates`, ни кадра, а
    * документ остаётся байт-в-байт прежним. Заголовок не пересчитывается: его
    * правило и единственный писатель — S4.
+   *
+   * При активной коллизии входящего апдейта (E10-S4, AC5) правка отвергается
+   * **до** двери кодом коллизии: свой документ валиден, но обмен приостановлен, и
+   * второй правки в расходящийся документ не появляется.
    */
   applyChecklistMutation(mutation: ChecklistMutation): Promise<NoteChecklistMutationResult>;
   /**
@@ -310,7 +332,8 @@ export interface NoteSessionChecklistDocument {
    * `DOCUMENT_SCHEMA_INVALID`, `CHECKLIST_MOVE_OUT_OF_BOUNDS`,
    * `CHECKLIST_UNSUPPORTED_ITEM`, `SESSION_CLOSED`; успех — одна строка
    * `yjs_updates` и один кадр существующим `send` (durable-before-send не
-   * переставлен).
+   * переставлен). При активной коллизии входящего апдейта (E10-S4, AC5) —
+   * отказ её кодом до двери.
    */
   reorderChecklistItem(itemId: string, toIndex: number): Promise<NoteChecklistMutationResult>;
 }
@@ -452,6 +475,21 @@ export interface NoteSessionView {
    * `:515`).
    */
   readonly checklistPeers: number;
+  /**
+   * Код коллизии документа; `null` — коллизии нет (E10-S4, AC4–AC6; AD-43).
+   *
+   * Значение — «входящий апдейт отвергнут по форме, наша копия документа осталась
+   * прежней». Пока код не `null`, правка пунктов приостановлена: чужая правка не
+   * применилась, и продолжать писать в документ, который вторая сторона считает
+   * другим, значило бы углублять расхождение. Строки пунктов при этом видны —
+   * read-only не значит «пусто».
+   *
+   * Снимается тремя названными путями: сигнал awareness пуст (`checklistPeers`
+   * стало `0`), пришёл входящий апдейт, который применяется чисто, или сессия
+   * закрыта (вместе с документом). Поле эфемерное: в SQLite не пишется (AD-41), в
+   * логи не попадает (AD-39).
+   */
+  readonly checklistCollisionCode: NoteSessionChecklistCollisionCode | null;
 }
 
 /** Исходное состояние: заметка ещё не открыта. Ссылка стабильна. */
@@ -476,6 +514,7 @@ export const INITIAL_NOTE_SESSION_VIEW: NoteSessionView = {
   accessRevoked: false,
   pendingSend: false,
   checklistPeers: 0,
+  checklistCollisionCode: null,
 };
 
 /** Заметка глазами экрана: только то, что нужно открытию (AD-26). */
@@ -759,6 +798,40 @@ function readDocumentLimit(result: unknown): NoteSessionDocumentLimit | null | u
 }
 
 /**
+ * Читает исход приёма апдейта в объёме коллизии (E10-S4, AC4–AC6; AD-38, AD-43).
+ *
+ * `deps.receiveUpdate` типизирован как `Promise<unknown>`: очередь не обязана
+ * знать форму контентного слоя (AD-50), а мок теста может вернуть что угодно.
+ * Поэтому отказ распознаётся по контракту `DOCUMENT_SCHEMA_INVALID`, а код
+ * принимается только из существующего словаря; неизвестный код не превращается в
+ * известный, а заменяется контрактной причиной, которую этот исход и называет.
+ *
+ * Три исхода, как у предела: отказ по форме ставит код, успешное применение его
+ * снимает (`null` — пришёл чистый апдейт), а карантин и пустой ответ не трогают
+ * (`undefined`): карантин — не «применено» и не «документ плох по форме».
+ */
+function readChecklistCollision(
+  result: unknown,
+): NoteSessionChecklistCollisionCode | null | undefined {
+  if (typeof result !== 'object' || result === null) return undefined;
+
+  const candidate = result as {
+    readonly applied?: unknown;
+    readonly rejected?: unknown;
+    readonly reason?: unknown;
+    readonly code?: unknown;
+  };
+
+  if (candidate.rejected === true && candidate.reason === 'DOCUMENT_SCHEMA_INVALID') {
+    return typeof candidate.code === 'string' && isChecklistCollisionCode(candidate.code)
+      ? candidate.code
+      : 'DOCUMENT_SCHEMA_INVALID';
+  }
+
+  return candidate.applied === true ? null : undefined;
+}
+
+/**
  * Читает исход отправки локального коммита (E9-S5, AC1; AD-5).
  *
  * `deps.commitLocalUpdate` типизирован как `Promise<unknown>`: очередь не обязана
@@ -872,7 +945,8 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
       next.connectionCode === view.connectionCode &&
       next.accessRevoked === view.accessRevoked &&
       next.pendingSend === view.pendingSend &&
-      next.checklistPeers === view.checklistPeers
+      next.checklistPeers === view.checklistPeers &&
+      next.checklistCollisionCode === view.checklistCollisionCode
     ) {
       return;
     }
@@ -1032,6 +1106,15 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
           if (documentLimit !== undefined) {
             publishFor(session, { documentLimit });
           }
+
+          // Коллизия формы (E10-S4, AC4, AC6): отказ по форме публикует код,
+          // чистый апдейт его снимает. Карантин не трогает ни то, ни другое —
+          // он не «применено» и не «документ отвергнут по форме».
+          const collision = readChecklistCollision(result);
+
+          if (collision !== undefined) {
+            publishFor(session, { checklistCollisionCode: collision });
+          }
         });
       },
       onDurableStateVector: (bytes: Uint8Array, meta: RealtimeGenerationMeta) => {
@@ -1069,7 +1152,15 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
     // `openRealtime` по той же паре возвращает тот же handle.
     if (session.unsubscribeAwareness === null) {
       session.unsubscribeAwareness = handle.subscribeAwareness((peers: number) => {
-        publishFor(session, { checklistPeers: peers });
+        publishFor(session, {
+          checklistPeers: peers,
+          // «Другого клиента больше не видно» — названное правило снятия коллизии
+          // (E10-S4, AC6): сигнал пуст, правка снова доступна. Пока клиент виден,
+          // код остаётся: чужая правка всё ещё не применена, и второй писатель в
+          // заметке есть. Это не «забыли сбросить», а единственное условие снятия
+          // по сигналу (второе — чистый входящий апдейт).
+          ...(peers > 0 ? {} : { checklistCollisionCode: null }),
+        });
       });
     }
 
@@ -1349,8 +1440,10 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
     // Число видимых клиентов — свойство соединения: закрыли сессию — ноль
     // (E10-S2, AC5). Сброс явный, а не «следствие новой сессии»: экран не
     // должен показывать чужих клиентов после закрытия заметки. При `dispose`
-    // публиковать некому — контроллер уже снят с экрана.
-    if (!disposed) publish({ checklistPeers: 0 });
+    // публиковать некому — контроллер уже снят с экрана. Коллизия — тоже
+    // свойство сессии: без документа и сигнала её нечем подтвердить, поэтому она
+    // снимается тем же закрытием (E10-S4, AC6).
+    if (!disposed) publish({ checklistPeers: 0, checklistCollisionCode: null });
 
     if (session.userId !== null) {
       deps.realtime.close({ userId: session.userId, noteId: session.noteId });
@@ -1651,6 +1744,18 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
           // уже не «применена и не сохранена», а просто не правка (AD-36).
           if (session.closing || active !== session || deps.getEpoch() !== session.epoch) {
             return { ok: false, code: 'SESSION_CLOSED' };
+          }
+
+          // Коллизия входящего апдейта (E10-S4, AC5): пока чужая правка отвергнута
+          // по форме, собственный документ и документ второй стороны разошлись.
+          // Правка приостановлена до снятия сигнала, и дверь не зовётся вовсе —
+          // поэтому ни строки `yjs_updates`, ни кадра, ни байта изменения. Код
+          // отказа — код коллизии (AD-38), а не «документ вне схемы»: свой
+          // документ как раз валиден, приостановлен обмен.
+          const collision = view.checklistCollisionCode;
+
+          if (collision !== null) {
+            return { ok: false, code: collision };
           }
 
           const input = build();

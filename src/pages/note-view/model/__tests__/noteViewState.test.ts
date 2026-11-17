@@ -15,9 +15,11 @@ import type { RealtimeConnectionStatus } from '@/entities/note';
 import { PROTOCOL_LIMITS } from '../../../../protocol/limits';
 
 import {
+  CHECKLIST_COLLISION_TEXTS,
   NOTE_CONNECTION_LABELS,
   NOTE_CONNECTION_TEST_IDS,
   NOTE_VIEW_MIN_SKELETONS,
+  describeChecklistCollision,
   describeDocumentLimit,
   describeUnavailableReason,
   formatByteCount,
@@ -79,6 +81,9 @@ function input(overrides: Partial<NoteViewInput> = {}): NoteViewInput {
     // `checklist` выбирается по типу заметки, а не по догадке страницы.
     noteType: 'TEXT',
     checklistReadOnlyReason: null,
+    // E10-S4: код коллизии входящего апдейта — обязательный вход вида чек-листа.
+    // По умолчанию коллизии нет; новые ожидания живут в отдельной группе ниже.
+    checklistCollisionCode: null,
     hasBlocks: true,
     ...overrides,
   };
@@ -591,5 +596,58 @@ describe('resolveNoteView: чек-лист (E9-S2, AC1, AC5)', () => {
 
     expect(view.kind).toBe('loading');
     expect(view.skeletonCount).toBeGreaterThanOrEqual(NOTE_VIEW_MIN_SKELETONS);
+  });
+});
+
+/*
+ * Коллизия входящего апдейта (E10-S4, AC4; AD-38, AD-43). Вид остаётся
+ * `checklist`: это не второй экран и не поломка схемы, а приостановленная
+ * совместная правка. Текст причины даёт словарь модели экрана, поэтому ожидания
+ * строятся из словаря, а не из литералов.
+ */
+describe('resolveNoteView: коллизия входящего апдейта (E10-S4, AC4)', () => {
+  it('чек-лист получает причину из словаря, вид и полоса read-only не подменяются', () => {
+    const view = resolveNoteView(
+      input({
+        noteType: 'CHECKLIST',
+        hasBlocks: false,
+        checklistCollisionCode: 'CHECKLIST_DUPLICATE_ITEM_ID',
+      }),
+    );
+
+    expect(view.kind).toBe('checklist');
+    expect(view.checklistCollisionText).toBe(
+      describeChecklistCollision('CHECKLIST_DUPLICATE_ITEM_ID'),
+    );
+    // Один точный код и общий fallback: второй текст не заводится.
+    expect(view.checklistCollisionText).toBe(CHECKLIST_COLLISION_TEXTS.duplicate);
+    // Коллизия — не read-only по схеме: у неё своя полоса и свой `testID`.
+    expect(view.readOnlyText).toBeNull();
+    expect(view.documentLimitText).toBeNull();
+    expect(view.showEmptyNote).toBe(false);
+    expect(view.canRetry).toBe(false);
+  });
+
+  it('прочие коды коллизии дают общий текст, а не пустую строку', () => {
+    const view = resolveNoteView(
+      input({
+        noteType: 'CHECKLIST',
+        checklistCollisionCode: 'CHECKLIST_UNSUPPORTED_TEXT',
+      }),
+    );
+
+    expect(view.checklistCollisionText).toBe(CHECKLIST_COLLISION_TEXTS.fallback);
+    expect((view.checklistCollisionText ?? '').trim().length).toBeGreaterThan(0);
+  });
+
+  it('без кода причины нет, и `TEXT`-заметка её не показывает', () => {
+    expect(resolveNoteView(input({ noteType: 'CHECKLIST' })).checklistCollisionText).toBeNull();
+
+    const text = resolveNoteView(
+      input({ noteType: 'TEXT', checklistCollisionCode: 'CHECKLIST_DUPLICATE_ITEM_ID' }),
+    );
+
+    expect(text.kind).toBe('content');
+    expect(text.checklistCollisionText).toBeNull();
   });
 });

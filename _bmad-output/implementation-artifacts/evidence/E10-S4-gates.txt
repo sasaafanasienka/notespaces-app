@@ -1,0 +1,106 @@
+# E10-S4 — гейты, стражи и числа (2026-11-17, Windows, Node v22.23.4, PowerShell 5.1)
+
+Стенд тот же, что § `[E6]`–`[E10-S3]`: Node `v22.23.4`, `yjs 13.6.33`, `y-protocols 1.0.7`, настоящая SQLite
+(`openTestDatabase`), настоящий `Y.Doc`; сети в тестах нет (`src/test/setup.ts` бросает `fetch` и `WebSocket`),
+рендерера нет. База сравнения — `58c2b01253a0618e4a0a4d4239b11e46b5544490`, рабочее дерево на старте было чистым
+(`git status --porcelain` пуст). Продуктовых файлов изменено семь:
+`shared/lib/content/{document/measure.ts,tail/incoming.ts}`,
+`entities/note/model/{noteSession,checklistEditorState,useChecklistEditor}.ts`,
+`pages/note-view/{model/noteViewState.ts,ui/NoteViewPage.tsx}`. Тестовых файлов изменено восемь; новых файлов
+тестов нет.
+
+## Гейты (все exit 0)
+
+```text
+npx tsc --noEmit
+→ exit 0, без вывода.
+
+npx oxlint
+→ Found 0 warnings and 0 errors. Finished in 146ms on 587 files with 97 rules using 20 threads.
+
+npx steiger ./src
+→ √ No problems found!
+
+npx vitest run
+→ 234 файла / 3238 тестов, exit 0 (baseline E10-S3: 234 / 3210; +28 тестов, число файлов не изменилось).
+
+npm run ci
+→ tsc + oxlint + steiger + vitest, exit 0 (тот же прогон: 234 / 3238).
+```
+
+Точечные прогоны:
+
+```text
+npx vitest run src/shared/lib/content/tail      → 8 файлов / 60 тестов, exit 0 (+5 в quarantine.test.ts)
+npx vitest run src/entities/note/model          → 21 файл / 309 тестов, exit 0 (baseline E10-S3: 296; +13)
+npx vitest run src/pages/note-view              → 2 файла / 44 теста, exit 0 (+3)
+npx vitest run src/features/edit-checklist      → 1 файл / 22 теста, exit 0 (+2)
+npx vitest run src/test/contract                → 6 файлов / 51 тест, exit 0 (+1 в yjsSchemaFixtures.test.ts)
+npx vitest run src/test/__tests__               → 21 файл / 277 тестов, exit 0 (+4 в collaborationPolicy.test.ts)
+```
+
+## Стражи «Проверки» стори
+
+```text
+Select-String -Path src\shared\lib\content\tail\incoming.ts -Pattern "appendUpdate|applyUpdate|schedule"
+→ 322  seq = await appendUpdate(db.driver, {
+  339  Y.applyUpdate(input.doc, update);
+  356  (options.titleWriter ?? getTitleWriter()).schedule(input.noteId, input.doc);
+  396  return await appendUpdate(db.driver, {            (карантинная ветка, отдельная функция)
+Проверка формы (`readDocumentSchemaRefusal`) стоит до всех трёх: её вызов — в блоке «размер → форма», до 322.
+Это утверждается тестом на счётчики (`collaborationPolicy.test.ts`: индекс `readDocumentSchemaRefusal(` меньше
+индексов `appendUpdate(db.driver` и `Y.applyUpdate(input.doc`), а не глазами.
+```
+
+```text
+Get-ChildItem -Recurse src\shared\lib\content -Include *.ts | Select-String -Pattern "CHECKLIST_DUPLICATE_ITEM_ID"
+→ checklist/item.ts:54   duplicateItemId: 'CHECKLIST_DUPLICATE_ITEM_ID',   (единственный словарь)
+  checklist/write.ts:365 комментарий о контрактном эквиваленте (не код)
+  tail/__tests__/quarantine.test.ts:613  утверждение теста «это и есть контрактный код»
+Второго словаря и второй проверки формы нет: входящий путь зовёт `readChecklistItems`.
+```
+
+```text
+Get-ChildItem -Recurse src\pages\note-view -Include *.tsx,*.ts |
+  Select-String -Pattern "note-view-checklist-collision|checklistCollisionCode"
+→ ui/NoteViewPage.tsx:78   collision: 'note-view-checklist-collision',      (объявление в словаре страницы)
+  ui/NoteViewPage.tsx:145  collisionCode: note.checklistCollisionCode,      (проводка в модель)
+  ui/NoteViewPage.tsx:176  checklistCollisionCode: note.checklistCollisionCode,
+  model/noteViewState.ts:168,381,383                                        (вход и текст из словаря)
+  model/__tests__/noteViewState.test.ts:86,614,635,647                      (ожидания)
+Литерала текста причины в разметке нет — страж `collaborationPolicy.test.ts` это проверяет.
+```
+
+```text
+git diff --stat -- contracts _bmad-output/planning-artifacts/architecture src/shared/api/transport.ts
+  src/protocol package.json editor-web scripts
+→ пусто.
+
+git status --porcelain contracts _bmad-output/planning-artifacts/architecture src/shared/api/transport.ts
+  src/protocol package.json editor-web scripts
+→ пусто.
+
+git diff --stat -- src/shared/lib/content/tail/outgoing.ts
+→ пусто.
+```
+
+`ARCHITECTURE-SPINE.md` в корне репозитория отсутствует (названо в задании); спина проверена по настоящему пути
+`_bmad-output/planning-artifacts/architecture/architecture-notespaces-app-2026-11-11/` — без diff.
+
+Схема — v7, миграций нет, `SESSION_SCOPED_TABLES` — те же восемь таблиц (не тронуты). Новых зависимостей нет
+(`package.json` без diff). Порядок AD-30 не тронут: ни одного изменения в `sync/`, число push/pull не менялось,
+`tail/outgoing.ts` без diff. Awareness не появился ни в SQLite, ни в логах: в хранилище и миграциях нет
+`checklistCollision` (страж), в изменённых файлах нет `console.` (страж).
+
+## Числа стори
+
+| Что | Значение |
+|---|---|
+| Новых тестов | 28 (входящий путь 5, трасса `yjsSchema` 1, сессия 6, порт 3, модель экрана 4, вид экрана 3, срез действий 2, статический страж 4) |
+| Новых тестовых файлов | 0 |
+| Продуктовых файлов изменено | 7 |
+| Полное кодирование документа на входящий кадр | 1 (было 1: размер и форма считаются по одной копии) |
+| Следствия отказа по форме | 0 строк `yjs_updates`, 0 карантинных строк, 0 байт изменения `Y.encodeStateAsUpdate`, 0 вызовов `titleWriter.schedule` |
+| Следствия локальной правки при коллизии | `{ok:false, code}` до двери: 0 строк, 0 кадров, 0 байт; коллизия не снимается |
+| Пути снятия коллизии | 2 сигнала (`checklistPeers` 1 → 0; чистый входящий апдейт) + закрытие сессии; ни ручного сброса, ни таймера |
+| Коды коллизии | только словарь `CHECKLIST_ERROR_CODES` + контрактный `DOCUMENT_SCHEMA_INVALID`; второго словаря нет |

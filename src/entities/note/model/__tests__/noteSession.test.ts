@@ -2457,3 +2457,255 @@ describe('createNoteSession: порт перестановки отдаёт сн
     expect(commits[0]?.reorder).toEqual({ peerCount: 0 });
   });
 });
+
+/*
+ * Коллизия входящего апдейта (E10-S4, AC4–AC6; AD-5, AD-27, AD-34, AD-38, AD-43).
+ *
+ * Сессия не решает, валиден ли документ: решение принял контентный слой и вернул
+ * типизированный исход. Здесь проверяется то, что принадлежит сессии — публикация
+ * кода, два названных пути снятия (пустой awareness и чистый апдейт) и отказ
+ * локальной правки до двери, без строки и без кадра.
+ */
+describe('createNoteSession: коллизия входящего апдейта (E10-S4, AC4–AC6)', () => {
+  const ITEM_A = '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
+
+  /** Отказ по форме так, как его отдаёт `receiveRemoteUpdate` (AD-38). */
+  function schemaRefusal(code = 'CHECKLIST_DUPLICATE_ITEM_ID') {
+    return {
+      applied: false as const,
+      rejected: true as const,
+      reason: 'DOCUMENT_SCHEMA_INVALID' as const,
+      code,
+    };
+  }
+
+  function checklistNote(): NoteSessionNote {
+    return { noteId: 'n1', noteType: 'CHECKLIST', generation: 1 };
+  }
+
+  it('публикует код отказа и снимает его чистым входящим апдейтом (AC4, AC6)', async () => {
+    let next: unknown = schemaRefusal();
+    const harness = createHarness({
+      doc: makeChecklistDocumentWithItems(['хлеб', 'молоко']),
+      note: checklistNote(),
+      overrides: { receiveUpdate: async () => next },
+    });
+
+    await harness.controller.activate(activation());
+    expect(harness.controller.getView().checklistCollisionCode).toBeNull();
+
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([1]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+
+    expect(harness.controller.getView().checklistCollisionCode).toBe(
+      'CHECKLIST_DUPLICATE_ITEM_ID',
+    );
+    // Документ и строки не отобраны: read-only не значит «пусто».
+    expect(harness.controller.getView().phase).toBe('ready');
+    expect(harness.controller.getView().documentLimit).toBeNull();
+    expect(harness.controller.getView().error).toBeNull();
+
+    // Карантин — не «применено» и не «форма плоха»: код остаётся.
+    next = { applied: false, quarantined: true, seq: 2, reason: 'GENERATION_MISMATCH' };
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([2]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+    expect(harness.controller.getView().checklistCollisionCode).toBe(
+      'CHECKLIST_DUPLICATE_ITEM_ID',
+    );
+
+    // Чистый апдейт снимает коллизию тем же исходом (AC6) — и не только при пустом
+    // awareness: показывать read-only, когда документ уже принял чужую правку
+    // целиком, значило бы врать о состоянии.
+    harness.realtime.emitAwareness(1);
+    expect(harness.controller.getView().checklistCollisionCode).toBe(
+      'CHECKLIST_DUPLICATE_ITEM_ID',
+    );
+
+    next = { applied: true, seq: 3 };
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([3]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+    expect(harness.controller.getView().checklistCollisionCode).toBeNull();
+  });
+
+  it('код берётся из словаря, а безымянный отказ формы остаётся контрактным (AD-38)', async () => {
+    let next: unknown = {
+      applied: false,
+      rejected: true,
+      reason: 'DOCUMENT_SCHEMA_INVALID',
+      code: 'CHECKLIST_FUTURE_CODE',
+    };
+    const harness = createHarness({
+      doc: makeChecklistDocumentWithItems(['хлеб']),
+      note: checklistNote(),
+      overrides: { receiveUpdate: async () => next },
+    });
+
+    await harness.controller.activate(activation());
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([1]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+
+    // Неизвестное не превращается в известное и не оставляет экран редактируемым.
+    expect(harness.controller.getView().checklistCollisionCode).toBe(
+      'DOCUMENT_SCHEMA_INVALID',
+    );
+
+    next = {
+      applied: false,
+      rejected: true,
+      reason: 'DOCUMENT_SCHEMA_INVALID',
+      code: 'CHECKLIST_UNSUPPORTED_TEXT',
+    };
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([2]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+    expect(harness.controller.getView().checklistCollisionCode).toBe(
+      'CHECKLIST_UNSUPPORTED_TEXT',
+    );
+  });
+
+  it('снимается, когда другого клиента больше не видно, и живёт, пока он виден (AC6)', async () => {
+    const harness = createHarness({
+      doc: makeChecklistDocumentWithItems(['хлеб']),
+      note: checklistNote(),
+      overrides: { receiveUpdate: async () => schemaRefusal() },
+    });
+
+    await harness.controller.activate(activation());
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([1]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+    expect(harness.controller.getView().checklistCollisionCode).not.toBeNull();
+
+    // Второй клиент появился в awareness: коллизия остаётся, пока он виден.
+    harness.realtime.emitAwareness(1);
+    expect(harness.controller.getView().checklistPeers).toBe(1);
+    expect(harness.controller.getView().checklistCollisionCode).toBe(
+      'CHECKLIST_DUPLICATE_ITEM_ID',
+    );
+
+    // Он ушёл: сигнал пуст — коллизия снята без ручного сброса.
+    harness.realtime.emitAwareness(0);
+    expect(harness.controller.getView().checklistCollisionCode).toBeNull();
+  });
+
+  it('закрытие сессии снимает и коллизию, и снимок клиентов (AC6)', async () => {
+    const harness = createHarness({
+      doc: makeChecklistDocumentWithItems(['хлеб']),
+      note: checklistNote(),
+      overrides: { receiveUpdate: async () => schemaRefusal() },
+    });
+
+    await harness.controller.activate(activation());
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([1]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+    expect(harness.controller.getView().checklistCollisionCode).not.toBeNull();
+
+    harness.controller.deactivate();
+
+    expect(harness.controller.getView().checklistCollisionCode).toBeNull();
+    expect(harness.controller.getView().checklistPeers).toBe(0);
+  });
+
+  it('отказ по форме не снимает причину предела: потребитель DOCUMENT_TOO_LARGE не ломается (AC3)', async () => {
+    let next: unknown = {
+      applied: false,
+      rejected: true,
+      reason: 'DOCUMENT_TOO_LARGE',
+      limitBytes: PROTOCOL_LIMITS.maxEncodedDocumentBytes,
+      documentBytes: PROTOCOL_LIMITS.maxEncodedDocumentBytes + 1,
+    };
+    const harness = createHarness({
+      doc: makeChecklistDocumentWithItems(['хлеб']),
+      note: checklistNote(),
+      overrides: { receiveUpdate: async () => next },
+    });
+
+    await harness.controller.activate(activation());
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([1]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+    expect(harness.controller.getView().documentLimit).not.toBeNull();
+
+    // Вторая ветка отказа того же исхода: коллизия ставится, а предел остаётся —
+    // новый исход не «приклеен» к старой причине и не отменяет её.
+    next = schemaRefusal();
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([2]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+
+    expect(harness.controller.getView().documentLimit).toEqual({
+      reason: 'DOCUMENT_TOO_LARGE',
+      limitBytes: PROTOCOL_LIMITS.maxEncodedDocumentBytes,
+    });
+    expect(harness.controller.getView().checklistCollisionCode).toBe(
+      'CHECKLIST_DUPLICATE_ITEM_ID',
+    );
+  });
+
+  it('локальная правка и перестановка отвергаются кодом коллизии, дверь не зовётся (AC5)', async () => {
+    const commits: NoteSessionChecklistCommit[] = [];
+    const harness = createHarness({
+      doc: makeChecklistDocumentWithItems(['хлеб', 'молоко']),
+      note: checklistNote(),
+      overrides: {
+        receiveUpdate: async () => schemaRefusal(),
+        commitChecklistMutation: async (input) => {
+          commits.push(input);
+
+          return { ok: true, seq: commits.length, sent: true, itemIds: [], itemCount: 0, bytes: 1 };
+        },
+      },
+    });
+
+    await harness.controller.activate(activation());
+    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([1]), {
+      kind: 'update',
+      generation: 1,
+    });
+    await harness.controller.settle();
+
+    const port = harness.controller.readChecklistDocument();
+
+    if (port === null) throw new Error('checklist port is missing');
+
+    // Обе правки — один и тот же отказ до двери: ни строки, ни кадра, ни байта.
+    expect(await port.applyChecklistMutation(() => undefined)).toEqual({
+      ok: false,
+      code: 'CHECKLIST_DUPLICATE_ITEM_ID',
+    });
+    expect(await port.reorderChecklistItem(ITEM_A, 1)).toEqual({
+      ok: false,
+      code: 'CHECKLIST_DUPLICATE_ITEM_ID',
+    });
+    expect(commits).toEqual([]);
+    // Коллизия не снимается отказом, снимок клиентов не тронут.
+    expect(harness.controller.getView().checklistCollisionCode).toBe(
+      'CHECKLIST_DUPLICATE_ITEM_ID',
+    );
+    // Свой документ валиден: пункты на месте, порядок прежний.
+    expect(port.readItems().ok).toBe(true);
+  });
+});

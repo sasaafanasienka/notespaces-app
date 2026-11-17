@@ -19,12 +19,14 @@
 import { beforeEach, afterEach, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 
+import { encodeSyncUpdate } from '@/protocol/sync';
 import {
   CHECKLIST_ERROR_CODES,
   ChecklistReadError,
   commitChecklistMutation,
   insertItem,
   readChecklistItems,
+  receiveRemoteUpdate,
   setTitleWriter,
   type TitleWriter,
 } from '@/shared/lib/content';
@@ -460,5 +462,128 @@ describe('yjsSchema: исполнение на пути записи (AC5; AD-44
     } finally {
       doc.destroy();
     }
+  });
+});
+
+/*
+ * Трасса дубликата `id` на **входящем** пути (E10-S4, AC1, AC7; AD-5, AD-34,
+ * AD-43, AD-44).
+ *
+ * До этой стори трасса исполнялась только на чтении и на записи: можно было
+ * доказать, что документ с дубликатом отвергается, но не то, что апдейт, который
+ * такой документ создаёт, не доезжает до `yjs_updates` и до живого `Y.Doc`.
+ * Здесь байты фикстуры — общий предок двух клиентов, а дельта второго клиента —
+ * настоящий `sync-v1` апдейт, который несёт второй живой пункт с тем же ULID.
+ */
+describe('yjsSchema: трасса дубликата id на входящем пути (E10-S4, AC7; AD-44)', () => {
+  const NOTE_ID = 'note-e10-s4-conformance';
+  const WORKSPACE_ID = 'workspace-e10-s4-conformance';
+  const GENERATION = 3;
+
+  let db: Db | undefined;
+
+  afterEach(async () => {
+    await db?.close();
+    db = undefined;
+  });
+
+  async function openDatabase(): Promise<Db> {
+    db = await openTestDatabase();
+
+    await insertMany(db.driver, [
+      {
+        id: NOTE_ID,
+        workspaceId: WORKSPACE_ID,
+        title: null,
+        type: 'CHECKLIST',
+        lifecycle: 'READY',
+        noteGeneration: GENERATION,
+        version: 1,
+        rawJson: JSON.stringify({ id: NOTE_ID, type: 'CHECKLIST' }),
+        updatedAt: '2026-11-17T00:00:00.000Z',
+      },
+    ]);
+
+    return db;
+  }
+
+  /** Записывающий писатель заголовка: тест доказывает, что `schedule` не зван. */
+  function recordingTitleWriter(
+    scheduled: Array<{ readonly noteId: string; readonly doc: Y.Doc }>,
+  ): TitleWriter {
+    return {
+      schedule(noteId, doc) {
+        scheduled.push({ noteId, doc });
+      },
+      flush: async () => undefined,
+      dispose: () => undefined,
+    };
+  }
+
+  async function tailRowCount(database: Db): Promise<number> {
+    const rows = await database.driver.getAll<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM yjs_updates',
+    );
+
+    return Number(rows[0]?.total ?? 0);
+  }
+
+  it('отказ, атомарность и неизменный документ — на пиновых байтах фикстуры (AC1, AC7)', async () => {
+    const database = await openDatabase();
+    const fixture = checklistFixture();
+    const baseBytes = hexToBytes(fixture.updateHex);
+    const duplicateId = DUPLICATE_CHECKLIST_ITEM_TRACE.duplicateItemId;
+
+    // Локальный клиент: база фикстуры плюс один живой пункт с трассовым ULID.
+    const doc = new Y.Doc();
+
+    Y.applyUpdate(doc, baseBytes);
+    materializeDocumentRoots(doc, 'CHECKLIST');
+    addItem(doc, { id: duplicateId, text: 'first' });
+
+    // Второй клиент: та же база, но пункт пересоздан — так выглядит слияние двух
+    // перестановок одного пункта. В апдейт попадает только его вставка.
+    const remote = new Y.Doc();
+
+    Y.applyUpdate(remote, baseBytes);
+    materializeDocumentRoots(remote, 'CHECKLIST');
+    addItem(remote, { id: duplicateId, text: 'second' });
+
+    const update = Y.encodeStateAsUpdate(remote, Y.encodeStateVector(doc));
+
+    remote.destroy();
+
+    const before = documentBytes(doc);
+    const scheduled: Array<{ readonly noteId: string; readonly doc: Y.Doc }> = [];
+
+    const result = await receiveRemoteUpdate(
+      {
+        noteId: NOTE_ID,
+        generation: GENERATION,
+        update: encodeSyncUpdate(update),
+        doc,
+      },
+      {
+        openDatabase: async () => ({ driver: database.driver }),
+        titleWriter: recordingTitleWriter(scheduled),
+      },
+    );
+
+    // Эквивалент контрактного `DOCUMENT_SCHEMA_INVALID` — код клиента (AD-38).
+    expect(result).toEqual({
+      applied: false,
+      rejected: true,
+      reason: 'DOCUMENT_SCHEMA_INVALID',
+      code: CHECKLIST_ERROR_CODES.duplicateItemId,
+    });
+    expect(CHECKLIST_ERROR_CODES.duplicateItemId).toBe('CHECKLIST_DUPLICATE_ITEM_ID');
+    // Атомарность: ни строки в tail, ни байта изменения, ни пересчёта заголовка.
+    expect(await tailRowCount(database)).toBe(0);
+    expect(documentBytes(doc)).toBe(before);
+    expect(scheduled).toEqual([]);
+    // Свой документ валиден и не «починен»: один пункт, тот же текст (AD-43).
+    expect(readChecklistItems(doc)).toEqual([{ id: duplicateId, text: 'first' }]);
+
+    doc.destroy();
   });
 });
