@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+﻿import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
@@ -20,6 +20,9 @@ interface TokensFile {
 /** Ссылка на примитив: `<hue>-<step>` либо `<hue>-<step>-<alpha>` (alpha — проценты). */
 const PRIMITIVE_REF = /^([a-z][a-z-]*)-(\d{2,3})(?:-(\d{1,3}))?$/;
 
+/** Значение примитива: hsla(h, s%, l%, a) — палитра Figma приходит в HSLA. */
+const HSLA = /^hsla\(([\d.]+), ([\d.]+)%, ([\d.]+)%, ([\d.]+)\)$/;
+
 const REQUIRED_SEMANTICS = [
   'accent',
   'bg',
@@ -33,7 +36,8 @@ const REQUIRED_SEMANTICS = [
   'text-muted',
 ];
 
-const REQUIRED_STEPS = ['50', '100', '200', '300', '400', '500', '600', '700', '800', '900'];
+/** Шесть цветов Figma GPX (E10-дизайн); шкала шагов пока неполная. */
+const REQUIRED_HUES = ['blue', 'brown', 'dark', 'gray', 'light', 'orange'];
 
 const REQUIRED_HEROUI = ['--background', '--foreground', '--accent', '--accent-foreground'];
 
@@ -51,13 +55,21 @@ const resolveRef = (value: string): { hue: string; step: string; alpha?: string 
   return alpha === undefined ? { hue, step } : { hue, step, alpha };
 };
 
+/** Разбор hsla примитива на части: [hue, saturation, lightness, alpha]. */
+const hslaParts = (value: string): [string, string, string, string] => {
+  const match = HSLA.exec(value);
+  if (match === null) throw new Error(`not an hsla primitive: ${value}`);
+
+  return [match[1], match[2], match[3], match[4]];
+};
+
+/** Полное литеральное значение примитива либо hsla с альфой ссылки. */
 const literalOf = (value: string): string => {
   const { hue, step, alpha } = resolveRef(value);
-  const hex = tokensFile.primitives[hue][step];
-  if (alpha === undefined) return hex;
+  const [h, s, l, a] = hslaParts(tokensFile.primitives[hue][step]);
+  const resolvedAlpha = alpha === undefined ? a : String(Number((Number(alpha) / 100).toFixed(2)));
 
-  const channels = [1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16));
-  return `rgba(${channels.join(', ')}, ${String(Number((Number(alpha) / 100).toFixed(2)))})`;
+  return `hsla(${h}, ${s}%, ${l}%, ${resolvedAlpha})`;
 };
 
 /** То же значение, но так, как его записывает генератор в global.css. */
@@ -78,18 +90,23 @@ const themeBlock = (theme: string): string => {
 };
 
 describe('tokens/tokens.json', () => {
-  it('содержит полные палитры нейтрали и акцента 50–900 (AC1)', () => {
-    for (const hue of ['neutral', 'accent']) {
-      expect(Object.keys(tokensFile.primitives[hue] ?? {}).sort((a, b) => Number(a) - Number(b))).toEqual([
-        ...REQUIRED_STEPS,
-      ]);
-    }
+  it('содержит шесть цветов Figma и каждый шаг записан в hsla (AC1)', () => {
+    expect(Object.keys(tokensFile.primitives).sort()).toEqual(REQUIRED_HUES);
 
-    for (const [hue, steps] of Object.entries(tokensFile.primitives)) {
-      for (const [step, hex] of Object.entries(steps)) {
-        expect(hex, `${hue}-${step}`).toMatch(/^#[0-9a-f]{6}$/);
+    for (const hue of REQUIRED_HUES) {
+      const steps = Object.keys(tokensFile.primitives[hue]).sort((a, b) => Number(a) - Number(b));
+      expect(steps.length, `${hue}: хотя бы один шаг`).toBeGreaterThan(0);
+
+      for (const step of steps) {
+        expect(tokensFile.primitives[hue][step], `${hue}-${step}`).toMatch(HSLA);
       }
     }
+
+    // Фон дневной темы снят с макета: light-100 существует рядом с базовым light-400.
+    expect(Object.keys(tokensFile.primitives.light).sort((a, b) => Number(a) - Number(b))).toEqual([
+      '100',
+      '400',
+    ]);
   });
 
   it('описывает весь семантический набор отдельно для light и dark (AC1)', () => {
@@ -100,10 +117,10 @@ describe('tokens/tokens.json', () => {
     }
   });
 
-  it('каждая семантика ссылается на существующий примитив, а не на hex (AC1)', () => {
+  it('каждая семантика ссылается на существующий примитив, а не на hsla (AC1)', () => {
     for (const theme of ['light', 'dark']) {
       for (const [key, value] of Object.entries(tokensFile.semantics[theme])) {
-        expect(value, `${theme}.${key}`).not.toMatch(/^#/);
+        expect(value, `${theme}.${key}`).not.toMatch(/^hsla?\(/);
         expect(() => resolveRef(value), `${theme}.${key}`).not.toThrow();
       }
     }
@@ -116,11 +133,11 @@ describe('tokens/tokens.json', () => {
 
     expect(withAlpha.length).toBeGreaterThan(0);
     for (const [key, value] of withAlpha) {
-      expect(literalOf(value), key).toMatch(/^rgba\(\d{1,3}, \d{1,3}, \d{1,3}, 0?\.\d+\)$/);
+      expect(literalOf(value), key).toMatch(/^hsla\([\d.]+, [\d.]+%, [\d.]+%, 0?\.\d+\)$/);
     }
   });
 
-  it('фиксирует временность палитры в _meta.todo (AC1, UX-DR1)', () => {
+  it('фиксирует временность палитры и маппинга в _meta.todo (AC1, UX-DR1)', () => {
     expect(tokensFile._meta.todo).toMatch(/временн/i);
     expect(tokensFile._meta.todo).toMatch(/Figma/);
   });
@@ -139,8 +156,8 @@ describe('сгенерированные цели', () => {
 
   it('global.css объявляет все примитивы в @theme (AC2)', () => {
     for (const [hue, steps] of Object.entries(tokensFile.primitives)) {
-      for (const [step, hex] of Object.entries(steps)) {
-        expect(css).toContain(`--color-${hue}-${step}: ${hex};`);
+      for (const [step, value] of Object.entries(steps)) {
+        expect(css).toContain(`--color-${hue}-${step}: ${value};`);
       }
     }
   });
@@ -159,12 +176,14 @@ describe('сгенерированные цели', () => {
     }
   });
 
-  it('маппинг HeroUI не задаёт собственных значений и своих hex (AC5)', () => {
+  it('маппинг HeroUI не задаёт собственных значений и своих цветов (AC5)', () => {
     for (const theme of themes) {
       const block = themeBlock(theme);
 
       for (const variable of Object.keys(heroUIMap)) {
-        expect(block, `${theme} ${variable}`).not.toMatch(new RegExp(`${variable}:\\s*#[0-9a-f]{3,8}`, 'i'));
+        expect(block, `${theme} ${variable}`).not.toMatch(
+          new RegExp(`${variable}:\\s*(#[0-9a-f]{3,8}|hsla?\\()`, 'i'),
+        );
       }
     }
   });
@@ -191,8 +210,8 @@ describe('сгенерированные цели', () => {
     }
 
     for (const [hue, steps] of Object.entries(tokensFile.primitives)) {
-      for (const [step, hex] of Object.entries(steps)) {
-        expect((palette as Record<string, Record<string, string>>)[hue][step]).toBe(hex);
+      for (const [step, value] of Object.entries(steps)) {
+        expect((palette as Record<string, Record<string, string>>)[hue][step]).toBe(value);
       }
     }
   });

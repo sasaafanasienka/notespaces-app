@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+﻿import { describe, expect, it } from 'vitest';
 
 import tokensFileRaw from '../../../../../tokens/tokens.json';
 
@@ -19,15 +19,50 @@ const PAIRS: Array<[foreground: string, background: string]> = [
 
 const PRIMITIVE_REF = /^([a-z][a-z-]*)-(\d{2,3})(?:-(\d{1,3}))?$/;
 
+/** Значение примитива: hsla(h, s%, l%, a) — единственный формат после E9-дизайна. */
+const HSLA = /^hsla\(([\d.]+), ([\d.]+)%, ([\d.]+)%, ([\d.]+)\)$/;
+
 const tokensFile = tokensFileRaw as unknown as TokensFile;
 
-/** `#rrggbb` -> [r, g, b] в 0..255. */
-const hexChannels = (hex: string): [number, number, number] => {
-  const match = /^#([0-9a-fA-F]{6})$/.exec(hex);
-  if (match === null) throw new Error(`not a #rrggbb color: ${hex}`);
+/** HSL -> [r, g, b] в 0..255 (S и L — доли, H — градусы). */
+const hslToRgb = (hue: number, saturation: number, lightness: number): [number, number, number] => {
+  if (saturation === 0) {
+    const channel = Math.round(lightness * 255);
+    return [channel, channel, channel];
+  }
 
-  const value = Number.parseInt(match[1], 16);
-  return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
+  const q = lightness < 0.5 ? lightness * (1 + saturation) : lightness + saturation - lightness * saturation;
+  const p = 2 * lightness - q;
+  const hueToChannel = (t: number): number => {
+    let value = t;
+    if (value < 0) value += 1;
+    if (value > 1) value -= 1;
+    if (value < 1 / 6) return p + (q - p) * 6 * value;
+    if (value < 1 / 2) return q;
+    if (value < 2 / 3) return p + (q - p) * (2 / 3 - value) * 6;
+    return p;
+  };
+
+  const red = hueToChannel(hue / 360 + 1 / 3);
+  const green = hueToChannel(hue / 360);
+  const blue = hueToChannel(hue / 360 - 1 / 3);
+
+  return [Math.round(red * 255), Math.round(green * 255), Math.round(blue * 255)];
+};
+
+/** hsla(...) -> [r, g, b]; альфа в контрасте не участвует — пары обязаны быть непрозрачными. */
+const hslaChannels = (value: string): [number, number, number] => {
+  const match = HSLA.exec(value);
+  if (match === null) throw new Error(`not an hsla color: ${value}`);
+
+  const hue = Number(match[1]);
+  const saturation = Number(match[2]) / 100;
+  const lightness = Number(match[3]) / 100;
+  const alpha = Number(match[4]);
+
+  if (alpha !== 1) throw new Error(`translucent color in a contrast pair: ${value}`);
+
+  return hslToRgb(hue, saturation, lightness);
 };
 
 /** Линеаризация канала по WCAG 2.x. */
@@ -37,8 +72,8 @@ const linearize = (channel: number): number => {
 };
 
 /** Относительная яркость цвета по WCAG 2.x. */
-const relativeLuminance = (hex: string): number => {
-  const [r, g, b] = hexChannels(hex);
+const relativeLuminance = (value: string): number => {
+  const [r, g, b] = hslaChannels(value);
   return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
 };
 
@@ -50,7 +85,7 @@ const contrastRatio = (foreground: string, background: string): number => {
   return (lighter + 0.05) / (darker + 0.05);
 };
 
-/** Семантический токен -> непрозрачный hex примитива. */
+/** Семантический токен -> непрозрачный hsla примитива. */
 const opaqueColorOf = (theme: string, key: string): string => {
   const reference = tokensFile.semantics[theme]?.[key];
   if (reference === undefined) throw new Error(`no semantic token ${theme}.${key}`);
@@ -61,16 +96,16 @@ const opaqueColorOf = (theme: string, key: string): string => {
   const [, hue, step, alpha] = match;
   if (alpha !== undefined) throw new Error(`${theme}.${key} is translucent, contrast is undefined`);
 
-  const hex = tokensFile.primitives[hue]?.[step];
-  if (hex === undefined) throw new Error(`unknown primitive: ${reference}`);
+  const value = tokensFile.primitives[hue]?.[step];
+  if (value === undefined) throw new Error(`unknown primitive: ${reference}`);
 
-  return hex;
+  return value;
 };
 
 describe('контраст семантических пар (AC6)', () => {
   it('формула считает опорные значения WCAG', () => {
-    expect(contrastRatio('#000000', '#ffffff')).toBeCloseTo(21, 5);
-    expect(contrastRatio('#ffffff', '#ffffff')).toBeCloseTo(1, 5);
+    expect(contrastRatio('hsla(0, 0%, 0%, 1)', 'hsla(0, 0%, 100%, 1)')).toBeCloseTo(21, 5);
+    expect(contrastRatio('hsla(0, 0%, 100%, 1)', 'hsla(0, 0%, 100%, 1)')).toBeCloseTo(1, 5);
   });
 
   for (const theme of ['light', 'dark']) {

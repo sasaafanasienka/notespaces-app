@@ -70,13 +70,37 @@ const parseRef = (value, where) => {
   return { hue, step, alpha };
 };
 
-const toHexChannels = (hex, where) => {
-  const match = /^#([0-9a-fA-F]{6})$/.exec(hex);
-  assertPresent(match !== null, `${where}: "${hex}" — ожидается hex вида #rrggbb`);
+/**
+ * Значение примитива — HSLA (E10-дизайн: «каждый цвет закодирован в hsla»).
+ *
+ * Формат: `hsla(h, s%, l%[, a])`, альфа 0..1; без альфы цвет непрозрачный.
+ * Генератор нормализует запись, поэтому `hsl(…)`, лишние пробелы и `1.0`
+ * превращаются в канонический вид, а не разносят формат по двум целям.
+ */
+const HSLA = /^hsla?\(\s*([\d.]+)\s*,\s*([\d.]+)%\s*,\s*([\d.]+)%\s*(?:,\s*([\d.]+)\s*)?\)$/i;
 
-  const value = Number.parseInt(match[1], 16);
-  return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
+const parseHsla = (value, where) => {
+  assertPresent(typeof value === 'string', `${where}: значение должно быть строкой`);
+
+  const match = HSLA.exec(value);
+  assertPresent(match !== null, `${where}: "${value}" — ожидается hsla(h, s%, l%[, a])`);
+
+  const [, rawHue, rawSaturation, rawLightness, rawAlpha] = match;
+  const hue = Number(rawHue);
+  const saturation = Number(rawSaturation);
+  const lightness = Number(rawLightness);
+  const alpha = rawAlpha === undefined ? 1 : Number(rawAlpha);
+
+  assertPresent(hue >= 0 && hue <= 360, `${where}: "${value}" — тон должен быть 0–360`);
+  assertPresent(saturation >= 0 && saturation <= 100, `${where}: "${value}" — насыщенность 0–100%`);
+  assertPresent(lightness >= 0 && lightness <= 100, `${where}: "${value}" — светлота 0–100%`);
+  assertPresent(alpha > 0 && alpha <= 1, `${where}: "${value}" — альфа 0–1`);
+
+  return { hue, saturation, lightness, alpha };
 };
+
+const formatHsla = (color, alpha) =>
+  `hsla(${color.hue}, ${color.saturation}%, ${color.lightness}%, ${alpha})`;
 
 const formatAlpha = (alpha) => String(Number((Number(alpha) / 100).toFixed(2)));
 
@@ -100,27 +124,32 @@ const main = () => {
   }
   const steps = [...new Set(Object.values(stepsPerHue).flat())].sort(compareSteps);
 
-  const hexOf = (hue, step) => primitives[hue][step];
-
-  /** Полное литеральное значение для TS-слоя: hex либо rgba(). */
-  const literalOf = (ref, where) => {
-    const { hue, step, alpha } = parseRef(ref, where);
-    const hex = hexOf(hue, step);
-    assertPresent(typeof hex === 'string', `${where}: у примитива "${hue}-${step}" нет значения`);
-    if (alpha === undefined) return hex;
-
-    const [r, g, b] = toHexChannels(hex, where);
-    return `rgba(${r}, ${g}, ${b}, ${formatAlpha(alpha)})`;
+  /** Канонический литерал примитива: hsla(h, s%, l%, a) без «сырых» вариаций записи. */
+  const primitiveLiteral = (hue, step) => {
+    const color = parseHsla(primitives[hue][step], `primitives.${hue}.${step}`);
+    return formatHsla(color, color.alpha);
   };
 
-  /** Значение для CSS: ссылка на переменную примитива либо rgba() при альфе. */
+  const colorOf = (hue, step) => primitives[hue][step];
+
+  /** Полное литеральное значение для TS-слоя: всегда канонический hsla(). */
+  const literalOf = (ref, where) => {
+    const { hue, step, alpha } = parseRef(ref, where);
+    const raw = colorOf(hue, step);
+    assertPresent(typeof raw === 'string', `${where}: у примитива "${hue}-${step}" нет значения`);
+
+    const color = parseHsla(raw, `${where} -> ${hue}-${step}`);
+    return formatHsla(color, alpha === undefined ? color.alpha : formatAlpha(alpha));
+  };
+
+  /** Значение для CSS: ссылка на переменную примитива либо hsla() при альфе. */
   const cssValueOf = (ref, where) => {
     const { hue, step, alpha } = parseRef(ref, where);
-    assertPresent(typeof hexOf(hue, step) === 'string', `${where}: у примитива "${hue}-${step}" нет значения`);
+    assertPresent(typeof colorOf(hue, step) === 'string', `${where}: у примитива "${hue}-${step}" нет значения`);
     if (alpha === undefined) return `var(--color-${hue}-${step})`;
 
-    const [r, g, b] = toHexChannels(hexOf(hue, step), where);
-    return `rgba(${r}, ${g}, ${b}, ${formatAlpha(alpha)})`;
+    const color = parseHsla(colorOf(hue, step), `${where} -> ${hue}-${step}`);
+    return formatHsla(color, formatAlpha(alpha));
   };
 
   const themeNames = Object.keys(semantics).sort(compareStrings);
@@ -167,7 +196,7 @@ const main = () => {
   css.push('@theme {');
   for (const hue of hues) {
     for (const step of stepsPerHue[hue]) {
-      css.push(`  --color-${hue}-${step}: ${primitives[hue][step]};`);
+      css.push(`  --color-${hue}-${step}: ${primitiveLiteral(hue, step)};`);
     }
   }
   css.push('}');
@@ -224,11 +253,11 @@ const main = () => {
   for (const hue of hues) {
     ts.push(`  ${hue}: {`);
     for (const step of stepsPerHue[hue]) {
-      ts.push(`    '${step}': '${primitives[hue][step]}',`);
+      ts.push(`    '${step}': '${primitiveLiteral(hue, step)}',`);
     }
     ts.push('  },');
   }
-  ts.push('} as const satisfies Record<PrimitiveHue, Record<PrimitiveStep, string>>;');
+  ts.push("} as const satisfies Record<PrimitiveHue, Readonly<Record<string, string>>>;");
   ts.push('');
   ts.push('/** Семантика: основной слой токенов. */');
   ts.push('export type ThemeTokens = { readonly [Key in SemanticKey]: string };');

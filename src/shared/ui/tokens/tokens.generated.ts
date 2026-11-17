@@ -2,7 +2,7 @@
  * СГЕНЕРИРОВАНО scripts/gen-tokens.mjs из tokens/tokens.json — не редактировать вручную — do not edit.
  * Пересобрать: npm run tokens:gen
  *
- * Палитра ВРЕМЕННАЯ: цвета Figma не получены (UX-DR1). Палитра собрана вручную, чтобы контраст пар text/bg, text-muted/surface, on-accent/accent проходил WCAG AA (>= 4.5:1) в обеих темах. Заменить значения примитивов на реальные токены дизайна, не меняя имена и структуру.
+ * Палитра из Figma GPX: шесть цветов (light, gray, blue, orange, brown, dark) в HSLA. Шкала шагов и семантический маппинг — временные (провизорные): базовый оттенок каждого цвета помечен 400, фон дневной темы — light-100. Красный и зелёный появятся позже для error/success; до этого danger = brown, success = blue.
  */
 
 export const themes = ['dark', 'light'] as const;
@@ -22,93 +22,64 @@ export const semanticKeys = [
 ] as const;
 export type SemanticKey = (typeof semanticKeys)[number];
 
-export const primitiveHues = ['accent', 'danger', 'neutral', 'success'] as const;
+export const primitiveHues = ['blue', 'brown', 'dark', 'gray', 'light', 'orange'] as const;
 export type PrimitiveHue = (typeof primitiveHues)[number];
 
-export const primitiveSteps = ['50', '100', '200', '300', '400', '500', '600', '700', '800', '900'] as const;
+export const primitiveSteps = ['100', '400'] as const;
 export type PrimitiveStep = (typeof primitiveSteps)[number];
 
 /**
  * Примитивы — внутренний слой: наружу из `shared/ui/tokens` уходят как `primitivesInternal`.
  */
 export const palette = {
-  accent: {
-    '50': '#eff8ff',
-    '100': '#dbeefe',
-    '200': '#bfe3fe',
-    '300': '#93d2fd',
-    '400': '#61b8fa',
-    '500': '#3b9df6',
-    '600': '#208aef',
-    '700': '#1a6fd4',
-    '800': '#1c5aa8',
-    '900': '#1d4c85',
+  blue: {
+    '400': 'hsla(213.1, 17%, 33.5%, 1)',
   },
-  danger: {
-    '50': '#fef2f2',
-    '100': '#fee2e2',
-    '200': '#fecaca',
-    '300': '#fca5a5',
-    '400': '#f87171',
-    '500': '#ef4444',
-    '600': '#dc2626',
-    '700': '#b91c1c',
-    '800': '#991b1b',
-    '900': '#7f1d1d',
+  brown: {
+    '400': 'hsla(13.6, 48.2%, 43.1%, 1)',
   },
-  neutral: {
-    '50': '#f8fafc',
-    '100': '#f1f5f9',
-    '200': '#e2e8f0',
-    '300': '#cbd5e1',
-    '400': '#94a3b8',
-    '500': '#64748b',
-    '600': '#475569',
-    '700': '#334155',
-    '800': '#1e293b',
-    '900': '#0f172a',
+  dark: {
+    '400': 'hsla(212.7, 28.2%, 15.3%, 1)',
   },
-  success: {
-    '50': '#ecfdf5',
-    '100': '#d1fae5',
-    '200': '#a7f3d0',
-    '300': '#6ee7b7',
-    '400': '#34d399',
-    '500': '#10b981',
-    '600': '#059669',
-    '700': '#047857',
-    '800': '#065f46',
-    '900': '#064e3b',
+  gray: {
+    '400': 'hsla(37.1, 18.3%, 77.5%, 1)',
   },
-} as const satisfies Record<PrimitiveHue, Record<PrimitiveStep, string>>;
+  light: {
+    '100': 'hsla(40, 29%, 94%, 1)',
+    '400': 'hsla(44, 29.4%, 90%, 1)',
+  },
+  orange: {
+    '400': 'hsla(30.6, 98.7%, 68.8%, 1)',
+  },
+} as const satisfies Record<PrimitiveHue, Readonly<Record<string, string>>>;
 
 /** Семантика: основной слой токенов. */
 export type ThemeTokens = { readonly [Key in SemanticKey]: string };
 
 export const tokens = {
   dark: {
-    'accent': '#61b8fa',
-    'bg': '#0f172a',
-    'border': '#334155',
-    'danger': '#f87171',
-    'on-accent': '#0f172a',
-    'success': '#34d399',
-    'surface': '#1e293b',
-    'surface-raised': 'rgba(71, 85, 105, 0.5)',
-    'text': '#f8fafc',
-    'text-muted': '#94a3b8',
+    'accent': 'hsla(30.6, 98.7%, 68.8%, 1)',
+    'bg': 'hsla(212.7, 28.2%, 15.3%, 1)',
+    'border': 'hsla(213.1, 17%, 33.5%, 1)',
+    'danger': 'hsla(13.6, 48.2%, 43.1%, 1)',
+    'on-accent': 'hsla(212.7, 28.2%, 15.3%, 1)',
+    'success': 'hsla(213.1, 17%, 33.5%, 1)',
+    'surface': 'hsla(213.1, 17%, 33.5%, 1)',
+    'surface-raised': 'hsla(37.1, 18.3%, 77.5%, 0.2)',
+    'text': 'hsla(44, 29.4%, 90%, 1)',
+    'text-muted': 'hsla(37.1, 18.3%, 77.5%, 1)',
   },
   light: {
-    'accent': '#1a6fd4',
-    'bg': '#f1f5f9',
-    'border': '#cbd5e1',
-    'danger': '#b91c1c',
-    'on-accent': '#f8fafc',
-    'success': '#047857',
-    'surface': '#f8fafc',
-    'surface-raised': 'rgba(226, 232, 240, 0.6)',
-    'text': '#0f172a',
-    'text-muted': '#475569',
+    'accent': 'hsla(30.6, 98.7%, 68.8%, 1)',
+    'bg': 'hsla(40, 29%, 94%, 1)',
+    'border': 'hsla(37.1, 18.3%, 77.5%, 1)',
+    'danger': 'hsla(13.6, 48.2%, 43.1%, 1)',
+    'on-accent': 'hsla(212.7, 28.2%, 15.3%, 1)',
+    'success': 'hsla(213.1, 17%, 33.5%, 1)',
+    'surface': 'hsla(44, 29.4%, 90%, 1)',
+    'surface-raised': 'hsla(37.1, 18.3%, 77.5%, 0.4)',
+    'text': 'hsla(212.7, 28.2%, 15.3%, 1)',
+    'text-muted': 'hsla(213.1, 17%, 33.5%, 1)',
   },
 } as const satisfies Record<ThemeName, ThemeTokens>;
 
@@ -126,5 +97,5 @@ export const heroUIMap = {
 export const tokensMeta = {
   source: 'tokens/tokens.json',
   paletteIsTemporary: true,
-  todo: "Палитра ВРЕМЕННАЯ: цвета Figma не получены (UX-DR1). Палитра собрана вручную, чтобы контраст пар text/bg, text-muted/surface, on-accent/accent проходил WCAG AA (>= 4.5:1) в обеих темах. Заменить значения примитивов на реальные токены дизайна, не меняя имена и структуру.",
+  todo: "Палитра из Figma GPX: шесть цветов (light, gray, blue, orange, brown, dark) в HSLA. Шкала шагов и семантический маппинг — временные (провизорные): базовый оттенок каждого цвета помечен 400, фон дневной темы — light-100. Красный и зелёный появятся позже для error/success; до этого danger = brown, success = blue.",
 } as const;
