@@ -4,6 +4,7 @@ import '../global.css';
 
 import { Stack } from 'expo-router';
 import { useEffect, useRef } from 'react';
+import { View } from 'react-native';
 
 import { useNotesSync } from '@/entities/note';
 import { sessionAuth, useSession, useSessionBootstrap } from '@/entities/session';
@@ -15,6 +16,7 @@ import {
 import { Box, Screen, Skeleton, Text } from '@/shared/ui';
 
 import { AppProviders } from './providers';
+import { AppTabBarHost } from './providers/AppTabBarHost';
 
 /**
  * Session gate (E2-S2, AC8; нарезка §3.1).
@@ -137,6 +139,9 @@ function SessionGate() {  const { needsSignIn, restoring } = useSession();
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Protected guard={!needsSignIn}>
         <Stack.Screen name="index" />
+        {/* Корзина — отдельный маршрут: нижний бар ведёт на него, а не
+            переключает состояние чужой страницы (E6-S8, AC6). */}
+        <Stack.Screen name="trash" />
         {/* Открытая заметка (E3-S6, AC1): маршрут существует ровно в тех же
             состояниях, что и список — `AUTHENTICATED`/`DEGRADED`, — потому что
             `needsSignIn` истинно только для `REJECTED`/`LOGGED_OUT` (AD-36). */}
@@ -175,7 +180,13 @@ export default function RootLayout() {
     <AppProviders>
       <ProjectionSessionScope />
       <SyncSessionScope />
-      <SessionGate />
+      {/* Бар фиксирован над всеми экранами и живёт вне `Stack`: он не часть
+          маршрута, а общая навигация. `flex-1` держит стек на всю высоту, бар
+          занимает свою полосу внизу. */}
+      <View className="flex-1">
+        <SessionGate />
+        <AppTabBarHost />
+      </View>
     </AppProviders>
   );
 }

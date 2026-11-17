@@ -155,13 +155,11 @@ describe('границы листа конфликта', () => {
 
   it('lets the page reach the slice only through its public API', () => {
     const page = read(NOTES_LIST_PAGE);
-    const specifiers = importsOf(page)
-      .filter((specifier) => specifier.includes('widgets'))
-      .sort();
+    const specifiers = importsOf(page).filter((specifier) => specifier.includes('widgets'));
 
-    // Два виджета и оба — с публичного API среза: лист конфликта и нижний
-    // таб-бар. Глубоких импортов (`/ui/`, `/model/`) в странице нет.
-    expect(specifiers).toEqual(['@/widgets/app-tab-bar', '@/widgets/conflict-sheet']);
+    // Нижний бар переехал в layout (`app/providers/AppTabBarHost`), поэтому на
+    // странице остался ровно один виджет — лист конфликта.
+    expect(specifiers).toEqual(['@/widgets/conflict-sheet']);
   });
 
   it('keeps pages and widgets free of engine imports (AD-50)', () => {

@@ -54,6 +54,7 @@ const ENTITY_SLICE = join(PROJECT_ROOT, 'src', 'entities', 'workspace');
 const NOTES_LIST_SLICE = join(PROJECT_ROOT, 'src', 'pages', 'notes-list');
 const WORKSPACES_SLICE = join(PROJECT_ROOT, 'src', 'pages', 'workspaces');
 const NOTES_LIST_PAGE = join(NOTES_LIST_SLICE, 'ui', 'NotesListPage.tsx');
+const APP_TAB_BAR_HOST = join(PROJECT_ROOT, 'app', 'providers', 'AppTabBarHost.tsx');
 const WORKSPACES_PAGE = join(WORKSPACES_SLICE, 'ui', 'WorkspacesPage.tsx');
 const WORKSPACES_STATE = join(WORKSPACES_SLICE, 'model', 'workspacesScreenState.ts');
 const APP_LAYOUT = join(PROJECT_ROOT, 'app', '_layout.tsx');
@@ -135,13 +136,12 @@ describe('словарь testID переключения (AC7)', () => {
   it('экран заметок объявляет свой словарь активного workspace', () => {
     const page = read(NOTES_LIST_PAGE);
 
-    for (const testID of [
-      'notes-active-workspace',
-      'notes-active-workspace-label',
-      'notes-workspaces-open',
-    ]) {
+    for (const testID of ['notes-active-workspace', 'notes-active-workspace-label']) {
       expect(page).toContain(`'${testID}'`);
     }
+
+    // Вход в области переехал в общий нижний бар (layout).
+    expect(read(APP_TAB_BAR_HOST)).toContain('notes-workspaces-open');
   });
 
   it('экран областей объявляет действие и бейдж, а разметка читает словарь', () => {

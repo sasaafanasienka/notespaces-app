@@ -6,7 +6,6 @@ import {
   NoteListRow,
   NoteListRowSkeleton,
   formatNoteDate,
-  syncNow,
   useNoteContentPrefetch,
   useNoteSyncStatus,
   useNoteSyncStates,
@@ -22,10 +21,8 @@ import {
   useWorkspaceSelection,
 } from '@/entities/workspace';
 import { SignOutButton } from '@/features/auth';
-import { createAppCreateNoteController } from '@/features/create-note';
 import { DeleteNoteButton, RestoreNoteButton, trashItemView } from '@/features/delete-note';
 import { Box, Button, Screen, Text } from '@/shared/ui';
-import { AppTabBar } from '@/widgets/app-tab-bar';
 import { ConflictSheet } from '@/widgets/conflict-sheet';
 
 import {
@@ -81,8 +78,6 @@ const LOAD_MORE_SKELETON_COUNT = 3;
  * как называется её кнопка, а второй словарь идентификаторов разошёлся бы с тем,
  * что проверяет `src/test/__tests__/notesListBoundary.test.ts`.
  */
-const NOTES_TRASH_OPEN_TEST_ID = 'notes-trash-open';
-const NOTES_WORKSPACES_OPEN_TEST_ID = 'notes-workspaces-open';
 const NOTES_ACTIVE_WORKSPACE_TEST_ID = 'notes-active-workspace';
 const NOTES_ACTIVE_WORKSPACE_LABEL_TEST_ID = 'notes-active-workspace-label';
 const NOTES_TRASH_LIST_TEST_ID = 'notes-trash-list';
@@ -145,7 +140,16 @@ function describeWorkspaceError(code: string | null): string {
   return 'У аккаунта нет личной рабочей области, доступной этой сборке.';
 }
 
-export function NotesListPage() {
+export type NotesListPageProps = {
+  /**
+   * Начальный режим. Корзина — отдельный маршрут (`app/trash.tsx`), поэтому
+   * экран получает режим пропсом, а не переключает его сам: бар живёт в
+   * layout и ведёт на маршрут.
+   */
+  readonly initialMode?: NotesListMode;
+};
+
+export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {}) {
   const session = useSession();
   const router = useRouter();
 
@@ -213,11 +217,6 @@ export function NotesListPage() {
   });
   const [openEntityId, setOpenEntityId] = useState<string | null>(null);
 
-  /** Явный жест (AC3): прогон просит смонтированный оркестратор. */
-  const requestSyncNow = useCallback(() => {
-    void syncNow();
-  }, []);
-
   /**
    * Режим экрана и локальная ревизия (E6-S8, AC6).
    *
@@ -226,63 +225,12 @@ export function NotesListPage() {
    * постановка команды не меняет проекцию, и без неё строка не появилась бы или
    * не исчезла бы до следующего pull.
    */
-  const [mode, setMode] = useState<NotesListMode>('list');
+  const [mode] = useState<NotesListMode>(initialMode);
   const [localRevision, setLocalRevision] = useState(0);
 
   const bumpLocalRevision = useCallback(() => {
     setLocalRevision((value) => value + 1);
   }, []);
-
-  const [createError, setCreateError] = useState<string | null>(null);
-
-  /**
-   * Создание из меню «+» (E6-S8, AC1): та же дверь, что была у кнопки, —
-   * контроллер `features/create-note`. Страница только запускает его и
-   * показывает отказ; транзакцию и команду по-прежнему пишет срез.
-   */
-  const createNote = useCallback(async () => {
-    if (activeWorkspaceId === null) return;
-
-    setCreateError(null);
-
-    const controller = createAppCreateNoteController({
-      workspaceId: activeWorkspaceId,
-      onCreated: bumpLocalRevision,
-    });
-
-    try {
-      const created = await controller.run();
-
-      if (created === null) {
-        setCreateError(controller.getState().error ?? 'Не удалось создать заметку.');
-      }
-    } finally {
-      controller.dispose();
-    }
-  }, [activeWorkspaceId, bumpLocalRevision]);
-
-  const openTrash = useCallback(() => {
-    setMode('trash');
-    bumpLocalRevision();
-  }, [bumpLocalRevision]);
-
-  const closeTrash = useCallback(() => {
-    setMode('list');
-    bumpLocalRevision();
-  }, [bumpLocalRevision]);
-
-  /**
-   * Вход в список рабочих областей (E8-S1, AC8; E8-S6, AC1).
-   *
-   * Отдельный маршрут, а не режим этого экрана: список областей — второе
-   * онлайн-чтение, и смешивать его с read-моделью SQLite значило бы завести
-   * второй путь данных. Выбор активной области живёт на том экране, но это не
-   * lifecycle: возврат с него не перечитывает и не чистит ничего — меняется
-   * только фильтр списка (E8-S6, AC2).
-   */
-  const openWorkspaces = useCallback(() => {
-    router.push('/workspaces');
-  }, [router]);
 
   const { rows, drafts, status, hasMore, loadingMore, error, failureKind, total, loadMore, retry } =
     useNotesList({
@@ -608,11 +556,6 @@ export function NotesListPage() {
         <Text variant="caption" tone={syncView.tone} testID="notes-sync-status">
           {syncView.label}
         </Text>
-        {createError === null ? null : (
-          <Text variant="caption" tone="danger" testID="notes-create-error">
-            {createError}
-          </Text>
-        )}
       </Box>
 
       <Box fill>
@@ -677,60 +620,6 @@ export function NotesListPage() {
         </Box>
       )}
       </Box>
-
-      <AppTabBar
-        canGoBack={router.canGoBack()}
-        onBack={() => router.back()}
-        onWorkspaces={openWorkspaces}
-        createOptions={[
-          {
-            key: 'note',
-            label: 'Новая заметка',
-            hint: 'Текст',
-            icon: 'document-text-outline',
-          },
-          {
-            key: 'checklist',
-            label: 'Чек-лист',
-            hint: 'скоро',
-            icon: 'checkbox-outline',
-            disabled: true,
-          },
-        ]}
-        onCreate={() => {
-          void createNote();
-        }}
-        trashActive={inTrash}
-        onTrash={inTrash ? closeTrash : openTrash}
-        menu={[
-          {
-            key: 'sync',
-            label: syncView.actionLabel,
-            hint: syncView.label,
-            icon: 'sync-outline',
-            disabled: !syncView.canSync,
-            onPress: requestSyncNow,
-          },
-          {
-            key: 'settings',
-            label: 'Настройки области',
-            icon: 'settings-outline',
-            disabled: activeWorkspaceId === null,
-            onPress: () => {
-              if (activeWorkspaceId === null) return;
-
-              router.push({
-                pathname: '/workspace/[workspaceId]',
-                params: { workspaceId: activeWorkspaceId },
-              });
-            },
-          },
-        ]}
-        testIDs={{
-          workspaces: NOTES_WORKSPACES_OPEN_TEST_ID,
-          trash: NOTES_TRASH_OPEN_TEST_ID,
-        }}
-      />
 
       {/* Лист конфликта монтируется по публичному API виджета (AD-50): решение
           о видимости принято `resolveConflictSheet`, а закрытие только скрывает

@@ -157,7 +157,7 @@ export function AppTabBar({
   return (
     <>
       <Box
-        className="flex-row items-end justify-between border-t border-border bg-surface px-3 pb-1 pt-2"
+        className="mx-4 flex-row items-end justify-between rounded-2xl border border-border bg-surface px-2 pb-1 pt-2"
         testID={testIDs?.bar ?? 'app-tab-bar'}
       >
         <TabButton
@@ -210,7 +210,7 @@ export function AppTabBar({
           <Pressable className="absolute inset-0" onPress={close} accessibilityLabel="Закрыть" />
 
           <Box
-            className="mx-3 mb-24 gap-1 rounded-2xl border border-border bg-surface p-2"
+            className="mx-4 mb-24 gap-1 rounded-2xl border border-border bg-surface p-2"
             testID={open === 'create' ? testIDs?.createMenu : testIDs?.burgerMenu}
           >
             {items.map((item) => (

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Границы экрана рабочих областей (E8-S1, AC7, AC8, AC9; AD-10, AD-38, AD-39,
  * AD-48, AD-50, AD-51).
  *
@@ -44,7 +44,7 @@ const SCREEN_STATE = join(
   'model',
   'workspacesScreenState.ts',
 );
-const NOTES_LIST_PAGE = join(PROJECT_ROOT, 'src', 'pages', 'notes-list', 'ui', 'NotesListPage.tsx');
+const APP_TAB_BAR_HOST = join(PROJECT_ROOT, 'app', 'providers', 'AppTabBarHost.tsx');
 const APP_LAYOUT = join(PROJECT_ROOT, 'app', '_layout.tsx');
 const WORKSPACES_ROUTE = join(PROJECT_ROOT, 'app', 'workspaces.tsx');
 const ENTITIES_WORKSPACE = join(PROJECT_ROOT, 'src', 'entities', 'workspace');
@@ -120,7 +120,9 @@ describe('testID-контракт разметки (AC7, AC8)', () => {
   });
 
   it('вход в список областей есть в списке заметок', () => {
-    expect(read(NOTES_LIST_PAGE)).toContain('notes-workspaces-open');
+    // Кнопка живёт в общем нижнем баре (layout), а не в странице: бар ведёт в
+    // области с любого экрана.
+    expect(read(APP_TAB_BAR_HOST)).toContain('notes-workspaces-open');
   });
 
   it('маршрут существует и объявлен в защищённой группе', () => {

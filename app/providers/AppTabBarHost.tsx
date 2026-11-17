@@ -1,0 +1,157 @@
+import { usePathname, useRouter } from 'expo-router';
+import { useCallback, useMemo, useState } from 'react';
+import { View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { syncNow } from '@/entities/note';
+import { sessionAuth, useSession } from '@/entities/session';
+import {
+  knownWorkspaceCandidates,
+  resolveActiveWorkspace,
+  useActiveWorkspace,
+  useWorkspaceSelection,
+} from '@/entities/workspace';
+import { createAppCreateNoteController } from '@/features/create-note';
+import { Box, Text } from '@/shared/ui';
+import { AppTabBar } from '@/widgets/app-tab-bar';
+
+/**
+ * Глобальный нижний бар (AD-50: `app` — слой композиции).
+ *
+ * Почему в layout, а не на странице. Бар фиксирован на всех экранах: список,
+ * открытая заметка, расписание, области, настройки. Держать его в каждой
+ * странице значило бы пять копий и пять разных наборов действий; здесь он
+ * смонтирован один раз, а действия — навигация и создание — общие.
+ *
+ * Почему `app`, а не виджет. Виджет отвечает за раскладку и меню, а решения
+ * «куда ведёт корзина», «в каком workspace создавать» и «что показать при
+ * отказе» требуют сущностей и сессии. Слой `app` имеет право их знать.
+ *
+ * Почему нижний отступ считается здесь. Бар живёт вне `Screen`, поэтому
+ * безопасную зону снизу (жестовая полоса) он добавляет сам; иначе на телефоне
+ * кнопки прилипали бы к системной навигации.
+ */
+
+/** `testID` бара: контракт экранов списка и областей (E6-S8, E8-S6). */
+export const NOTES_TRASH_OPEN_TEST_ID = 'notes-trash-open';
+export const NOTES_WORKSPACES_OPEN_TEST_ID = 'notes-workspaces-open';
+
+export function AppTabBarHost() {
+  const session = useSession();
+  const router = useRouter();
+  const pathname = usePathname();
+  const insets = useSafeAreaInsets();
+
+  const workspace = useActiveWorkspace({
+    sessionState: session.state,
+    sessionEpoch: session.epoch,
+    auth: sessionAuth,
+  });
+  const selection = useWorkspaceSelection();
+  // То же правило выбора, что у страницы списка: выбор → PERSONAL → null.
+  const active = useMemo(
+    () =>
+      resolveActiveWorkspace({
+        selection: selection === null ? null : selection.workspaceId,
+        personalWorkspaceId: workspace.workspaceId,
+        workspaces: knownWorkspaceCandidates({
+          personalWorkspaceId: workspace.workspaceId,
+          selection,
+        }),
+      }),
+    [selection, workspace.workspaceId],
+  );
+  const activeWorkspaceId = active === null ? null : active.id;
+
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  const createNote = useCallback(async () => {
+    if (activeWorkspaceId === null) return;
+
+    setCreateError(null);
+
+    const controller = createAppCreateNoteController({ workspaceId: activeWorkspaceId });
+
+    try {
+      const created = await controller.run();
+
+      if (created === null) {
+        setCreateError(controller.getState().error ?? 'Не удалось создать заметку.');
+      }
+    } finally {
+      controller.dispose();
+    }
+  }, [activeWorkspaceId]);
+
+  if (session.restoring || session.needsSignIn) return null;
+
+  const inTrash = pathname === '/trash';
+
+  return (
+    <View className="bg-bg" style={{ paddingBottom: insets.bottom }}>
+      {createError === null ? null : (
+        <Box className="mx-4 pb-1">
+          <Text variant="hint" tone="danger" testID="app-tab-bar-create-error">
+            {createError}
+          </Text>
+        </Box>
+      )}
+
+      <AppTabBar
+        canGoBack={router.canGoBack()}
+        onBack={() => {
+          if (router.canGoBack()) router.back();
+        }}
+        onWorkspaces={() => router.push('/workspaces')}
+        createOptions={[
+          {
+            key: 'note',
+            label: 'Новая заметка',
+            hint: 'Текст',
+            icon: 'document-text-outline',
+          },
+          {
+            key: 'checklist',
+            label: 'Чек-лист',
+            hint: 'скоро',
+            icon: 'checkbox-outline',
+            disabled: true,
+          },
+        ]}
+        onCreate={() => {
+          void createNote();
+        }}
+        trashActive={inTrash}
+        onTrash={() => router.push(inTrash ? '/' : '/trash')}
+        menu={[
+          {
+            key: 'sync',
+            label: 'Синхронизировать',
+            icon: 'sync-outline',
+            onPress: () => {
+              void syncNow();
+            },
+          },
+          {
+            key: 'settings',
+            label: 'Настройки области',
+            icon: 'settings-outline',
+            disabled: activeWorkspaceId === null,
+            onPress: () => {
+              if (activeWorkspaceId === null) return;
+
+              router.push({
+                pathname: '/workspace/[workspaceId]',
+                params: { workspaceId: activeWorkspaceId },
+              });
+            },
+          },
+        ]}
+        testIDs={{
+          workspaces: NOTES_WORKSPACES_OPEN_TEST_ID,
+          trash: NOTES_TRASH_OPEN_TEST_ID,
+        }}
+      />
+    </View>
+  );
+}

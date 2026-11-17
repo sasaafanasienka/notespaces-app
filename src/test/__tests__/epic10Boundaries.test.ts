@@ -324,8 +324,9 @@ describe('E10: UI присутствия не появился (AC3; R7 — сх
       .map((name) => name.replaceAll('\\', '/'))
       .sort();
 
-    // Набор маршрутов эпиком не расширялся: совместная правка живёт внутри
-    // существующего экрана заметки, а не на своём маршруте.
+    // Набор маршрутов расширен не под совместную правку: появились `trash`
+    // (корзина стала маршрутом нижнего бара) и layout-хост бара. Совместная
+    // правка по-прежнему живёт внутри существующего экрана заметки.
     expect(routes).toEqual([
       '_layout.tsx',
       'dev-content.tsx',
@@ -334,8 +335,10 @@ describe('E10: UI присутствия не появился (AC3; R7 — сх
       'invite.tsx',
       'note/[noteId].tsx',
       'note/[noteId]/schedule.tsx',
+      'providers/AppTabBarHost.tsx',
       'providers/index.tsx',
       'sign-in.tsx',
+      'trash.tsx',
       'workspace/[workspaceId].tsx',
       'workspaces.tsx',
     ]);

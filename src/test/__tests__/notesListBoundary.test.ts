@@ -20,6 +20,7 @@ import { describe, expect, it } from 'vitest';
 const PROJECT_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const SOURCE_EXTENSIONS = ['.ts', '.tsx'];
 const NOTES_LIST_PAGE = join(PROJECT_ROOT, 'src', 'pages', 'notes-list', 'ui', 'NotesListPage.tsx');
+const APP_TAB_BAR_HOST = join(PROJECT_ROOT, 'app', 'providers', 'AppTabBarHost.tsx');
 const SYNC_NOTES = join(PROJECT_ROOT, 'src', 'shared', 'lib', 'sync', 'notes.ts');
 const CREATE_NOTE = join(PROJECT_ROOT, 'src', 'features', 'create-note');
 const DELETE_NOTE = join(PROJECT_ROOT, 'src', 'features', 'delete-note');
@@ -69,10 +70,15 @@ function projectPath(file: string): string {
 describe('разметка корзины (AC6)', () => {
   it('объявляет четыре контрактных testID в странице', () => {
     const page = read(NOTES_LIST_PAGE);
+    const host = read(APP_TAB_BAR_HOST);
 
-    for (const testID of ['notes-trash-open', 'notes-trash-list', 'note-restore', 'notes-trash-empty']) {
+    // Корзина теперь маршрут и пункт нижнего бара: её кнопка объявлена в
+    // layout-хосте, а список, восстановление и пустое состояние — на странице.
+    for (const testID of ['notes-trash-list', 'note-restore', 'notes-trash-empty']) {
       expect(page).toContain(testID);
     }
+
+    expect(host).toContain('notes-trash-open');
   });
 
   it('решает состояние чистой функцией, а не JSX', () => {
@@ -90,7 +96,10 @@ describe('разметка корзины (AC6)', () => {
     const specifiers = importsOf(page);
 
     expect(specifiers.filter((specifier) => specifier.includes('shared/lib'))).toEqual([]);
-    expect(specifiers).toContain('@/features/create-note');
+    // Создание переехало в общий нижний бар (layout): страница больше не
+    // инициирует его сама, но удаление остаётся её действием.
+    expect(specifiers).not.toContain('@/features/create-note');
+    expect(importsOf(read(APP_TAB_BAR_HOST))).toContain('@/features/create-note');
     expect(specifiers).toContain('@/features/delete-note');
     expect(
       specifiers.filter(
