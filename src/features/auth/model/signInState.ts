@@ -48,6 +48,7 @@ export type SignInEvent =
   | { readonly type: 'invalid'; readonly fieldErrors: AuthFieldErrors }
   | { readonly type: 'submitted'; readonly action: AuthAction }
   | { readonly type: 'failed'; readonly action: AuthAction; readonly error: unknown }
+  | { readonly type: 'reset' }
   | { readonly type: 'succeeded' };
 
 export const EMPTY_SIGN_IN_STATE: SignInState = {
@@ -212,6 +213,9 @@ export function reduceSignIn(state: SignInState, event: SignInEvent): SignInStat
         fieldErrors: failure.fieldErrors,
       };
     }
+    case 'reset':
+      // Переключение «вход ↔ регистрация»: email остаётся, пароль и ошибки — нет.
+      return { ...state, password: '', submitting: null, formError: null, fieldErrors: {} };
     case 'succeeded':
       return { ...state, password: '', submitting: null, formError: null, fieldErrors: {} };
   }

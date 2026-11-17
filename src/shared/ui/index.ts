@@ -9,6 +9,7 @@ export * from './box';
 export * from './button';
 export * from './field';
 export * from './input';
+export * from './link';
 export * from './provider';
 export * from './screen';
 export * from './skeleton';

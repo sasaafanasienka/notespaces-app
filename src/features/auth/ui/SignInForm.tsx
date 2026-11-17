@@ -1,7 +1,7 @@
-import { useCallback, useReducer } from 'react';
+import { useCallback, useReducer, useState } from 'react';
 
 import { sessionActions } from '@/entities/session';
-import { Box, Button, Field, Input, Text } from '@/shared/ui';
+import { Box, Button, Field, InlineLink, Input, Text } from '@/shared/ui';
 import {
   EMPTY_SIGN_IN_STATE,
   hasFieldErrors,
@@ -19,15 +19,37 @@ import {
  * (AC7); наружу он уходит одним аргументом действия и нигде не сохраняется.
  *
  * Экран собран только из `shared/ui` (AD-52): ни `StyleSheet`, ни hex, ни
- * обращения к киту здесь нет. Оба действия доступны одновременно и блокируются
- * на время запроса, а не по очереди.
+ * обращения к киту здесь нет.
+ *
+ * Почему одна кнопка и ссылка, а не две кнопки. Режим (`вход` / `регистрация`)
+ * — это состояние формы, а не два равноправных действия: главное действие одно,
+ * и оно выглядит кнопкой. Переключение режима — текстовая ссылка под кнопкой
+ * («Нет аккаунта? Зарегистрироваться» / «Уже есть аккаунт? Войти»), поэтому
+ * экран регистрации — тот же экран с другой подписью, а не второй маршрут.
  */
 
 const EMAIL_AUTOCOMPLETE = 'email';
 const PASSWORD_AUTOCOMPLETE = 'current-password';
 
+/** Тексты режима: одна кнопка, один вопрос и одна ссылка на состояние. */
+const MODE_COPY = {
+  'sign-in': {
+    submit: 'Войти',
+    busy: 'Входим…',
+    question: 'Нет аккаунта?',
+    switch: 'Зарегистрироваться',
+  },
+  register: {
+    submit: 'Зарегистрироваться',
+    busy: 'Создаём аккаунт…',
+    question: 'Уже есть аккаунт?',
+    switch: 'Войти',
+  },
+} as const;
+
 export function SignInForm() {
   const [state, dispatch] = useReducer(reduceSignIn, EMPTY_SIGN_IN_STATE);
+  const [mode, setMode] = useState<AuthAction>('sign-in');
 
   const submit = useCallback(
     (action: AuthAction) => {
@@ -65,10 +87,15 @@ export function SignInForm() {
     [state.email, state.password, state.submitting],
   );
 
-  const signIn = useCallback(() => submit('sign-in'), [submit]);
-  const register = useCallback(() => submit('register'), [submit]);
+  const switchMode = useCallback(() => {
+    setMode((current) => (current === 'sign-in' ? 'register' : 'sign-in'));
+    dispatch({ type: 'reset' });
+  }, []);
+
+  const primary = useCallback(() => submit(mode), [mode, submit]);
 
   const busy = state.submitting !== null;
+  const copy = MODE_COPY[mode];
 
   return (
     <Box testID="sign-in-form">
@@ -110,7 +137,7 @@ export function SignInForm() {
           editable={!busy}
           invalid={state.fieldErrors.password !== undefined}
           returnKeyType="go"
-          onSubmitEditing={signIn}
+          onSubmitEditing={primary}
           testID="sign-in-password"
           accessibilityLabel="Пароль"
         />
@@ -118,29 +145,32 @@ export function SignInForm() {
 
       <Box gap="md">
         {state.formError === null ? null : (
-          <Text tone="danger" testID="sign-in-error">
+          <Text variant="hint" tone="danger" testID="sign-in-error">
             {state.formError}
           </Text>
         )}
 
         <Button
-          onPress={signIn}
+          onPress={primary}
           isDisabled={busy}
           testID="sign-in-submit"
-          accessibilityLabel="Войти"
+          accessibilityLabel={copy.submit}
         >
-          {state.submitting === 'sign-in' ? 'Входим…' : 'Войти'}
+          {state.submitting === mode ? copy.busy : copy.submit}
         </Button>
 
-        <Button
-          size="sm"
-          onPress={register}
-          isDisabled={busy}
-          testID="sign-in-register"
-          accessibilityLabel="Зарегистрироваться"
-        >
-          {state.submitting === 'register' ? 'Создаём аккаунт…' : 'Зарегистрироваться'}
-        </Button>
+        <Box className="flex-row items-center justify-center gap-1">
+          <Text variant="hint" tone="muted">
+            {copy.question}
+          </Text>
+          <InlineLink
+            onPress={switchMode}
+            testID="sign-in-switch"
+            accessibilityLabel={copy.switch}
+          >
+            {copy.switch}
+          </InlineLink>
+        </Box>
       </Box>
     </Box>
   );

@@ -43,7 +43,9 @@ export function Button({
       size={size}
       isDisabled={isDisabled}
       onPress={onPress}
-      className={className}
+      // Радиус как у полей ввода (`Input`: rounded-xl): кит рисует «пилюлю»
+      // радиусом 3xl/4xl, и кнопка выбивалась из общей геометрии формы.
+      className={className === undefined ? 'rounded-xl' : `rounded-xl ${className}`}
       testID={testID}
       accessibilityLabel={accessibilityLabel}
     >
