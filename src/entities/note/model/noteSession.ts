@@ -413,6 +413,20 @@ export interface NoteSessionView {
    * это состояние как «сохранено, ждёт отправки», а не как потерю (AD-47).
    */
   readonly pendingSend: boolean;
+  /**
+   * Сколько **чужих** клиентов видит сессия в этой заметке (E10-S2, AC4).
+   *
+   * `0` — единственный признак «в заметке один клиент»: собственное присутствие
+   * в снимок не входит, поэтому ноль означает «никого, кроме меня». Число
+   * приходит из подписки на awareness движка и сбрасывается в `0` при закрытии
+   * сессии — второго поля и второго источника у продукта нет.
+   *
+   * Это **сигнал**, а не доказательство: awareness эфемерен и может теряться
+   * (AD-33, контракт 1.1.0 `awarenessPersisted: false`). На экране присутствие не
+   * показывается: R7 — про сходимость, а не про присутствие (`ARCHITECTURE-SPINE`
+   * `:515`).
+   */
+  readonly checklistPeers: number;
 }
 
 /** Исходное состояние: заметка ещё не открыта. Ссылка стабильна. */
@@ -436,6 +450,7 @@ export const INITIAL_NOTE_SESSION_VIEW: NoteSessionView = {
   connectionCode: null,
   accessRevoked: false,
   pendingSend: false,
+  checklistPeers: 0,
 };
 
 /** Заметка глазами экрана: только то, что нужно открытию (AD-26). */
@@ -641,6 +656,13 @@ interface ActiveSession {
   doc: Y.Doc | null;
   handle: RealtimeHandle | null;
   unsubscribeStatus: (() => void) | null;
+  /**
+   * Отписка от числа видимых клиентов (E10-S2, AC4).
+   *
+   * Одна на сессию, как и подписка на статус: повторный `openRealtime` для той
+   * же пары возвращает тот же handle, и вторая подписка удвоила бы слушателей.
+   */
+  unsubscribeAwareness: (() => void) | null;
   detachDocument: (() => void) | null;
   /** Очередь портов: кадры обрабатываются строго по одному (AC4). */
   queue: Promise<void>;
@@ -824,7 +846,8 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
       next.connection === view.connection &&
       next.connectionCode === view.connectionCode &&
       next.accessRevoked === view.accessRevoked &&
-      next.pendingSend === view.pendingSend
+      next.pendingSend === view.pendingSend &&
+      next.checklistPeers === view.checklistPeers
     ) {
       return;
     }
@@ -1016,6 +1039,15 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
 
     session.handle = handle;
 
+    // Число видимых клиентов (E10-S2, AC4): единственная подписка на awareness и
+    // единственное поле продукта. Гвард тот же, что у статуса: повторный
+    // `openRealtime` по той же паре возвращает тот же handle.
+    if (session.unsubscribeAwareness === null) {
+      session.unsubscribeAwareness = handle.subscribeAwareness((peers: number) => {
+        publishFor(session, { checklistPeers: peers });
+      });
+    }
+
     // Повторный `openRealtime` для той же пары возвращает тот же handle: вторая
     // подписка удвоила бы слушателей и утекла бы при закрытии.
     if (session.unsubscribeStatus === null) {
@@ -1047,6 +1079,9 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
     publishFor(session, {
       connection: status.status,
       connectionCode: status.lastError?.code ?? null,
+      // Текущее число чужих клиентов: подписка уведомляет только об изменениях,
+      // а экран мог открыться при уже применённом чужом awareness.
+      checklistPeers: handle.getAwareness().size,
     });
   }
 
@@ -1282,7 +1317,15 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
     session.closing = true;
     session.unsubscribeStatus?.();
     session.unsubscribeStatus = null;
+    session.unsubscribeAwareness?.();
+    session.unsubscribeAwareness = null;
     session.handle = null;
+
+    // Число видимых клиентов — свойство соединения: закрыли сессию — ноль
+    // (E10-S2, AC5). Сброс явный, а не «следствие новой сессии»: экран не
+    // должен показывать чужих клиентов после закрытия заметки. При `dispose`
+    // публиковать некому — контроллер уже снят с экрана.
+    if (!disposed) publish({ checklistPeers: 0 });
 
     if (session.userId !== null) {
       deps.realtime.close({ userId: session.userId, noteId: session.noteId });
@@ -1365,6 +1408,7 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
         doc: null,
         handle: null,
         unsubscribeStatus: null,
+        unsubscribeAwareness: null,
         detachDocument: null,
         queue: Promise.resolve(),
         busy: false,

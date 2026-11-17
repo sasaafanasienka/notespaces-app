@@ -5,7 +5,8 @@
  * - `RealtimeHandle.sendUpdate` вызывается ровно из пути правки `entities/note`,
  *   а мост и его порт не упоминают его вовсе: кадры шлёт контентный слой;
  * - новых продюсеров кадров не появляется: кадр `SYNC` собирается в трёх
- *   известных местах (кодек, движок и проверка лимита в координаторе правки).
+ *   известных местах (кодек, движок и проверка лимита в координаторе правки), а
+ *   `AWARENESS` — ровно в одном (движок, публикация присутствия; E10-S2).
  *
  * Тест живёт в `src/test`, потому что он смотрит на весь `src` сразу, а не на
  * один срез: правило «один продюсер» нарушается появлением нового импорта в
@@ -78,16 +79,34 @@ describe('единственная точка отправки', () => {
     expect(bridgeFiles.filter((file) => read(file).includes('sendUpdate'))).toEqual([]);
   });
 
-  it('новых продюсеров кадров нет: кадр собирается в трёх известных местах', () => {
+  it('новых продюсеров кадров нет: кадр собирается в четырёх известных местах', () => {
     const producers = productionFiles()
       .filter((file) => read(file).includes('encodeClientFrame('))
       .map(projectPath)
       .sort();
 
+    // Четвёртое место — присутствие (E10-S2, AC1): ровно один `AWARENESS`-кадр
+    // после `sync-step-1`. Переписанное ожидание E4-S3, причина названа:
+    // до E10 у клиента не было ни одного продюсера awareness-кадра, потому что
+    // присутствие не публиковалось вовсе. Контентных кадров по-прежнему три
+    // (`SYNC`), и нового пути записи не появилось.
     expect(producers).toEqual([
       'src/protocol/frames.ts',
       'src/shared/lib/content/tail/outgoing.ts',
+      'src/shared/lib/realtime/engine.ts',
       'src/shared/lib/realtime/handshake.ts',
     ]);
+  });
+
+  it('присутствие собирается ровно в одном месте — в движке (E10-S2, AC1)', () => {
+    const producers = productionFiles()
+      // Кодек объявляет `encodeAwareness`, но присутствие не публикует.
+      .filter((file) => !projectPath(file).startsWith('src/protocol/'))
+      .filter((file) => read(file).includes('encodeAwareness('))
+      .map(projectPath);
+
+    // Второй точки публикации присутствия нет: ни сессия, ни экран, ни
+    // контентный слой не кодируют `AWARENESS`-кадр.
+    expect(producers).toEqual(['src/shared/lib/realtime/engine.ts']);
   });
 });

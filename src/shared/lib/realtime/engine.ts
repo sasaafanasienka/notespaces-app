@@ -32,8 +32,9 @@
  * не живут.
  */
 
+import { encodeAwareness } from '../../../protocol/awareness';
 import { CLOSE_CODES } from '../../../protocol/closeCodes';
-import { decodeServerFrame } from '../../../protocol/frames';
+import { decodeServerFrame, encodeClientFrame } from '../../../protocol/frames';
 import {
   ProtocolFrameError,
   type ProtocolErrorBody,
@@ -164,6 +165,16 @@ export interface RealtimeHandle {
   /** Эфемерное awareness текущего сокета; пусто, если сокета нет (AC3). */
   getAwareness(): AwarenessSnapshot;
   /**
+   * Подписка на изменение числа **видимых** клиентов (E10-S2, AC4).
+   *
+   * Наблюдатель получает число чужих клиентов и вызывается после применённого
+   * входящего awareness и при уничтожении состояния (тогда — `0`). Подписка
+   * живёт на handle, а не на состоянии сокета: пересоздание сокета не требует
+   * повторной подписки, а закрытие пары снимает её вместе с handle. Отписка
+   * идемпотентна.
+   */
+  subscribeAwareness(listener: (peerCount: number) => void): () => void;
+  /**
    * Отправляет локальный Yjs-апдейт (S4 зовёт после персиста).
    *
    * Кодирует `SYNC`-кадр через `encodeSyncUpdate` (лимит 900 KiB проверяется до
@@ -200,6 +211,13 @@ class RealtimeHandleImpl implements RealtimeHandle {
   awareness: ReturnType<typeof createRealtimeAwareness> | null = null;
   reconnectTimer: unknown = null;
   appStateSubscription: (() => void) | null = null;
+  /**
+   * Подписчики на число видимых клиентов (E10-S2, AC4).
+   *
+   * Живут на handle, а не на эфемерном состоянии: состояние пересоздаётся на
+   * каждый upgrade, и подписка продукта не должна требовать переподписки.
+   */
+  readonly awarenessListeners = new Set<(peerCount: number) => void>();
 
   generationValue = 0;
   attempt = 0;
@@ -244,6 +262,14 @@ class RealtimeHandleImpl implements RealtimeHandle {
     return this.awareness === null
       ? new Map<number, { clock: number; state: Readonly<Record<string, unknown>> }>()
       : this.awareness.snapshot();
+  }
+
+  subscribeAwareness(listener: (peerCount: number) => void): () => void {
+    this.awarenessListeners.add(listener);
+
+    return () => {
+      this.awarenessListeners.delete(listener);
+    };
   }
 
   sendUpdate(update: Uint8Array): boolean {
@@ -568,9 +594,20 @@ function handleSocketOpen(handle: RealtimeHandleImpl): void {
   const socket = handle.socket;
   if (socket === null) return;
 
-  // Awareness живёт ровно столько же, сколько сокет (AC3).
+  // Awareness живёт ровно столько же, сколько сокет (AC3). Уведомление со
+  // старого состояния (в `destroy`) снимает число клиентов у продукта: сокета,
+  // которому оно принадлежало, больше нет.
   handle.awareness?.destroy();
   handle.awareness = createRealtimeAwareness();
+  handle.awareness.subscribe((change) => {
+    // Продление присутствия (E10-S2, AC1). `y-protocols` сам поднимает clock
+    // локального состояния примерно каждые 15 с и снимет чужое состояние через
+    // `outdatedTimeout` (30 с) без обновлений. Пока эти update не уходят в
+    // сокет, второй клиент исчезает из снимка на живом соединении, и guard
+    // перестановки разрешил бы операцию при живом соседе.
+    if (change.local) publishPresence(handle);
+    notifyAwareness(handle, change.peerCount);
+  });
 
   handle.ping?.stop();
   handle.ping = createPingController({
@@ -578,6 +615,11 @@ function handleSocketOpen(handle: RealtimeHandleImpl): void {
     random: handle.infra.random,
     send: (frame) => socket.send(frame),
     onTimeout: () => handlePingTimeout(handle),
+    // Продление присутствия на уже существующем тике (E10-S2, AC1): `y-protocols`
+    // снимает чужое состояние через 30 с, а тик `PING` — 25 с. Второго таймера
+    // не появляется, порядок `upgrade → sync-step-1 → connected` не меняется:
+    // продление едет позже и только на живом сокете.
+    onTick: () => handle.awareness?.renew(),
   });
 
   let step1: Uint8Array;
@@ -606,6 +648,10 @@ function handleSocketOpen(handle: RealtimeHandleImpl): void {
 
   handle.attempt = 0;
   setStatus(handle, { status: 'connected', attempt: 0, nextDelayMs: null });
+  // Присутствие — после `connected` и только здесь: порядок `upgrade →
+  // sync-step-1 → connected` не меняется, а при сорвавшемся `send(step1)` сюда
+  // не доходит управление (AC1).
+  publishPresence(handle);
   handle.ping.start();
 }
 
@@ -967,6 +1013,70 @@ function suspend(handle: RealtimeHandleImpl): void {
   discardSocket(handle, 'background');
   handle.attempt = 0;
   setStatus(handle, { status: 'offline', attempt: 0, nextDelayMs: null });
+}
+
+/* ------------------------------------------------------------------ */
+/* Присутствие — внутренний сигнал (E10-S2)                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Публикует присутствие: кадр `AWARENESS` с маркером текущего состояния.
+ *
+ * Вызывается дважды по смыслу: сразу после `connected` (ровно один кадр
+ * рукопожатия) и на каждое продление локального состояния, которое делает сам
+ * `y-protocols` (`outdatedTimeout` = 30 с, продление примерно каждые 15 с). Без
+ * продления второй клиент снял бы нас по таймауту на живом сокете.
+ *
+ * Кадр несёт **только** маркер присутствия, собранный кодеком
+ * (`encodeAwareness`): ни контента заметки, ни идентификаторов пользователя
+ * внутри нет (AD-39, контракт 1.1.0). Лимит `maxAwarenessBytes` проверяет кодек
+ * — и при сборке update, и при сборке кадра, — поэтому второго литерала и
+ * второй проверки здесь нет.
+ *
+ * Присутствие эфемерно: сорвавшаяся отправка не меняет статус соединения и не
+ * создаёт повторов. Сокет сам сообщит о себе закрытием, а потерянный
+ * awareness-кадр — штатное поведение контракта (`awarenessPersisted: false`).
+ */
+function publishPresence(handle: RealtimeHandleImpl): void {
+  const socket = handle.socket;
+  const awareness = handle.awareness;
+
+  if (socket === null || awareness === null) return;
+
+  let frame: Uint8Array;
+
+  try {
+    frame = encodeClientFrame({
+      frameType: 'AWARENESS',
+      payload: encodeAwareness(awareness.native),
+    });
+  } catch (error) {
+    const frameError = error instanceof ProtocolFrameError ? error : null;
+    recordLastError(handle, {
+      code: frameError === null ? 'BAD_FRAME' : toFrameErrorCode(frameError),
+      message: frameError === null ? 'presence could not be encoded' : frameError.message,
+      fatal: false,
+      defect: null,
+    });
+    return;
+  }
+
+  socket.send(frame);
+}
+
+/**
+ * Уведомляет подписчиков о числе видимых клиентов (E10-S2, AC4).
+ *
+ * Единственный источник числа — снимок awareness: `getStates()` без собственного
+ * `clientID`. Второй счётчик, вторая карта и второе поле у продукта появиться не
+ * могут, потому что их неоткуда взять.
+ */
+function notifyAwareness(handle: RealtimeHandleImpl, peerCount: number): void {
+  for (const listener of Array.from(handle.awarenessListeners)) {
+    // Исключение подписчика не имеет права уронить обработчик сокета; причина
+    // попадает в диагностику как отказ порта, без контента (AD-39).
+    invokePort(handle, () => listener(peerCount));
+  }
 }
 
 /* ------------------------------------------------------------------ */

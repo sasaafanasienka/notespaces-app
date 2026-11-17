@@ -55,6 +55,15 @@ export interface PingControllerOptions {
   readonly send: (frame: Uint8Array) => boolean;
   /** `PONG` не пришёл за таймаут: движок закрывает сокет как `ping-timeout`. */
   readonly onTimeout: () => void;
+  /**
+   * Вызывается на каждом тике расписания **до** отправки `PING`.
+   *
+   * Нужен движку для продления присутствия: `y-protocols` снимает чужое
+   * состояние через `outdatedTimeout` (30 с), а тик `PING` — 25 с, поэтому
+   * продление едет на уже существующем таймере, без второго интервала. Тик
+   * вызывается и при неподтверждённом `PING`: присутствие от этого не зависит.
+   */
+  readonly onTick?: () => void;
   readonly intervalMs?: number;
   readonly timeoutMs?: number;
   readonly payloadBytes?: number;
@@ -114,6 +123,11 @@ export function createPingController(options: PingControllerOptions): PingContro
 
   const tick = (): void => {
     if (!started) return;
+
+    // Продление присутствия — до `PING` и до проверки outstanding-ожидания:
+    // это работа с эфемерным состоянием, а не часть рукопожатия `PING`/`PONG`.
+    options.onTick?.();
+
     // Один outstanding: пока `PONG` не пришёл, новый `PING` не уходит (AC4).
     if (pending !== null) return;
 

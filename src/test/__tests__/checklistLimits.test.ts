@@ -228,6 +228,9 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
           subscribeStatus: () => () => undefined,
           statusListenerCount: 0,
           getAwareness: () => new Map(),
+          // E10-S2: новый метод интерфейса RealtimeHandle; заглушка обязана его
+          // реализовать — иначе TypeScript не примет handle.
+          subscribeAwareness: () => () => undefined,
           sendUpdate: (update: Uint8Array) => {
             sends.push(update);
 

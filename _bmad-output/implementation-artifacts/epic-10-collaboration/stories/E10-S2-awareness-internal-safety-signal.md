@@ -2,7 +2,7 @@
 story: E10-S2
 epic: E10
 title: "Awareness как внутренний сигнал безопасности"
-status: ready
+status: done
 baseline_commit: 51057b2d7d3a289127385bbdf37b8a1ffdc05b27
 depends_on: [E10-S1]
 ad: [AD-27, AD-33, AD-36, AD-39, AD-42]
@@ -219,17 +219,142 @@ conformance-стражи эпика (S5), сквозной сценарий и `
 
 ## Задачи (чеклист)
 
-- [ ] `awareness.ts`: присутствие-маркер вместо `setLocalState(null)`; `snapshot()` без собственного
+- [x] `awareness.ts`: присутствие-маркер вместо `setLocalState(null)`; `snapshot()` без собственного
       `clientID`; `subscribe`/`peerCount`; `destroy()` снимает интервал ровно один раз.
-- [ ] `engine.ts`: `publishPresence` после успешного `sync-step-1`; `subscribeAwareness` на handle; одна
+- [x] `engine.ts`: `publishPresence` после успешного `sync-step-1`; `subscribeAwareness` на handle; одна
       точка публикации; порядок `upgrade → sync-step-1 → connected` не изменён.
-- [ ] `noteSession.ts`: `checklistPeers` в `NoteSessionView`, подписка в `openRealtime`, сброс и отписка в
+- [x] `noteSession.ts`: `checklistPeers` в `NoteSessionView`, подписка в `openRealtime`, сброс и отписка в
       `closeSession`.
-- [ ] Тесты: публикация и её отсутствие при `send(step1) === false`; лимит 16 384 на входе и на выходе;
+- [x] Тесты: публикация и её отсутствие при `send(step1) === false`; лимит 16 384 на входе и на выходе;
       `AWARENESS` не попадает в `onUpdate`; снимок без своего клиента; `epoch`, close, background, reset.
-- [ ] Заглушки handle в пяти тестах дополнены `subscribeAwareness` (причина названа в отчёте).
-- [ ] Стражи «Проверки» зелёные: ноль awareness в `storage`/`session`, ноль `console.` в `realtime`.
-- [ ] Гейты 0; `src/protocol/` и `contracts/` без diff; без контента в логах. Коммит `feat(E10-S2): …` делает
+- [x] Заглушки handle в пяти тестах дополнены `subscribeAwareness` (причина названа в отчёте).
+- [x] Стражи «Проверки» зелёные: ноль awareness в `storage`/`session`, ноль `console.` в `realtime`.
+- [x] Гейты 0; `src/protocol/` и `contracts/` без diff; без контента в логах. Коммит `feat(E10-S2): …` делает
       разработчик стори.
 
 ## Отчёт по сборке
+
+**Что изменено.** Продуктовых файлов пять, все — в объявленных путях стори:
+`src/shared/lib/realtime/awareness.ts` (присутствие-маркер `{}` вместо `setLocalState(null)`, второй
+`setLocalState` для clock 1, снимок без собственного `clientID`, `peerCount()`, `subscribe()`, `renew()`,
+подписка на собственные события `update` библиотеки с признаком `local`, уведомление на `destroy`, сырое
+состояние `native` для единственной точки кодирования),
+`src/shared/lib/realtime/engine.ts` (`publishPresence` после `setStatus('connected')` и на продлении,
+`subscribeAwareness` на handle, мост «состояние → handle» с продлением, `notifyAwareness(handle, peerCount)`,
+`onTick` для продления на тике `PING`), `src/shared/lib/realtime/ping.ts` (необязательный хук `onTick`,
+вызываемый на уже существующем тике; второго таймера не появляется),
+`src/shared/lib/realtime/index.ts` (публичные типы `AwarenessListener`, `AwarenessChange`),
+`src/entities/note/model/noteSession.ts` (`checklistPeers` в `NoteSessionView` и `INITIAL`, сравнение поля в
+`publish`, подписка после `session.handle = handle`, отписка и сброс в 0 в `closeSession`, поле
+`unsubscribeAwareness` в `ActiveSession`). `useOpenNote.ts` не менялся: подписка живёт в контроллере, порт
+`realtime.open` остался прежним.
+
+Тесты: `awareness.test.ts` (+5: присутствие и его состав по декодированному update, снимок без своего
+клиента, подписка с идемпотентной отпиской и разбором `local`, уведомление об изменении локального состояния
+и путь продления самой библиотеки, таймаут `outdatedTimeout` снимает состояние и продление возвращает его),
+`engine.test.ts` (+10: кадр присутствия после `sync-step-1` и `connected`, один кадр на upgrade, отсутствие
+кадра при `send(step1) === false`, отказ входящего кадра сверх лимита с `limitBytes`, `BAD_FRAME` на
+неизвестном `frameType`, два клиента видят по одному чужому, продление на тике `PING` с ростом clock,
+число клиентов по подписке и его сброс на background и `ACCESS_REVOKED`), `noteSession.test.ts` (+2:
+`checklistPeers` по подписке и сброс при закрытии, единственная подписка на пару), `boundaries.test.ts`
+(+1 страж «присутствие кодируется в одном месте»), плюс `subscribeAwareness` в пяти заглушках handle
+(`noteSession.test.ts`, `useChecklistEditor.test.ts`, `src/test/epic9/support.ts`,
+`src/test/local-edit/localEdit.test.ts`, `src/test/__tests__/checklistLimits.test.ts`).
+
+**Отклонение, найденное по ходу (и исправленное).** Публикация «как есть» была бы невидима: конструктор
+`Awareness` ставит `{}` с clock **0**, а `applyAwarenessUpdate` принимает только `currClock < clock`, то есть
+clock 0 не принимает никто — ни сервер, ни второй клиент (тест на декодирование чужого состояния падал с
+`undefined`). Поэтому маркер ставится вторым `setLocalState({})` (clock 1). Это объясняет и пробу эпика «6
+байт»: payload = `1 + varUint(clientID) + 1 + 3`, и на этом стенде случайный `clientID` занимает 5 байт
+varUint, поэтому измерено **9–10 байт** при лимите 16 384. Число байт не утверждается константой (оно зависит
+от `clientID`); утверждается «≤ лимита» и «состояние — пустой объект».
+
+**Переписанные старые ожидания (два, оба с причиной).**
+
+1. `src/shared/lib/realtime/__tests__/engine.test.ts` — четыре проверки вида «в сокет ушёл один кадр»
+   переведены на хелпер `handshakeFrames`, который исключает `AWARENESS`. Причина: публикация присутствия
+   добавляет ровно один кадр после `sync-step-1`, и прежний счёт начал бы доказывать другое утверждение
+   («шаг плюс маркер» вместо «один шаг рукопожатия»). Само присутствие проверяется отдельным тестом на том же
+   стенде, включая порядок кадров.
+2. `src/test/local-edit/boundaries.test.ts` (страж E4-S3 «продюсеров кадров ровно три») — список стал
+   четырёхэлементным (`engine.ts` добавлен) с причиной в комментарии: присутствие публикуется впервые,
+   контентных продюсеров `SYNC` по-прежнему три, нового пути записи нет. Добавлен отдельный страж «присутствие
+   кодируется ровно в одном месте — в движке».
+
+**Числа гейтов (2026-11-17, Windows, Node v22.23.4, PowerShell 5.1, baseline `d0c26f2f`).**
+`npx tsc --noEmit` — 0. `npx oxlint` — 0 предупреждений, 0 ошибок (584 файла, 97 правил).
+`npx steiger ./src` — «No problems found!». `npx vitest run src/shared/lib/realtime` — 13 файлов / 156 тестов.
+`npx vitest run src/entities/note/model` — 21 файл / 282 теста. `npx vitest run` — 232 файла / **3163** теста
+(baseline нарезки 232 / 3144: +19 тестов, файлов не прибавилось). `npm run ci` — exit 0, те же 232 / 3163.
+Границы (`contracts`, спина, `src/shared/api/transport.ts`, `src/protocol`, `package.json`, `editor-web`,
+`scripts`) — `git diff --stat` и `git status --porcelain` пусты; `src/shared/lib/sync`, `entities/occurrence`,
+`features`, `pages`, `shared/lib/storage`, `shared/lib/session` — без diff. Новых таймеров нет: `engine.ts`
+планирует только `reconnect`, продление едет на уже существующем тике `PING`.
+
+**Стражи «Проверки».** `encodeAwareness`/`frameType: 'AWARENESS'` — в продовых файлах только `engine.ts`
+(совпадения в `__tests__` — тестовые кадры и декодеры). Литерал `16384` — только `src/protocol/limits.ts:27` и
+существующие стражи (`limits.test.ts`, `documentLimit.test.ts`), второго литерала нет. `awareness` в
+`src/shared/lib/storage` и `src/shared/lib/session` — 0 совпадений. `console.` в продовых файлах
+`src/shared/lib/realtime` — 0. `case 'AWARENESS'` — единственная ветка: `handle.awareness?.apply(...)`, ни
+`onUpdate`, ни `yjs_updates`, ни `notes.title`. Схема v7 и восемь таблиц `SESSION_SCOPED_TABLES` не тронуты:
+миграций нет, `LATEST_SCHEMA_VERSION` не менялся.
+
+**Отклонения от буквы стори.** (1) Страж `Get-ChildItem -Recurse src\shared\lib\realtime … "console\."` **не
+пуст на baseline**: `closeCodeTable.test.ts:87` печатает диагностическую сводку E3-S7. Сужать чужой тест
+нельзя, поэтому страж исполнен по продовым файлам — пусто. (2) Число байт присутствия не равно пробе эпика
+(9–10 против 6) — причина выше, формат тот же. (3) Раздел `[E10]` в `measurements.md` не добавлялся: по плану
+эпика его пишет E10-S6, а переписывать старые разделы запрещено; измерения этой стори — здесь и в
+`evidence/E10-S2-gates.txt`.
+
+**Продление присутствия — исправлено на гейте ревью (было: единственный кадр на upgrade).** Первая версия
+стори оставляла настоящую дыру: `y-protocols` снимает чужое состояние, если `now - meta.lastUpdated >=
+outdatedTimeout` (30 000 мс), а продление локального clock библиотека делает сама, но эти update никуда не
+уходили. На живом сокете второй клиент исчезал из снимка примерно через 30 с, и guard перестановки (S3)
+разрешил бы операцию при живом соседе — это противоречило решению 2 эпика. Исправлено двумя независимыми
+источниками, оба без нового таймера и без новой зависимости:
+
+1. `awareness.ts` подписан на собственные события `update` библиотеки (`origin === 'local'`) и уведомляет
+   движок с признаком `change.local`; наблюдатели получают ещё и `peerCount`. Это штатная частота
+   `y-protocols` (~15 с), и теперь она действительно уходит в сокет.
+2. Движок вызывает `renew()` на **существующем** тике `PING` (`shared/config/realtime.ts:25` — 25 000 мс),
+   который и так стоял на каждый живой сокет. `renew()` поднимает clock маркера и уведомляет; кадр собирает
+   по-прежнему единственная точка `publishPresence` (один вызов `encodeAwareness`, лимит из
+   `PROTOCOL_LIMITS`). Итоговое окно продления ≤ 25 000 мс при `outdatedTimeout` 30 000 мс, то есть меньше
+   порога библиотеки в любом случае; в проде к нему добавляется собственная частота библиотеки (~15 с).
+
+Почему повторной отправки того же кадра недостаточно и почему продление обязано менять clock: кадр несёт
+`clock`, и `applyAwarenessUpdate` принимает состояние только при `currClock < clock` (`awareness.js:230`);
+при равном clock `meta.lastUpdated` у получателя **не** обновляется, и таймаут всё равно наступает. Поэтому
+`renew()` идёт через `setLocalState`, который поднимает clock.
+
+**Чем доказано (без реальных 15/30 секунд и без флаки).** Время библиотеки подделать нельзя: `lib0/time.js`
+держит ссылку на исходный `Date.now` (`export const getUnixTime = Date.now`), поэтому `vi.useFakeTimers()` не
+двигает её часы — первая версия теста на fake timers падала именно на этом, и это названо. Доказательство
+построено на управляемых часах движка:
+
+- `engine.test.ts` «renews presence on the existing PING tick…»: `h.timers.runDelay(25_000)` — тик
+  существующего таймера; у первого клиента появляется **второй** кадр присутствия
+  (handshake 1 → 2), второй клиент принимает продление и его clock для первого клиента растёт 1 → 2, а
+  размер снимка остаётся 1. Контроль невакуумности в том же тесте: повторная отправка **того же** кадра
+  clock не меняет (остаётся 1) — значит тест измеряет именно рост clock, а не «ещё один кадр в журнале».
+- `awareness.test.ts` «lets the library time an un-renewed peer out, and a renewal brings it back»:
+  метаданные получателя состарены на `outdatedTimeout`, один тик интервала библиотеки (двигается fake
+  timers) снимает состояние — таймаут реален; `renew()` + повторное применение возвращает присутствие.
+  Часы библиотеки при этом не подменяются: состаривается `lastUpdated`, а не время.
+
+**Числа кадров присутствия:** handshake — 1 кадр на сокет (сразу после `connected`, порядок `upgrade →
+sync-step-1 → connected` не изменён); продление — 1 кадр на тик (25 с) плюс 1 кадр на собственную частоту
+библиотеки (~15 с), состояние в каждом — пустой маркер 9–10 байт; после `destroy` (закрытие, background,
+`ACCESS_REVOKED`, `epoch`) кадров нет вовсе.
+
+**Саморевью.** Субагенты на глубине 0 недоступны, поэтому три роли (blind hunter, edge cases, verification
+gaps) пройдены самостоятельно; 12 находок с вердиктами и доказательствами — в `## Review Triage Log` спеки
+`spec-e10-s2-awareness-internal-safety-signal.md`. Применено два патча (эмиссия `checklistPeers` в `dispose`;
+продление присутствия — находка «medium», сначала отложенная, на гейте ревью признана дефектом и исправлена),
+одна находка отложена с условием закрытия, остальные отклонены с доказательствами.
+
+**Открытые вопросы.** (а) Нужен ли продуктовый потребитель `checklistPeers` помимо guard'а перестановки — S3.
+(б) Связка «настоящий движок → настоящая сессия» сквозным тестом не покрыта — AC E10-S6 (записано в
+`deferred-work.md`). (в) Расхождение стенда (Node `v22.23.4` против 24.x спины) не менялось.
+(г) Частота продления в проде складывается из двух источников (~15 с библиотека и 25 с тик `PING`); если S5
+решит оставить один, второй снимается одной строкой, инварианты не меняются.

@@ -61,7 +61,12 @@ export {
   type AppStateLike,
 } from './appState';
 
-export type { AwarenessClientState, AwarenessSnapshot } from './awareness';
+export type {
+  AwarenessChange,
+  AwarenessClientState,
+  AwarenessListener,
+  AwarenessSnapshot,
+} from './awareness';
 
 export {
   parseCloseReason,

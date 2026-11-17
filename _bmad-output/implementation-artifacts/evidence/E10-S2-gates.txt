@@ -1,0 +1,146 @@
+# E10-S2 — гейты, стражи и числа (2026-11-17, Windows, Node v22.23.4, PowerShell 5.1)
+
+Стенд тот же, что § `[E6]`–`[E10-S1]`: Node `v22.23.4`, настоящий `Y.Doc` (`yjs 13.6.33`), настоящий кодек
+(`y-protocols 1.0.7`), детерминированный `FakeWebSocket`/`FakeSyncServer`; сети в тестах нет
+(`src/test/setup.ts` бросает `fetch` и `WebSocket`), настоящая SQLite этой стори не открывается. База
+сравнения — `d0c26f2f74e5cb4c87e1e486b34fec9412ecf213`, рабочее дерево на старте было чистым
+(`git status --porcelain` пуст). Продуктовых файлов изменено пять:
+`shared/lib/realtime/{awareness,engine,ping,index}.ts` и `entities/note/model/noteSession.ts`.
+
+## Гейты (все exit 0)
+
+```text
+npx tsc --noEmit
+→ exit 0, без вывода.
+
+npx oxlint
+→ Found 0 warnings and 0 errors. Finished in 38ms on 584 files with 97 rules using 20 threads.
+
+npx steiger ./src
+→ √ No problems found!
+
+npx vitest run src/shared/lib/realtime
+→ 13 файлов / 156 тестов, exit 0 (baseline E10-S1: 140 тестов).
+
+npx vitest run src/entities/note/model
+→ 21 файл / 282 теста, exit 0.
+
+npx vitest run
+→ 232 файла / 3163 теста, exit 0 (baseline 232 / 3144: +19 тестов, файлов не прибавилось).
+
+npm run ci
+→ exit 0 (232 файла / 3163 теста).
+```
+
+Прирост тестов: `awareness.test.ts` +5, `engine.test.ts` +10, `noteSession.test.ts` +2,
+`local-edit/boundaries.test.ts` +1; хук `onTick` в `ping.ts` покрыт тестом движка (отдельного файла тестов
+у `ping.ts` не появилось — второй расписание PING не вводилось).
+
+## Числа присутствия (AD-39: только счётчики, размеры и коды)
+
+```text
+handshake:    1 кадр AWARENESS на сокет, сразу после `connected` (порядок upgrade → sync-step-1 → connected)
+renewal:      1 кадр на тик PING (25 000 мс) + 1 на собственную частоту y-protocols (~15 с)
+state:        {} — пустой маркер, ни одного ключа
+bytes:        [9,10,10,10,10] при лимите 16384
+              формат payload = 1 (число клиентов) + varUint(clientID) + 1 (clock) + 3 ("{}" как varString)
+              проба эпика «6 байт» — тот же формат при clientID < 128 (varUint = 1 байт)
+peers:        у себя 0; у каждого из двух клиентов 1; после background/ACCESS_REVOKED — 0
+limits:       входящий AWARENESS maxAwarenessBytes + 1 → MESSAGE_TOO_LARGE, сокет остаётся connected
+timers:       новых нет; engine.ts планирует только `reconnect`, продление — на существующем тике PING
+```
+
+## Доказательство продления (дефект гейта ревью: присутствие гасло через 30 с)
+
+Почему нельзя просто подделать часы: `node_modules/lib0/time.js` объявляет
+`export const getUnixTime = Date.now` — это ссылка на **исходную** функцию, поэтому `vi.useFakeTimers()`
+не двигает часы, которыми `y-protocols` решает о таймауте. Первая версия теста на fake timers падала именно
+на этом и была переписана; ниже — доказательство на управляемых часах движка.
+
+```text
+engine.test.ts «renews presence on the existing PING tick so the peer never times it out»
+  1. оба клиента подключены → у первого 1 кадр присутствия (handshake), clock у получателя = 1
+  2. контроль невакуумности: повторная отправка ТОГО ЖЕ кадра clock не меняет (остаётся 1)
+     → applyAwarenessUpdate принимает только currClock < clock (awareness.js:230)
+  3. h.timers.runDelay(25_000) — тик существующего таймера PING
+     → у первого клиента 2 кадра присутствия
+     → получатель принимает продление: clock 1 → 2, снимок остаётся размером 1
+     → у второго клиента по-прежнему 1 кадр (продление не тиражируется)
+
+awareness.test.ts «lets the library time an un-renewed peer out, and a renewal brings it back»
+  1. присутствие принято вторым awareness
+  2. lastUpdated состарен на outdatedTimeout (30000 мс); один тик интервала библиотеки (3 с, fake timers)
+     → состояние снято: таймаут реален, тест не вакуумный
+  3. renew() + повторное применение → присутствие снова принято
+
+awareness.test.ts «reports a local presence change so the engine can renew the frame»
+  renew() → notify {local:true}, payload меняется (clock вырос); тот же путь у самой библиотеки
+  (native.setLocalState(native.getLocalState()), awareness.js:61–63)
+
+Окно продления: 25 000 мс (тик PING) < 30 000 мс (outdatedTimeout) — гарантия; в проде добавляется
+собственная частота библиотеки (~15 с). После destroy кадров нет вовсе.
+```
+
+## Стражи «Проверки» стори
+
+```text
+Get-ChildItem -Recurse src\shared\lib\realtime -Include *.ts | Select-String -Pattern "encodeAwareness|frameType: 'AWARENESS'"
+→ продовые файлы: engine.ts:35, engine.ts:1031, engine.ts:1050, engine.ts:1051 (одна точка публикации).
+  Совпадения в __tests__ (awareness/engine/epoch/harness) — тестовые кадры и декодеры, не публикация.
+
+Get-ChildItem -Recurse src -Include *.ts,*.tsx | Select-String -Pattern "16384|16_384"
+→ src/protocol/limits.ts:27; src/protocol/__tests__/limits.test.ts:53,82,138,174;
+  src/shared/lib/content/document/__tests__/documentLimit.test.ts:34.
+  Второго литерала в новом коде нет: тесты используют PROTOCOL_LIMITS.maxAwarenessBytes (+1 / +2).
+
+Get-ChildItem -Recurse src\shared\lib\storage -Include *.ts | Select-String -Pattern "awareness"
+→ пусто.
+
+Get-ChildItem -Recurse src\shared\lib\session -Include *.ts | Select-String -Pattern "awareness"
+→ пусто.
+
+Get-ChildItem -Recurse src\shared\lib\realtime -Include *.ts | Select-String -Pattern "console\."
+→ пусто по продовым файлам; в __tests__ остаётся baseline-совпадение closeCodeTable.test.ts:87
+  (диагностическая сводка E3-S7, чужой тест не сужался) — отклонение названо в отчёте стори.
+
+Select-String -Path src\shared\lib\realtime\engine.ts -Pattern "case 'AWARENESS'" -Context 0,4
+→ case 'AWARENESS': try { handle.awareness?.apply(frame.payload); } catch (error) {
+  recordProtocolFrameError(handle, error); } return;
+  Единственная ветка: ни onUpdate, ни yjs_updates, ни notes.title.
+
+git diff --stat -- contracts _bmad-output/planning-artifacts/architecture src/shared/api/transport.ts src/protocol package.json editor-web scripts
+git status --porcelain contracts _bmad-output/planning-artifacts/architecture src/shared/api/transport.ts src/protocol package.json editor-web scripts
+→ обе команды пусты.
+
+git diff --stat -- src/shared/lib/sync src/entities/occurrence src/features src/pages src/shared/lib/storage src/shared/lib/session
+→ пусто (AD-30, AD-49, AD-50: порядок сессии, overlay, слои и экран не тронуты).
+```
+
+## Переписанные старые ожидания (с причиной)
+
+```text
+src/shared/lib/realtime/__tests__/engine.test.ts
+  4 проверки «в сокет ушёл один кадр» → handshakeFrames() без AWARENESS
+  причина: присутствие добавляет ровно один кадр после sync-step-1; прежний счёт доказывал бы
+  «шаг плюс маркер» вместо «один шаг рукопожатия». Присутствие проверяется отдельным тестом.
+
+src/test/local-edit/boundaries.test.ts (страж E4-S3)
+  «продюсеров кадров ровно три» → четыре (добавлен src/shared/lib/realtime/engine.ts)
+  причина: присутствие публикуется впервые; контентных продюсеров SYNC по-прежнему три;
+  добавлен страж «присутствие кодируется ровно в одном месте — в движке».
+```
+
+## Отложено (deferred-work.md)
+
+```text
+1) Связка «настоящий движок → настоящая сессия» сквозным тестом не покрыта: кадры — harness, порт
+   сессии — фейковый handle. Условие закрытия: AC E10-S6.
+   (Пункт про затухание присутствия снят: дефект исправлен в этой же стори.)
+```
+
+## Саморевью
+
+Субагенты на глубине 0 недоступны: три роли (blind hunter, edge cases, verification gaps) пройдены
+самостоятельно. 12 находок с вердиктами и доказательствами — в `## Review Triage Log` спеки
+`spec-e10-s2-awareness-internal-safety-signal.md`. Применено 2 патча (эмиссия `checklistPeers` в `dispose`;
+продление присутствия), 1 находка отложена, 9 отклонены с проверкой по коду и прогонами.

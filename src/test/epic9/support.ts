@@ -319,6 +319,9 @@ function createFakeRealtime(generation: number): FakeRealtime {
         },
         statusListenerCount: listeners.size,
         getAwareness: () => new Map(),
+        // E10-S2: новый метод интерфейса RealtimeHandle; заглушка обязана его
+        // реализовать — иначе TypeScript не примет handle.
+        subscribeAwareness: () => () => undefined,
         sendUpdate: (update: Uint8Array) => {
           sends.push({ noteId: input.noteId, update });
 

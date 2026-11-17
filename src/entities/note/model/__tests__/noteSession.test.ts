@@ -176,6 +176,15 @@ interface FakeRealtime {
   emitStatus(status: RealtimeConnectionStatus): void;
   emitAccessRevoked(): void;
   emitNoteDeleted(): void;
+  /**
+   * Доставляет число видимых клиентов так, как это сделал бы движок (E10-S2).
+   *
+   * Повторяет контракт `subscribeAwareness`: наблюдатель получает число чужих
+   * клиентов; `0` движок присылает и при уничтожении состояния сокета.
+   */
+  emitAwareness(peerCount: number): void;
+  /** Сколько наблюдателей awareness живо сейчас (утечка подписки видна числом). */
+  awarenessListenerCount(): number;
 }
 
 function createFakeRealtime(): FakeRealtime {
@@ -185,6 +194,7 @@ function createFakeRealtime(): FakeRealtime {
   const inputs: OpenRealtimeInput[] = [];
   const sends: Uint8Array[] = [];
   const listeners = new Set<(status: RealtimeStatus) => void>();
+  const awarenessListeners = new Set<(peerCount: number) => void>();
   let status: RealtimeStatus = INITIAL_REALTIME_STATUS;
   let sendResult = (): boolean => false;
 
@@ -215,6 +225,13 @@ function createFakeRealtime(): FakeRealtime {
         },
         statusListenerCount: listeners.size,
         getAwareness: () => new Map(),
+        subscribeAwareness: (listener) => {
+          awarenessListeners.add(listener);
+
+          return () => {
+            awarenessListeners.delete(listener);
+          };
+        },
         sendUpdate: (update: Uint8Array) => {
           trace.push('socket:send');
           sends.push(update);
@@ -250,6 +267,12 @@ function createFakeRealtime(): FakeRealtime {
     },
     emitNoteDeleted() {
       inputs.at(-1)?.onNoteDeleted();
+    },
+    emitAwareness(peerCount) {
+      for (const listener of Array.from(awarenessListeners)) listener(peerCount);
+    },
+    awarenessListenerCount() {
+      return awarenessListeners.size;
     },
   };
 }
@@ -2302,5 +2325,48 @@ describe('createNoteSession: переотправка хвоста на connecte
     expect(harness.realtime.sends).toEqual([]);
     expect(harness.controller.getView().connection).toBe('connected');
     expect(harness.controller.getView().pendingSend).toBe(false);
+  });
+});
+
+describe('createNoteSession: видимые клиенты — сигнал, а не присутствие (E10-S2, AC4, AC5)', () => {
+  it('публикует число чужих клиентов по подписке и сбрасывает его при закрытии', async () => {
+    const harness = createHarness();
+
+    await harness.controller.activate(activation());
+
+    // Своего клиента в снимке нет: «в заметке один клиент» — это ноль.
+    expect(harness.controller.getView().checklistPeers).toBe(0);
+
+    harness.realtime.emitAwareness(1);
+    expect(harness.controller.getView().checklistPeers).toBe(1);
+
+    harness.realtime.emitAwareness(2);
+    expect(harness.controller.getView().checklistPeers).toBe(2);
+
+    // Второй клиент ушёл: движок присылает ноль при уничтожении состояния.
+    harness.realtime.emitAwareness(0);
+    expect(harness.controller.getView().checklistPeers).toBe(0);
+
+    harness.realtime.emitAwareness(1);
+    expect(harness.controller.getView().checklistPeers).toBe(1);
+
+    harness.controller.deactivate();
+
+    // Число — свойство соединения: закрыли сессию — ноль и ни одной подписки.
+    expect(harness.controller.getView().checklistPeers).toBe(0);
+    expect(harness.realtime.awarenessListenerCount()).toBe(0);
+  });
+
+  it('держит одну подписку на пару при повторной активации', async () => {
+    const harness = createHarness();
+
+    await harness.controller.activate(activation());
+    expect(harness.realtime.awarenessListenerCount()).toBe(1);
+
+    // Повторный `openRealtime` по той же паре возвращает тот же handle: вторая
+    // подписка удвоила бы слушателей и утекла бы при закрытии.
+    await harness.controller.activate(activation({ sessionState: 'DEGRADED' }));
+
+    expect(harness.realtime.awarenessListenerCount()).toBe(1);
   });
 });
