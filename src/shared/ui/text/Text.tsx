@@ -17,6 +17,7 @@ const KIT_TYPE = {
   subtitle: 'h4',
   body: 'body',
   caption: 'body-sm',
+  hint: 'body-xs',
   label: 'body-sm',
 } as const;
 
@@ -27,6 +28,7 @@ const text = tv({
       subtitle: '',
       body: '',
       caption: '',
+      hint: '',
       label: 'font-medium',
     },
     tone: {
