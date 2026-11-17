@@ -60,6 +60,7 @@ import { PROTOCOL_LIMITS } from '../../../../protocol/limits';
 import {
   createNoteSession,
   type NoteSessionAvailability,
+  type NoteSessionChecklistCommit,
   type NoteSessionDeps,
   type NoteSessionLocalEdit,
   type NoteSessionNote,
@@ -180,9 +181,13 @@ interface FakeRealtime {
    * Доставляет число видимых клиентов так, как это сделал бы движок (E10-S2).
    *
    * Повторяет контракт `subscribeAwareness`: наблюдатель получает число чужих
-   * клиентов; `0` движок присылает и при уничтожении состояния сокета.
+   * клиентов; `0` движок присылает и при уничтожении состояния сокета. Заодно
+   * обновляет снимок `getAwareness()`, чтобы «сколько клиентов видит сессия» было
+   * одним фактом, а не двумя (E10-S3 читает именно снимок в момент двери).
    */
   emitAwareness(peerCount: number): void;
+  /** Меняет снимок `getAwareness()` без уведомления подписки (E10-S3). */
+  setAwareness(peerCount: number): void;
   /** Сколько наблюдателей awareness живо сейчас (утечка подписки видна числом). */
   awarenessListenerCount(): number;
 }
@@ -197,6 +202,8 @@ function createFakeRealtime(): FakeRealtime {
   const awarenessListeners = new Set<(peerCount: number) => void>();
   let status: RealtimeStatus = INITIAL_REALTIME_STATUS;
   let sendResult = (): boolean => false;
+  // Снимок «чужих клиентов»: то, что движок отдаёт `getAwareness()` (E10-S2/S3).
+  let awarenessPeers = 0;
 
   const port: NoteSessionDeps['realtime'] = {
     open(input: OpenRealtimeInput): RealtimeHandle {
@@ -224,7 +231,13 @@ function createFakeRealtime(): FakeRealtime {
           };
         },
         statusListenerCount: listeners.size,
-        getAwareness: () => new Map(),
+        getAwareness: () =>
+          new Map(
+            Array.from({ length: awarenessPeers }, (_, index) => [
+              index + 1,
+              { clock: 1, state: {} as Readonly<Record<string, unknown>> },
+            ] as const),
+          ),
         subscribeAwareness: (listener) => {
           awarenessListeners.add(listener);
 
@@ -269,7 +282,12 @@ function createFakeRealtime(): FakeRealtime {
       inputs.at(-1)?.onNoteDeleted();
     },
     emitAwareness(peerCount) {
+      awarenessPeers = peerCount;
+
       for (const listener of Array.from(awarenessListeners)) listener(peerCount);
+    },
+    setAwareness(peerCount) {
+      awarenessPeers = peerCount;
     },
     awarenessListenerCount() {
       return awarenessListeners.size;
@@ -2368,5 +2386,74 @@ describe('createNoteSession: видимые клиенты — сигнал, а 
     await harness.controller.activate(activation({ sessionState: 'DEGRADED' }));
 
     expect(harness.realtime.awarenessListenerCount()).toBe(1);
+  });
+});
+
+describe('createNoteSession: порт перестановки отдаёт снимок клиентов (E10-S3, AC3, AC5)', () => {
+  it('число чужих клиентов берётся из `getAwareness()` в момент двери', async () => {
+    const commits: NoteSessionChecklistCommit[] = [];
+    const harness = createHarness({
+      doc: makeChecklistDocument(),
+      note: { noteId: 'n1', noteType: 'CHECKLIST', generation: 1 },
+      overrides: {
+        commitChecklistMutation: async (input) => {
+          commits.push(input);
+
+          return { ok: true, seq: commits.length, sent: true, itemIds: [], itemCount: 0, bytes: 1 };
+        },
+      },
+    });
+
+    await harness.controller.activate(activation());
+
+    const port = harness.controller.readChecklistDocument();
+
+    if (port === null) throw new Error('checklist port is missing');
+
+    // Сосед появился после того, как экран посчитал доступность: снимок читается
+    // портом, а не экраном (AC3).
+    harness.realtime.setAwareness(2);
+    await port.reorderChecklistItem('01K8E9J6DGNQ4X2ZH4T7W3C5YM', 0);
+
+    expect(commits).toHaveLength(1);
+    expect(commits[0]?.reorder).toEqual({ peerCount: 2 });
+
+    // Общий порт правок политику не получает: перестановку нельзя передать туда
+    // «как обычную мутацию» и обойти guard (AC5).
+    await port.applyChecklistMutation(() => undefined);
+
+    expect(commits).toHaveLength(2);
+    expect(commits[1]?.reorder).toBeUndefined();
+  });
+
+  it('после ухода соседа снимок пуст — перестановка снова без запрета', async () => {
+    const commits: NoteSessionChecklistCommit[] = [];
+    const harness = createHarness({
+      doc: makeChecklistDocument(),
+      note: { noteId: 'n1', noteType: 'CHECKLIST', generation: 1 },
+      overrides: {
+        commitChecklistMutation: async (input) => {
+          commits.push(input);
+
+          return { ok: true, seq: commits.length, sent: true, itemIds: [], itemCount: 0, bytes: 1 };
+        },
+      },
+    });
+
+    await harness.controller.activate(activation());
+
+    const port = harness.controller.readChecklistDocument();
+
+    if (port === null) throw new Error('checklist port is missing');
+
+    harness.realtime.emitAwareness(1);
+    expect(harness.controller.getView().checklistPeers).toBe(1);
+
+    harness.realtime.emitAwareness(0);
+    expect(harness.controller.getView().checklistPeers).toBe(0);
+
+    await port.reorderChecklistItem('01K8E9J6DGNQ4X2ZH4T7W3C5YM', 1);
+
+    expect(commits[0]?.reorder).toEqual({ peerCount: 0 });
   });
 });

@@ -27,7 +27,6 @@ import type { ChecklistMutation } from '@/shared/lib/content';
 
 import {
   addChecklistItemMutation,
-  moveChecklistItemMutation,
   removeChecklistItemMutation,
   setChecklistItemCheckedMutation,
   setChecklistItemTextMutation,
@@ -63,6 +62,15 @@ export interface UseChecklistEditorOptions {
    * ждёт отправки». Необязателен — без него поведение S2–S4.
    */
   readonly pendingSend?: boolean;
+  /**
+   * Сколько чужих клиентов видит сессия (E10-S3; AD-4).
+   *
+   * Берётся из снимка сессии (`NoteSessionView.checklistPeers`), а не из движка:
+   * экран и модель не знают awareness. `0` (и отсутствие поля) — поведение E9:
+   * перестановка доступна по позиции; `> 0` — `canMove*`/`canReorder` ложны, и
+   * причина приходит из словаря действий (AC2).
+   */
+  readonly peerCount?: number;
 }
 
 /** Результат хука: готовое состояние экрана и действия над пунктами (AC2–AC4). */
@@ -121,6 +129,7 @@ export function createChecklistEditor(
   noteType: string,
   checkMode: ChecklistCheckMode = 'document',
   pendingSend = false,
+  peerCount = 0,
 ): ChecklistEditorResult {
   const state = resolveChecklistEditorState({
     noteType,
@@ -130,6 +139,9 @@ export function createChecklistEditor(
     checkMode,
     // «Ещё не передано» — готовый факт сессии, а не измерение модели (E9-S5).
     pendingSend,
+    // Число чужих клиентов — факт снимка сессии (E10-S3, AC2): модель умножает на
+    // него доступность перестановки, политику не переписывая.
+    peerCount,
     read: document === null ? null : document.readItems(checkMode),
   });
 
@@ -153,7 +165,7 @@ export function createChecklistEditor(
 
     if (position === null) return refuseMissingItem();
 
-    return apply(() => moveChecklistItemMutation(itemId, position + offset));
+    return document.reorderChecklistItem(itemId, position + offset);
   };
 
   return {
@@ -165,7 +177,7 @@ export function createChecklistEditor(
     setItemChecked: (itemId: string, checked: boolean) =>
       apply(() => setChecklistItemCheckedMutation(itemId, checked)),
     moveItem: (itemId: string, toIndex: number) =>
-      apply(() => moveChecklistItemMutation(itemId, toIndex)),
+      document === null ? noDocument() : document.reorderChecklistItem(itemId, toIndex),
     moveUp: (itemId: string) => move(itemId, -1),
     moveDown: (itemId: string) => move(itemId, 1),
   };
@@ -179,10 +191,10 @@ export function createChecklistEditor(
  * пункты могли измениться, и не читает живой документ в обход снимка (AD-41).
  */
 export function useChecklistEditor(options: UseChecklistEditorOptions): ChecklistEditorResult {
-  const { document, noteType, checkMode = 'document', pendingSend = false } = options;
+  const { document, noteType, checkMode = 'document', pendingSend = false, peerCount = 0 } = options;
 
   return useMemo(
-    () => createChecklistEditor(document, noteType, checkMode, pendingSend),
-    [document, noteType, checkMode, pendingSend],
+    () => createChecklistEditor(document, noteType, checkMode, pendingSend, peerCount),
+    [document, noteType, checkMode, pendingSend, peerCount],
   );
 }

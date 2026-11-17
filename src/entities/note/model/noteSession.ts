@@ -76,6 +76,7 @@ import type {
 } from '@/shared/lib/realtime';
 
 import type { ChecklistCheckReadMode, ChecklistEditorRead } from './checklistEditorState';
+import { moveChecklistItemMutation } from './checklistMutations';
 import {
   EMPTY_NOTE_BODY,
   NOTE_BODY_ROOT,
@@ -240,6 +241,14 @@ export interface NoteSessionChecklistCommit {
   readonly generation: number;
   readonly doc: Y.Doc;
   readonly mutation: ChecklistMutation;
+  /**
+   * Правка — перестановка: число чужих клиентов на момент двери (E10-S3, AC3).
+   *
+   * Необязательно и только у перестановки: без поля дверь работает как в E9, с
+   * ним — сначала политика варианта A (`REORDER_BLOCKED_PEER`), и только потом
+   * схема, поколение, предел и запись.
+   */
+  readonly reorder?: { readonly peerCount: number };
   readonly send: (update: Uint8Array) => boolean;
 }
 
@@ -288,6 +297,22 @@ export interface NoteSessionChecklistDocument {
    * правило и единственный писатель — S4.
    */
   applyChecklistMutation(mutation: ChecklistMutation): Promise<NoteChecklistMutationResult>;
+  /**
+   * Перестановка пункта на другую позицию (E10-S3, AC2, AC3, AC5; AD-4, AD-38).
+   *
+   * Отдельный порт, а не мутация в `applyChecklistMutation`: политика варианта A
+   * («сессия не видит других клиентов и документ валиден») применяется только на
+   * этом пути и **до** мутации. Число видимых клиентов контроллер читает сам, в
+   * момент двери, из эфемерного снимка awareness (`handle.getAwareness()`);
+   * сокета нет — `0`, как в E9, и это названо, а не спрятано.
+   *
+   * Исход — тот же контракт, что у остальных правок: `REORDER_BLOCKED_PEER`,
+   * `DOCUMENT_SCHEMA_INVALID`, `CHECKLIST_MOVE_OUT_OF_BOUNDS`,
+   * `CHECKLIST_UNSUPPORTED_ITEM`, `SESSION_CLOSED`; успех — одна строка
+   * `yjs_updates` и один кадр существующим `send` (durable-before-send не
+   * переставлен).
+   */
+  reorderChecklistItem(itemId: string, toIndex: number): Promise<NoteChecklistMutationResult>;
 }
 
 /**
@@ -1594,94 +1619,136 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
       if (session === null || doc === null) return null;
       if (session.noteType !== 'CHECKLIST' || commit === undefined) return null;
 
+      /**
+       * Одна правка пунктов через дверь: гейты сессии, очередь и публикации
+       * (E9-S2, E9-S5, E10-S3; AD-5, AD-27, AD-36, AD-43).
+       *
+       * `build` вызывается **внутри** очереди, а не в момент постановки: так
+       * перестановка читает число видимых клиентов в тот момент, когда дверь
+       * действительно принимает решение, а не когда пользователь нажал кнопку
+       * (сосед мог появиться или уйти, пока задача ждала очереди). Для add/text/
+       * remove/check это ничего не меняет — построитель чистый.
+       *
+       * Почему общая функция, а не второй путь записи: все правки пунктов идут
+       * одной дверью и одной очередью, поэтому флаг `pendingSend`, полоска
+       * предела и уведомление о локальном коммите считаются один раз (AD-5, AD-30).
+       */
+      const runChecklistCommit = async (
+        build: () => {
+          readonly mutation: ChecklistMutation;
+          readonly reorder?: { readonly peerCount: number };
+        },
+      ): Promise<NoteChecklistMutationResult> => {
+        // Сессия закрыта или поколение сменилось: правка отбрасывается **до**
+        // применения (AD-36), и строка хвоста не переживёт документ.
+        if (session.closing || active !== session || deps.getEpoch() !== session.epoch) {
+          return { ok: false, code: 'SESSION_CLOSED' };
+        }
+
+        const run = async (): Promise<NoteChecklistMutationResult> => {
+          // Гейт перепроверяется и здесь: пока правка ждала очереди, сессию
+          // могли закрыть (`doc.destroy()`), а правка в уничтоженный документ
+          // уже не «применена и не сохранена», а просто не правка (AD-36).
+          if (session.closing || active !== session || deps.getEpoch() !== session.epoch) {
+            return { ok: false, code: 'SESSION_CLOSED' };
+          }
+
+          const input = build();
+
+          try {
+            return await commit({
+              noteId: session.noteId,
+              generation: session.generation,
+              doc,
+              mutation: input.mutation,
+              // Политика перестановки — только у перестановки (E10-S3): дверь
+              // получает число чужих клиентов, снятое прямо перед записью, и
+              // отказывает до мутации при `peerCount > 0`.
+              ...(input.reorder === undefined ? {} : { reorder: input.reorder }),
+              // Сокет читается в момент отправки: он мог ещё не открыться
+              // (`false` — строка остаётся `acked = 0`), мог быть закрыт или
+              // принадлежать чужому `epoch` — движок вернёт `false` сам
+              // (AD-33, AD-36). Бросать отсюда нельзя: это путь правки.
+              send: (bytes: Uint8Array) => session.handle?.sendUpdate(bytes) ?? false,
+            });
+          } catch (error) {
+            return refusalFromThrow(error);
+          }
+        };
+
+        // Правки пунктов идут строго по одной (см. `checklistQueue`).
+        const next = checklistQueue.then(run, run);
+        checklistQueue = next.catch(() => undefined);
+
+        const result = await next;
+
+        if (!session.closing && active === session) {
+          // Отказ по пределу документа обязан дойти до экрана (E9-S5, AC3):
+          // полоска `note-view-document-too-large` — существующая, и путь
+          // пунктов показывает её так же, как зеркальный путь и входящий
+          // апдейт. Вторая полоска, второй текст и вторая кнопка не заводятся.
+          if (
+            !result.ok &&
+            result.code === 'DOCUMENT_TOO_LARGE' &&
+            typeof result.limitBytes === 'number'
+          ) {
+            publishFor(session, {
+              documentLimit: {
+                reason: 'DOCUMENT_TOO_LARGE',
+                limitBytes: result.limitBytes,
+              },
+            });
+          }
+
+          if (result.ok && result.seq !== null) {
+            // Документ изменился и записан — причина предела снимается: полоска
+            // живёт, пока документ не принял ни одной правки (как у зеркала).
+            publishFor(session, { documentLimit: null });
+
+            // Кадр мог не уйти (`send === false`): правка durable, но ещё не
+            // передана, и экран обязан показать это состоянием, а не потерей
+            // (E9-S5, AC1; AD-5, AD-47). Снять флаг может только переотправка
+            // с `remaining === 0`.
+            if (!result.sent) {
+              publishFor(session, { pendingSend: true });
+            }
+          }
+        }
+
+        // Строка уже в базе — это локальный коммит (E6-S7, AC3). Уведомление
+        // шлётся только живой сессии: закрытой синхронизировать нечего.
+        if (result.ok && result.seq !== null && !session.closing && active === session) {
+          deps.onLocalCommit?.();
+        }
+
+        // Результат двери возвращается как есть: если сессия закрылась уже
+        // после персиста, честный ответ — «записано», а не «отказ».
+        return result;
+      };
+
       return {
         noteType: session.noteType,
         schemaVersion: readDocumentSchemaVersion(doc),
         scheduleKind: session.scheduleKind,
         readItems: (mode?: ChecklistCheckReadMode) => readChecklistDocumentItems(doc, mode),
-        applyChecklistMutation: async (
-          mutation: ChecklistMutation,
-        ): Promise<NoteChecklistMutationResult> => {
-          // Сессия закрыта или поколение сменилось: правка отбрасывается **до**
-          // применения (AD-36), и строка хвоста не переживёт документ.
-          if (session.closing || active !== session || deps.getEpoch() !== session.epoch) {
-            return { ok: false, code: 'SESSION_CLOSED' };
-          }
-
-          const run = async (): Promise<NoteChecklistMutationResult> => {
-            // Гейт перепроверяется и здесь: пока правка ждала очереди, сессию
-            // могли закрыть (`doc.destroy()`), а правка в уничтоженный документ
-            // уже не «применена и не сохранена», а просто не правка (AD-36).
-            if (session.closing || active !== session || deps.getEpoch() !== session.epoch) {
-              return { ok: false, code: 'SESSION_CLOSED' };
-            }
-
-            try {
-              return await commit({
-                noteId: session.noteId,
-                generation: session.generation,
-                doc,
-                mutation,
-                // Сокет читается в момент отправки: он мог ещё не открыться
-                // (`false` — строка остаётся `acked = 0`), мог быть закрыт или
-                // принадлежать чужому `epoch` — движок вернёт `false` сам
-                // (AD-33, AD-36). Бросать отсюда нельзя: это путь правки.
-                send: (bytes: Uint8Array) => session.handle?.sendUpdate(bytes) ?? false,
-              });
-            } catch (error) {
-              return refusalFromThrow(error);
-            }
-          };
-
-          // Правки пунктов идут строго по одной (см. `checklistQueue`).
-          const next = checklistQueue.then(run, run);
-          checklistQueue = next.catch(() => undefined);
-
-          const result = await next;
-
-          if (!session.closing && active === session) {
-            // Отказ по пределу документа обязан дойти до экрана (E9-S5, AC3):
-            // полоска `note-view-document-too-large` — существующая, и путь
-            // пунктов показывает её так же, как зеркальный путь и входящий
-            // апдейт. Вторая полоска, второй текст и вторая кнопка не заводятся.
-            if (
-              !result.ok &&
-              result.code === 'DOCUMENT_TOO_LARGE' &&
-              typeof result.limitBytes === 'number'
-            ) {
-              publishFor(session, {
-                documentLimit: {
-                  reason: 'DOCUMENT_TOO_LARGE',
-                  limitBytes: result.limitBytes,
-                },
-              });
-            }
-
-            if (result.ok && result.seq !== null) {
-              // Документ изменился и записан — причина предела снимается: полоска
-              // живёт, пока документ не принял ни одной правки (как у зеркала).
-              publishFor(session, { documentLimit: null });
-
-              // Кадр мог не уйти (`send === false`): правка durable, но ещё не
-              // передана, и экран обязан показать это состоянием, а не потерей
-              // (E9-S5, AC1; AD-5, AD-47). Снять флаг может только переотправка
-              // с `remaining === 0`.
-              if (!result.sent) {
-                publishFor(session, { pendingSend: true });
-              }
-            }
-          }
-
-          // Строка уже в базе — это локальный коммит (E6-S7, AC3). Уведомление
-          // шлётся только живой сессии: закрытой синхронизировать нечего.
-          if (result.ok && result.seq !== null && !session.closing && active === session) {
-            deps.onLocalCommit?.();
-          }
-
-          // Результат двери возвращается как есть: если сессия закрылась уже
-          // после персиста, честный ответ — «записано», а не «отказ».
-          return result;
-        },
+        applyChecklistMutation: (mutation: ChecklistMutation) =>
+          runChecklistCommit(() => ({ mutation })),
+        /**
+         * Единственный порт перестановки (E10-S3, AC3, AC5).
+         *
+         * Отдельный метод, а не мутация в общем порту: политику нельзя обойти,
+         * передав `moveChecklistItemMutation` «как обычную правку» — дверь видит
+         * `reorder` только здесь. Построитель перестановки остаётся один
+         * (`checklistMutations.ts`), и `moveItem` зовётся только из него.
+         */
+        reorderChecklistItem: (itemId: string, toIndex: number) =>
+          runChecklistCommit(() => ({
+            mutation: moveChecklistItemMutation(itemId, toIndex),
+            // Снимок читается в момент двери: сокета нет (офлайн, закрытая
+            // сессия) — `0`, и это названо: без сокета других клиентов не видно
+            // вовсе, и перестановка остаётся доступной, как в E9.
+            reorder: { peerCount: session.handle?.getAwareness().size ?? 0 },
+          })),
       };
     },
 

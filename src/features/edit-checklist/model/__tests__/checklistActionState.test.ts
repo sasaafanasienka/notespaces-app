@@ -16,6 +16,7 @@ import {
   canRunChecklistAction,
   checklistActionStatus,
   checklistCheckAction,
+  checklistReorderReason,
   resolveChecklistActionState,
 } from '../checklistActionState';
 import type { ChecklistEditorState, NoteChecklistMutationResult } from '@/entities/note';
@@ -46,6 +47,10 @@ function editorState(overrides: Partial<ChecklistEditorState> = {}): ChecklistEd
     // E9-S5: состояние «ещё не передано» появилось в состоянии экрана; здесь его
     // нет (правка отправлена), и срез действий от него не зависит.
     pendingSend: false,
+    // E10-S3: общий запрет перестановки появился в состоянии экрана (сосед в
+    // заметке). Литерал дополнен полем — существующие ожидания не менялись:
+    // по умолчанию переставлять можно, как в E9.
+    canReorder: true,
     ...overrides,
   };
 }
@@ -61,6 +66,8 @@ const READ_ONLY = editorState({
   canEditText: false,
   canRemove: false,
   canToggle: false,
+  // E10-S3: read-only запрещает и перестановку — поле добавлено в литерал.
+  canReorder: false,
 });
 
 /** Отказ чтения: документ вне v1. */
@@ -74,6 +81,8 @@ const REFUSED = editorState({
   canEditText: false,
   canRemove: false,
   canToggle: false,
+  // E10-S3: отказ чтения запрещает и перестановку — поле добавлено в литерал.
+  canReorder: false,
 });
 
 describe('resolveChecklistActionState: три состояния (AD-41)', () => {
@@ -235,5 +244,49 @@ describe('checklistCheckAction: один авторитет `checked` (AC3, AC4)
 
   it('режимов ровно три', () => {
     expect(CHECKLIST_CHECK_ACTIONS).toEqual(['document', 'overlay', 'unsupported']);
+  });
+});
+
+describe('E10-S3: перестановка по политике варианта A (AC2, AC5)', () => {
+  it('canRunChecklistAction для перестановки читает `canReorder`, а не правку текста', () => {
+    const blocked = editorState({ canReorder: false });
+
+    expect(canRunChecklistAction(blocked, 'moveUp')).toBe(false);
+    expect(canRunChecklistAction(blocked, 'moveDown')).toBe(false);
+
+    // Совместная правка не выключает остальные действия (AC2).
+    expect(canRunChecklistAction(blocked, 'add')).toBe(true);
+    expect(canRunChecklistAction(blocked, 'editText')).toBe(true);
+    expect(canRunChecklistAction(blocked, 'remove')).toBe(true);
+  });
+
+  it('причина недоступности — строка словаря, а не литерал в разметке', () => {
+    expect(checklistReorderReason(editorState({ canReorder: false }))).toBe(
+      CHECKLIST_ACTION_TEXTS.peer,
+    );
+    expect(checklistReorderReason(editorState({ canReorder: true }))).toBeNull();
+  });
+
+  it('read-only объясняется существующей полосой: второго текста нет', () => {
+    expect(checklistReorderReason(READ_ONLY)).toBeNull();
+    expect(checklistReorderReason(REFUSED)).toBeNull();
+  });
+
+  it('словарь называет причину и пустым не бывает', () => {
+    expect(CHECKLIST_ACTION_TEXTS.peer.trim().length).toBeGreaterThan(0);
+    // Причина — про недоступность действия, а не про присутствие людей: R7.
+    expect(CHECKLIST_ACTION_TEXTS.peer).not.toContain('здесь');
+  });
+
+  it('resolveChecklistActionState выключает перестановку решением модели', () => {
+    const state = resolveChecklistActionState({
+      action: 'moveUp',
+      status: 'idle',
+      code: null,
+      editor: editorState({ canReorder: false }),
+    });
+
+    expect(state.enabled).toBe(false);
+    expect(state.label).toBe(CHECKLIST_ACTION_TEXTS.moveUp);
   });
 });

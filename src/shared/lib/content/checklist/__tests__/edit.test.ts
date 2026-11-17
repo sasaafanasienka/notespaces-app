@@ -22,6 +22,7 @@ import {
   commitChecklistMutation,
   fenceNotes,
   insertItem,
+  moveItem,
   readChecklistItems,
   removeItemById,
   resetFenceForTests,
@@ -1020,6 +1021,297 @@ describe('commitChecklistMutation: заголовок чек-листа (E9-S4, 
       // не открывается (AC2: одна запись на окно, а окна здесь нет).
       expect(result).toMatchObject({ ok: true, seq: null });
       expect(scheduled).toEqual([]);
+    } finally {
+      doc.destroy();
+    }
+  });
+});
+
+describe('E10-S3: политика перестановки в двери (AC1, AC3, AC4)', () => {
+  let db: Db | undefined;
+
+  beforeEach(() => {
+    resetFenceForTests();
+  });
+
+  afterEach(async () => {
+    resetFenceForTests();
+    await db?.close();
+    db = undefined;
+  });
+
+  async function openDatabase(): Promise<Db> {
+    db = await openTestDatabase();
+    await db.driver.run(
+      `INSERT INTO notes (id, workspace_id, title, type, lifecycle, note_generation, version, raw_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        NOTE_ID,
+        WORKSPACE_ID,
+        null,
+        'CHECKLIST',
+        'READY',
+        GENERATION,
+        1,
+        JSON.stringify({ id: NOTE_ID, type: 'CHECKLIST' }),
+        '2026-11-17T00:00:00.000Z',
+      ],
+    );
+
+    return db;
+  }
+
+  function options(database: Db) {
+    return { openDatabase: async () => ({ driver: database.driver }) };
+  }
+
+  async function tailRows(database: Db): Promise<readonly TailRow[]> {
+    return database.driver.getAll<TailRow>(
+      `SELECT seq, generation, acked, quarantined, length("update") AS bytes
+       FROM yjs_updates ORDER BY seq ASC`,
+    );
+  }
+
+  /** Документ с двумя живыми пунктами одного `id`: так выглядит слияние (AD-43). */
+  function duplicateIdDocument(): Y.Doc {
+    const doc = checklistDocument();
+
+    doc.transact(() => {
+      for (const text of ['first', 'second']) {
+        const item = new Y.Map<unknown>();
+        item.set('id', ITEM_A);
+        item.set('text', new Y.Text(text));
+        item.set('checked', false);
+        doc.getArray('items').push([item]);
+      }
+    });
+
+    return doc;
+  }
+
+  it('peerCount > 0: REORDER_BLOCKED_PEER без строки, кадра и мутации', async () => {
+    const database = await openDatabase();
+    const doc = documentWithItems([ITEM_A, ITEM_B]);
+    const before = documentBytes(doc);
+    const sent: Uint8Array[] = [];
+    const executed: string[] = [];
+
+    try {
+      const result = await commitChecklistMutation(
+        {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          doc,
+          mutation: (items) => {
+            executed.push('mutation');
+            moveItem(items, ITEM_B, 0);
+          },
+          reorder: { peerCount: 1 },
+          send: (update) => {
+            sent.push(update);
+
+            return true;
+          },
+        },
+        options(database),
+      );
+
+      expect(result).toEqual({ ok: false, code: 'REORDER_BLOCKED_PEER' });
+      // Отказ пришёл до мутации: на копии не исполнялось ничего, поэтому и
+      // транзакции на клоне не было (AC3).
+      expect(executed).toEqual([]);
+      expect(await tailRows(database)).toHaveLength(0);
+      expect(sent).toHaveLength(0);
+      expect(documentBytes(doc)).toEqual(before);
+      expect(readChecklistItems(doc).map((item) => item.id)).toEqual([ITEM_A, ITEM_B]);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('документ вне схемы: DOCUMENT_SCHEMA_INVALID с тем же следом (AD-43)', async () => {
+    const database = await openDatabase();
+    const doc = duplicateIdDocument();
+    const before = documentBytes(doc);
+    const executed: string[] = [];
+    const sent: Uint8Array[] = [];
+
+    try {
+      const result = await commitChecklistMutation(
+        {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          doc,
+          mutation: (items) => {
+            executed.push('mutation');
+            moveItem(items, ITEM_A, 1);
+          },
+          reorder: { peerCount: 0 },
+          send: (update) => {
+            sent.push(update);
+
+            return true;
+          },
+        },
+        options(database),
+      );
+
+      expect(result).toEqual({ ok: false, code: 'DOCUMENT_SCHEMA_INVALID' });
+      expect(executed).toEqual([]);
+      expect(await tailRows(database)).toHaveLength(0);
+      expect(sent).toHaveLength(0);
+      // Документ не «чинится»: байты прежние, дубликат на месте (AD-43).
+      expect(documentBytes(doc)).toEqual(before);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('оба нарушения: код первого правила — сначала «есть другой клиент»', async () => {
+    const database = await openDatabase();
+    const doc = duplicateIdDocument();
+
+    try {
+      const result = await commitChecklistMutation(
+        {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          doc,
+          mutation: (items) => {
+            moveItem(items, ITEM_A, 1);
+          },
+          reorder: { peerCount: 1 },
+          send: () => true,
+        },
+        options(database),
+      );
+
+      expect(result).toEqual({ ok: false, code: 'REORDER_BLOCKED_PEER' });
+      expect(await tailRows(database)).toHaveLength(0);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('peerCount = 0: перестановка идёт дверью — одна строка, один кадр, порядок 2,1,3', async () => {
+    const database = await openDatabase();
+    const doc = documentWithItems([ITEM_A, ITEM_B, ITEM_C]);
+    const textBefore = new Map(
+      readChecklistItems(doc).map((item) => [item.id, item.text] as const),
+    );
+    const sent: Uint8Array[] = [];
+
+    try {
+      const result = await commitChecklistMutation(
+        {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          doc,
+          mutation: (items) => {
+            moveItem(items, ITEM_B, 0);
+          },
+          reorder: { peerCount: 0 },
+          send: (update) => {
+            sent.push(update);
+
+            return true;
+          },
+        },
+        options(database),
+      );
+
+      expect(result.ok).toBe(true);
+
+      const items = readChecklistItems(doc);
+
+      expect(items.map((item) => item.id)).toEqual([ITEM_B, ITEM_A, ITEM_C]);
+      expect(new Set(items.map((item) => item.id)).size).toBe(3);
+
+      for (const item of items) {
+        expect(item.text).toBe(textBefore.get(item.id));
+      }
+
+      const rows = await tailRows(database);
+
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ generation: GENERATION, acked: 0, quarantined: 0 });
+      expect(sent).toHaveLength(1);
+      // Кадр несёт ровно те байты, что легли в строку: durable-before-send.
+      expect(sent[0]?.length).toBe(rows[0]?.bytes);
+
+      // Раунд-трип даёт тот же порядок и те же `id` (AC4).
+      const replica = new Y.Doc();
+
+      try {
+        Y.applyUpdate(replica, Y.encodeStateAsUpdate(doc));
+        expect(readChecklistItems(replica).map((item) => item.id)).toEqual([
+          ITEM_B,
+          ITEM_A,
+          ITEM_C,
+        ]);
+      } finally {
+        replica.destroy();
+      }
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('peerCount = 0 и send === false: строка durable и ждёт соединения (acked = 0)', async () => {
+    const database = await openDatabase();
+    const doc = documentWithItems([ITEM_A, ITEM_B]);
+
+    try {
+      const result = await commitChecklistMutation(
+        {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          doc,
+          mutation: (items) => {
+            moveItem(items, ITEM_B, 0);
+          },
+          reorder: { peerCount: 0 },
+          send: () => false,
+        },
+        options(database),
+      );
+
+      expect(result).toMatchObject({ ok: true, sent: false });
+
+      const rows = await tailRows(database);
+
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.acked).toBe(0);
+      expect(readChecklistItems(doc).map((item) => item.id)).toEqual([ITEM_B, ITEM_A]);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('перестановка за границы остаётся существующим кодом (AC4)', async () => {
+    const database = await openDatabase();
+    const doc = documentWithItems([ITEM_A, ITEM_B]);
+    const before = documentBytes(doc);
+
+    try {
+      const result = await commitChecklistMutation(
+        {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          doc,
+          mutation: (items) => {
+            moveItem(items, ITEM_A, 5);
+          },
+          reorder: { peerCount: 0 },
+          send: () => true,
+        },
+        options(database),
+      );
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.code).toBe(CHECKLIST_ERROR_CODES.moveOutOfBounds);
+      expect(await tailRows(database)).toHaveLength(0);
+      expect(documentBytes(doc)).toEqual(before);
     } finally {
       doc.destroy();
     }

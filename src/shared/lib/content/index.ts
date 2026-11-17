@@ -235,6 +235,21 @@ export {
   type CommitChecklistMutationResult,
 } from './checklist/edit';
 /*
+ * Политика перестановки — вариант A (E10-S3; AD-4, AD-38, AD-43).
+ *
+ * Наружу — чистая функция и её коды: «сессия не видит других клиентов» и «документ
+ * проходит v1» решаются одним местом, а не `if` в двери записи и не второй
+ * проверкой на экране. Модуль не импортирует Yjs, realtime и сущности и не читает
+ * документ, поэтому его таблица истинности проверяется без движка и базы.
+ */
+export {
+  REORDER_POLICY_REFUSAL_CODES,
+  resolveReorderPolicy,
+  type ReorderPolicyDecision,
+  type ReorderPolicyInput,
+  type ReorderPolicyRefusalCode,
+} from './checklist/policy';
+/*
  * Версия схемы и её чтение из документа (E4-S2, AD-43).
  *
  * Гейт «редактор включается только для `TEXT` и известной схемы» живёт в

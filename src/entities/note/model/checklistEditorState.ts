@@ -132,6 +132,19 @@ export interface ChecklistEditorState {
   /** Режим авторитета `checked`, по которому прочитаны строки (E9-S3, AC3, AC4). */
   readonly checkMode: ChecklistCheckMode;
   /**
+   * Можно ли переставлять пункты **вообще** (E10-S3, AC2, AC5; AD-4).
+   *
+   * Отдельный boolean, а не «посмотреть на `rows[0].canMoveUp`»: перестановка
+   * запрещена и тогда, когда двигать нечего (один пункт), и тогда, когда в заметке
+   * есть другой клиент. Срез действий и экран читают одно решение, а не
+   * пересчитывают политику каждый по-своему.
+   *
+   * `false` при `peerCount > 0` — то есть когда сессия видит другого клиента:
+   * перестановка пересоздаёт пункт с тем же `id`, и одновременная перестановка
+   * двух клиентов дала бы документ вне схемы (вариант A отказывает, а не мержит).
+   */
+  readonly canReorder: boolean;
+  /**
    * Можно ли переключать отметку **здесь** (E9-S3, AC3).
    *
    * Только в режиме `document`: в режиме `overlay` авторитетен overlay дня, и
@@ -179,6 +192,15 @@ export interface ChecklistEditorStateInput {
    * Необязателен: без него поведение S2–S4 (флага нет).
    */
   readonly pendingSend?: boolean;
+  /**
+   * Сколько **чужих** клиентов видит сессия (E10-S3, AC2; AD-4).
+   *
+   * Необязателен и по умолчанию `0` — поведение E9: доступность перестановки
+   * решает позиция. `> 0` — перестановка недоступна (вариант A), остальные
+   * действия не меняются. Число приходит из снимка сессии, а не считается здесь:
+   * awareness — свойство соединения, а не документа (AD-33).
+   */
+  readonly peerCount?: number;
 }
 
 /** Счётчики по строкам: число пунктов и число отмеченных. */
@@ -221,12 +243,20 @@ export function resolveChecklistEditorState(
   // считает строки хвоста и не читает базу. Без него поведение S2–S4.
   const pendingSend = input.pendingSend === true;
 
+  // Политика варианта A на уровне модели (E10-S3, AC2): перестановка запрещена,
+  // пока сессия видит другого клиента. Второго правила здесь нет — решение уже
+  // принято публикацией `checklistPeers` и функцией `resolveReorderPolicy` в двери;
+  // модель только переводит число в доступность, как и `checked` — в `canToggle`.
+  const peerCount = typeof input.peerCount === 'number' ? input.peerCount : 0;
+  const noPeers = !(peerCount > 0);
+
   const emptyCounts: ChecklistEditorCounts = { items: 0, checked: 0 };
   const noActions = {
     canAdd: false,
     canEditText: false,
     canRemove: false,
     canToggle: false,
+    canReorder: false,
   } as const;
 
   if (input.read === null) {
@@ -273,8 +303,10 @@ export function resolveChecklistEditorState(
     position,
     // Доступность перестановки — решение модели, а не `disabled`-логика в
     // разметке (E9-S3, AC5): первый пункт не поднимается, последний не опускается.
-    canMoveUp: editability.editable && position > 0,
-    canMoveDown: editability.editable && position < itemCount - 1,
+    // С E10-S3 оба условия умножаются на политику варианта A: пока сессия видит
+    // другого клиента, переставлять нельзя ни один пункт (AC2).
+    canMoveUp: editability.editable && noPeers && position > 0,
+    canMoveDown: editability.editable && noPeers && position < itemCount - 1,
     nextChecked: !item.checked,
   }));
 
@@ -293,5 +325,8 @@ export function resolveChecklistEditorState(
     canEditText: editability.editable,
     canRemove: editability.editable,
     canToggle,
+    // Общий запрет перестановки при видимом соседе (E10-S3, AC2): не зависит от
+    // числа строк, поэтому отдельный boolean, а не вывод из `rows`.
+    canReorder: editability.editable && noPeers,
   };
 }

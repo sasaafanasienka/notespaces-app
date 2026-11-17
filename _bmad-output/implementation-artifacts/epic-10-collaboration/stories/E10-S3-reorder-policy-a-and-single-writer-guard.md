@@ -2,7 +2,7 @@
 story: E10-S3
 epic: E10
 title: "Guard перестановки: вариант A"
-status: ready
+status: done
 baseline_commit: 51057b2d7d3a289127385bbdf37b8a1ffdc05b27
 depends_on: [E10-S2]
 ad: [AD-4, AD-20, AD-38, AD-43, AD-49, AD-50]
@@ -230,19 +230,101 @@ git diff --stat -- contracts ARCHITECTURE-SPINE.md src/shared/api/transport.ts s
 
 ## Задачи (чеклист)
 
-- [ ] `policy.ts`: чистая `resolveReorderPolicy` с таблицей истинности и порядком правил.
-- [ ] `edit.ts`: `reorder?: { peerCount }` в двери; отказ `REORDER_BLOCKED_PEER` до мутации; валидация
+- [x] `policy.ts`: чистая `resolveReorderPolicy` с таблицей истинности и порядком правил.
+- [x] `edit.ts`: `reorder?: { peerCount }` в двери; отказ `REORDER_BLOCKED_PEER` до мутации; валидация
       документа — существующая.
-- [ ] `content/index.ts`: публичный API политики.
-- [ ] `noteSession.ts`: порт `reorderChecklistItem` с числом клиентов из снимка; `applyChecklistMutation` без
+- [x] `content/index.ts`: публичный API политики.
+- [x] `noteSession.ts`: порт `reorderChecklistItem` с числом клиентов из снимка; `applyChecklistMutation` без
       перестановки.
-- [ ] `useChecklistEditor.ts`: `moveUp`/`moveDown` через новый порт.
-- [ ] `checklistEditorState.ts`: `peerCount` и `canMove*`; `checklistActionState.ts`: строка причины.
-- [ ] `NoteViewPage.tsx`: передача `checklistPeers`; без литералов.
-- [ ] Тесты: политика, отказ без следа, разрешённая перестановка, `canMove*` при 1/0 клиентах, снятие при
+- [x] `useChecklistEditor.ts`: `moveUp`/`moveDown` через новый порт.
+- [x] `checklistEditorState.ts`: `peerCount` и `canMove*`; `checklistActionState.ts`: строка причины.
+- [x] `NoteViewPage.tsx`: передача `checklistPeers`; без литералов.
+- [x] Тесты: политика, отказ без следа, разрешённая перестановка, `canMove*` при 1/0 клиентах, снятие при
       уходе клиента.
-- [ ] `collaborationPolicy.test.ts`: страж одного пути перестановки.
-- [ ] Стражи «Проверки» зелёные; гейты 0; авторитет `checked` и границы без diff. Коммит `feat(E10-S3): …`
+- [x] `collaborationPolicy.test.ts`: страж одного пути перестановки.
+- [x] Стражи «Проверки» зелёные; гейты 0; авторитет `checked` и границы без diff. Коммит `feat(E10-S3): …`
       делает разработчик стори.
 
 ## Отчёт по сборке
+
+Сделано ровно объём AC1–AC7; «Вне объёма» не тронуто.
+
+**Что изменено.** Продуктовых файлов десять. (1) `shared/lib/content/checklist/policy.ts` — новый: чистая
+`resolveReorderPolicy({ peerCount, documentValid })` и `REORDER_POLICY_REFUSAL_CODES`; без импортов, без
+чтения документа, без записи. (2) `checklist/edit.ts` — в `CommitChecklistMutationInput` появился
+`reorder?: { peerCount }`, в коды отказа — `REORDER_BLOCKED_PEER`; порядок guard'ов теперь fence → политика →
+схема → поколение → мутация на клоне → предел → `applyUpdate` → `commitLocalUpdate`, и он назван в шапке и в
+`Шаг N`-комментариях. Валидность для политики считается **чтением** живого документа теми же
+`readDocumentShape` + `readChecklistItems` (второго описания формы нет), поэтому отказ приходит до транзакции
+на клоне. (3) `shared/lib/content/index.ts` — публичный экспорт политики. (4) `noteSession.ts` — порт
+`reorderChecklistItem(itemId, toIndex)`; общая функция `runChecklistCommit` держит те же гейты
+(`closing`/`active`/`epoch`), ту же очередь и те же публикации (`documentLimit`, `pendingSend`,
+`onLocalCommit`); число клиентов читается как `session.handle?.getAwareness().size ?? 0` внутри очереди, перед
+`commit`. `applyChecklistMutation(mutation)` остался прежним — перестановку он не принимает. (5)
+`useChecklistEditor.ts` — `moveUp`/`moveDown`/`moveItem` идут в новый порт, `peerCount` пробрасывается в
+модель. (6) `checklistEditorState.ts` — вход `peerCount?` (по умолчанию 0 — поведение E9), `canReorder` в
+состоянии, `canMove*` умножаются на «клиентов нет». (7) `checklistActionState.ts` — `canRunChecklistAction`
+для `moveUp`/`moveDown` читает `canReorder` (и получил явную ветку `editText`, см. ниже), в словаре появилась
+строка `peer`, добавлена `checklistReorderReason`. (8) `ui/MoveItemButton.tsx` — необязательная причина под
+выключенной кнопкой. (9) `note-view/ui/NoteViewPage.tsx` — `peerCount: note.checklistPeers` и причина из
+словаря, ни одного литерала причины. (10) Два публичных `index.ts` (content, features) — новые имена.
+
+**Тесты: 47 новых, 2 новых файла.** `policy.test.ts` (9: таблица истинности, порядок правил, `NaN`/`-1`,
+чистота модуля), `edit.test.ts` (+6: отказ без следа при соседе, `DOCUMENT_SCHEMA_INVALID` на дубликате `id`,
+приоритет первого правила, разрешённая перестановка с раунд-трипом, `send === false` → `acked = 0`, границы),
+`checklistEditorState.test.ts` (+7: 1 клиент → все `canMove*` ложны, остальные действия прежние, 0 клиентов →
+по позиции, снятие сигнала), `useChecklistEditor.test.ts` (+5: сосед появился после расчёта модели → отказ на
+порту без строки/кадра/байт; модель при 1 клиенте; клиент ушёл → снова работает; отдельный порт; закрытая
+сессия), `noteSession.test.ts` (+2: снимок движка → `reorder: { peerCount }` в дверь на 0 и 2, у общего порта
+политики нет), `checklistActionState.test.ts` (+5), `collaborationPolicy.test.ts` (13: один путь, коды, слои,
+отсутствие присутствия).
+
+**Переписанные старые ожидания — два, оба названы.** (1) `checklistActionState.test.ts`: литерал
+`ChecklistEditorState` (helper `editorState`, `READ_ONLY`, `REFUSED`) дополнен полем `canReorder` — причина:
+поле появилось в контракте состояния, без него TypeScript не принимает литерал; значения выбраны так, чтобы
+старые ожидания остались прежними (`true` по умолчанию, `false` у read-only и отказа чтения). (2)
+`fake`-handle в `useChecklistEditor.test.ts` и `noteSession.test.ts`: `getAwareness()` перестал быть
+константой `new Map()` и отдаёт снимок заданного размера (`peers`/`setAwareness`) — причина: с S3 порт читает
+именно снимок, и «0 клиентов» должен быть фактом движка, а не пустой картой по умолчанию; публикация
+`checklistPeers` подпиской не изменилась. Ни одно старое утверждение не ослаблено: все прежние тесты зелёные.
+
+**Числа гейтов (2026-11-17, Node v22.23.4).** `npx tsc --noEmit` — 0. `npx oxlint` — 0 предупреждений, 0
+ошибок (587 файлов). `npx steiger ./src` — «No problems found!». `npx vitest run` — 234 файла / 3210 тестов,
+exit 0 (baseline E10-S2: 232 / 3163). `npm run ci` — 0. Точечно: `content/checklist` 5/80, `entities/note/model`
+21/296, `features/edit-checklist` 1/20, `src/test/__tests__` 21/273. Границы без diff: `contracts/`, спина
+(настоящий путь `_bmad-output/planning-artifacts/architecture/architecture-notespaces-app-2026-11-11/`),
+`src/shared/api/transport.ts`, `src/protocol/`, `package.json`, `editor-web/`, `scripts/`,
+`src/features/toggle-checklist-item`, `src/entities/occurrence`. Схема v7 и восемь таблиц не тронуты. Порядок
+AD-30 не тронут: один push/один pull, страница+курсор, компакция по DV, `tail/outgoing.ts` без diff.
+Evidence: `evidence/E10-S3-gates.txt`; спека — `spec-e10-s3-reorder-policy-a-and-single-writer-guard.md`.
+
+**Отклонения (три, с причинами).** (1) Первый страж «Проверки» — `Select-String "moveItem\("` — **не пуст и
+не может быть пустым**: `removeItem(` содержит `moveItem(`, а харнесс S1 `src/test/convergence/checklistClient.ts:197`
+зовёт писателя прямо на двух клиентах (это тест сходимости, а не второй путь продукта). Статический тест
+меряет то же правило по **продовым** файлам с границей слова и с `moveItem(\s*items`; ожидаемый список —
+`write.ts` (определение) и `checklistMutations.ts` (единственный вызов), и оба обязаны присутствовать, иначе
+страж вакуумный. (2) Второй страж — `moveChecklistItemMutation` — по подстроке тоже не пуст:
+`removeChecklistItemMutation` содержит его. Страж с `\b` даёт ровно `checklistMutations.ts` и
+`noteSession.ts`. (3) Третий страж — `getAwareness|checklistPeers` выше `entities` — не может быть пустым по
+самой стори: «Файлы» и AC2 требуют, чтобы `NoteViewPage` передавала `checklistPeers` в модель. Выполнено и
+проверено: `getAwareness` выше `entities` — ноль вхождений, `checklistPeers` — ровно одна передача пропса в
+`NoteViewPage` (`peerCount: note.checklistPeers`); это и есть «число клиентов пропсом, а не снимком движка».
+
+**Отклонения по существу (два, оба названы).** (а) Перестановка по документу с `schemaVersion = 2` теперь
+отвечает `DOCUMENT_SCHEMA_INVALID` (политика), а не `SCHEMA_UNSUPPORTED` (схема-гейт): AC3 называет «иное
+нарушение v1» тем же кодом, а экран и раньше выключал кнопки по `editable`. Коды остальных действий не
+менялись. (б) `canRunChecklistAction` получил явную ветку `editText`: до S3 правка текста попадала в общий
+`return`, который теперь означает перестановку; без ветки правка текста начала бы зависеть от `canReorder`.
+Это поймано собственным тестом на саморевью, поведение `editText` не изменилось.
+
+**Саморевью.** Субагенты на глубине 0 недоступны, поэтому три роли (blind hunter, edge cases, verification
+gaps) пройдены самостоятельно; 11 находок с вердиктами и доказательствами — в `## Review Triage Log` спеки.
+Применён один патч (явная ветка `editText`), два отклонения приняты с причиной (стражи-подстроки и
+`checklistPeers` на странице), одно отложено с условием закрытия (рендер причины — приёмка на устройстве).
+
+**Открытые вопросы.** (а) Нужен ли продуктовый сигнал «перестановка недоступна» помимо подписи под кнопкой
+(например, полоска) — продуктовое решение, здесь взята минимальная подпись из существующего словаря. (б)
+Сквозной двухклиентный прогон «движок → сессия → модель → порт» остаётся за E10-S6 (запись в
+`deferred-work.md` уже есть). (в) Стоимость чтения `items` перед каждой перестановкой не измерена; она
+линейна по числу пунктов и уже платится дважды в двери — если S6 увидит цену, кеш производной решается
+отдельно. (г) Расхождение стенда (Node `v22.23.4` против 24.x спины) не менялось.

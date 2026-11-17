@@ -36,6 +36,14 @@ export type MoveItemButtonProps = {
   readonly direction: ChecklistMoveDirection;
   /** Решение модели: можно ли двигать этот пункт в эту сторону (AC5). */
   readonly enabled: boolean;
+  /**
+   * Почему кнопка недоступна (E10-S3, AC2): готовая строка словаря или `null`.
+   *
+   * Это объяснение недоступности, а не присутствие: текст говорит «перестановка
+   * недоступна», а не «кто здесь». Литералов в разметке нет — строку выбирает
+   * страница из `CHECKLIST_ACTION_TEXTS` (`checklistReorderReason`).
+   */
+  readonly reason?: string | null;
   /** Переставляет пункт через порт сессии (AC1). */
   readonly onMove: () => Promise<NoteChecklistMutationResult>;
 };
@@ -44,6 +52,7 @@ export function MoveItemButton({
   testID,
   direction,
   enabled,
+  reason = null,
   onMove,
 }: MoveItemButtonProps) {
   const [status, setStatus] = useState<ChecklistActionStatus>('idle');
@@ -88,6 +97,11 @@ export function MoveItemButton({
       >
         {label}
       </Button>
+      {enabled || reason === null ? null : (
+        <Text variant="caption" tone="muted">
+          {reason}
+        </Text>
+      )}
       {status !== 'failed' ? null : (
         <Text variant="caption" tone="danger">
           {code ?? CHECKLIST_ACTION_TEXTS.failed}

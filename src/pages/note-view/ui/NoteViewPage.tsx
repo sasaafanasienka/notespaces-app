@@ -40,6 +40,7 @@ import {
   MoveItemButton,
   ToggleItemButton,
   checklistCheckAction,
+  checklistReorderReason,
 } from '@/features/edit-checklist';
 import { Box, Button, Screen, Text } from '@/shared/ui';
 import { EditorHost } from '@/widgets/editor-host';
@@ -128,7 +129,19 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
     // «Сохранено, но ещё не передано» — факт из снимка сессии (E9-S5, AC1):
     // страница его не считает и хвост не читает, она только передаёт дальше.
     pendingSend: note.pendingSend,
+    // Сколько чужих клиентов видит сессия (E10-S3, AC2): факт снимка, а не
+    // измерение страницы. Модель умножает на него доступность перестановки.
+    peerCount: note.checklistPeers,
   });
+
+  /**
+   * Причина недоступности перестановки (E10-S3, AC2).
+   *
+   * Готовая строка словаря `features/edit-checklist`, а не литерал в разметке:
+   * страница только передаёт её кнопкам, а решает срез действий по `canReorder`.
+   * Когда причина — read-only, её показывает существующая полоса, и здесь `null`.
+   */
+  const reorderReason = checklistReorderReason(checklist.state);
 
   const view = resolveNoteView({
     restoring: session.restoring,
@@ -290,12 +303,14 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
                         testID={CHECKLIST_ACTION_TEST_IDS.moveUp}
                         direction="up"
                         enabled={row.canMoveUp}
+                        reason={reorderReason}
                         onMove={() => checklist.moveUp(row.id)}
                       />
                       <MoveItemButton
                         testID={CHECKLIST_ACTION_TEST_IDS.moveDown}
                         direction="down"
                         enabled={row.canMoveDown}
+                        reason={reorderReason}
                         onMove={() => checklist.moveDown(row.id)}
                       />
                     </>

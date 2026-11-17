@@ -1,0 +1,113 @@
+# E10-S3 — гейты, стражи и числа (2026-11-17, Windows, Node v22.23.4, PowerShell 5.1)
+
+Стенд тот же, что § `[E6]`–`[E10-S2]`: Node `v22.23.4`, `yjs 13.6.33`, `y-protocols 1.0.7`, настоящая SQLite
+(`openTestDatabase`) для двери записи и порта, настоящий `Y.Doc`; сети в тестах нет (`src/test/setup.ts`
+бросает `fetch` и `WebSocket`), рендерера нет. База сравнения — `d7e2311bc608421482ea1be91b05743f4a685521`,
+рабочее дерево на старте было чистым (`git status --porcelain` пуст). Продуктовых файлов изменено восемь:
+`shared/lib/content/checklist/{policy,edit}.ts`, `shared/lib/content/index.ts`,
+`entities/note/model/{noteSession,checklistEditorState,useChecklistEditor}.ts`,
+`features/edit-checklist/{model/checklistActionState.ts,ui/MoveItemButton.tsx,index.ts}`,
+`pages/note-view/ui/NoteViewPage.tsx`.
+
+## Гейты (все exit 0)
+
+```text
+npx tsc --noEmit
+→ exit 0, без вывода.
+
+npx oxlint
+→ Found 0 warnings and 0 errors. Finished in 33ms on 587 files with 97 rules using 20 threads.
+
+npx steiger ./src
+→ √ No problems found!
+
+npx vitest run
+→ 234 файла / 3210 тестов, exit 0 (baseline E10-S2: 232 / 3163; +2 файла, +47 тестов).
+
+npm run ci
+→ tsc + oxlint + steiger + vitest, exit 0 (тот же прогон: 234 / 3210).
+```
+
+Точечные прогоны:
+
+```text
+npx vitest run src/shared/lib/content/checklist
+→ 5 файлов / 80 тестов, exit 0 (policy.test.ts — новый, 9 тестов; edit.test.ts +6).
+
+npx vitest run src/entities/note/model
+→ 21 файл / 296 тестов, exit 0 (baseline E10-S2: 21 / 282; +14).
+
+npx vitest run src/features/edit-checklist
+→ 1 файл / 20 тестов, exit 0 (+5).
+
+npx vitest run src/test/__tests__
+→ 21 файл / 273 теста, exit 0 (+1 файл, +13 тестов).
+```
+
+## Стражи «Проверки» стори
+
+```text
+Get-ChildItem -Recurse src -Include *.ts,*.tsx | Select-String -Pattern "moveItem\("
+→ продовые файлы: write.ts:380 (определение) и checklistMutations.ts:106 (единственный вызов);
+  тесты: edit.test.ts (6), write.test.ts (9), src/test/convergence/checklistClient.ts:197 (harness S1);
+  НЕ перестановка, а удаление (подстрока `removeItem(`): secureStoreVault.ts, useChecklistEditor.ts:85,
+  NoteViewPage.tsx:336, useChecklistEditor.test.ts.
+```
+
+Подстрочный страж из стори ловит `removeItem(` и методы-тёзки; статический тест
+`src/test/__tests__/collaborationPolicy.test.ts` меряет то же правило с границей слова и только по
+продовым исходникам — см. «Отклонения».
+
+```text
+Get-ChildItem -Recurse src -Include *.ts,*.tsx | Select-String -Pattern "moveChecklistItemMutation"
+→ checklistMutations.ts:104 (определение) и noteSession.ts:79,1740,1746 (импорт, JSDoc, вызов в порту);
+  остальное — подстрока `removeChecklistItemMutation` (useChecklistEditor.ts, checklistMutations.ts:88)
+  и сам страж.
+
+Get-ChildItem -Recurse src\pages,src\widgets,src\features -Include *.ts,*.tsx |
+  Select-String -Pattern "getAwareness|checklistPeers"
+→ одна строка: NoteViewPage.tsx:134  peerCount: note.checklistPeers
+  (передача факта снимка сессии в модель; `getAwareness` выше `entities` — ни одного).
+
+Get-ChildItem -Recurse src\entities\occurrence,src\features\toggle-checklist-item -Include *.ts,*.tsx |
+  Select-String -Pattern "peerCount|REORDER_BLOCKED_PEER"
+→ пусто.
+```
+
+## Границы (все пусты)
+
+```text
+git diff --stat -- contracts _bmad-output/planning-artifacts/architecture src/shared/api/transport.ts
+  src/protocol package.json editor-web scripts
+→ пусто.
+
+git status --porcelain contracts _bmad-output/planning-artifacts/architecture src/shared/api/transport.ts
+  src/protocol package.json editor-web scripts
+→ пусто.
+
+git diff --stat -- src/features/toggle-checklist-item src/entities/occurrence
+→ пусто.
+
+git status --porcelain (полный)
+→ только файлы стори: 15 изменённых/новых исходников и тестов + spec + story.
+```
+
+`ARCHITECTURE-SPINE.md` в корне репозитория отсутствует (это названо в задании); спина проверена по
+настоящему пути `_bmad-output/planning-artifacts/architecture/architecture-notespaces-app-2026-11-11/` —
+без diff.
+
+Схема — v7, миграций нет, `SESSION_SCOPED_TABLES` — те же восемь таблиц (не тронуты). Новых зависимостей
+нет (`package.json` без diff). Порядок AD-30 не тронут: ни одного изменения в `sync/`, число push/pull не
+менялось, `tail/outgoing.ts` без diff.
+
+## Числа стори
+
+| Что | Значение |
+|---|---|
+| Новых тестов | 47 (policy 9, door 6, model 7, hook/port 5, action-state 5, session 2, static guard 13) |
+| Новых тестовых файлов | 2 (`policy.test.ts`, `collaborationPolicy.test.ts`) |
+| Продуктовых файлов изменено | 10 (включая `index.ts` двух публичных API) |
+| Строк в страте `collaborationPolicy.test.ts` | 24 строки проверок в 13 тестах |
+| Стоимость отказа на порту | 1 чтение `items` до двери (валидность документа), 0 строк `yjs_updates`, 0 кадров, 0 байт изменения |
+| Стоимость разрешённой перестановки | как в E9: 1 транзакция на клоне, 1 строка `yjs_updates`, 1 кадр; измерено тестом `sent[0].length === rows[0].bytes` |
+| Число клиентов | `0` и `2` проверены на снимке движка; литералов числа нет |

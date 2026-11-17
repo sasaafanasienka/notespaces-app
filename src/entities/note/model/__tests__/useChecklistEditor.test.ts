@@ -114,6 +114,13 @@ interface Harness {
   readonly doc: Y.Doc;
   readonly sends: Uint8Array[];
   readonly port: () => NoteSessionChecklistDocument;
+  /**
+   * Сколько чужих клиентов видит «движок» в следующий раз (E10-S3).
+   *
+   * Меняется без пересоздания сессии: снимок awareness читается портом в момент
+   * двери, поэтому тест проверяет именно сигнал, а не сохранённый флаг.
+   */
+  setPeers(peers: number): void;
 }
 
 interface HarnessOptions {
@@ -123,6 +130,8 @@ interface HarnessOptions {
   readonly sendResult?: () => boolean;
   /** Вид подтверждённого расписания (E9-S3): `null` по умолчанию — его нет. */
   readonly scheduleKind?: string | null;
+  /** Сколько чужих клиентов видит снимок awareness (E10-S3): по умолчанию 0. */
+  readonly peers?: number;
 }
 
 async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
@@ -145,6 +154,9 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
 
   const doc = options.doc ?? checklistDocument();
   const sends: Uint8Array[] = [];
+  // Снимок «чужих клиентов»: ровно то, что отдаёт `handle.getAwareness()` движка
+  // (E10-S3). Своего клиента в снимке нет по определению (E10-S2).
+  let peers = options.peers ?? 0;
   const note = {
     ...NOTE,
     noteType: options.noteType ?? 'CHECKLIST',
@@ -170,7 +182,13 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
         getStatus: () => ({ status: 'connected', attempt: 0, nextDelayMs: null, lastError: null }),
         subscribeStatus: () => () => undefined,
         statusListenerCount: 0,
-        getAwareness: () => new Map(),
+        getAwareness: () =>
+          new Map(
+            Array.from({ length: peers }, (_, index) => [
+              index + 1,
+              { clock: 1, state: {} as Readonly<Record<string, unknown>> },
+            ] as const),
+          ),
         // E10-S2: новый метод интерфейса RealtimeHandle; заглушка обязана его
         // реализовать — иначе TypeScript не примет handle.
         subscribeAwareness: () => () => undefined,
@@ -206,6 +224,9 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
     db,
     doc,
     sends,
+    setPeers(next: number) {
+      peers = next;
+    },
     port: () => {
       const port = controller.readChecklistDocument();
 
@@ -939,5 +960,126 @@ describe('E9-S3: `checked` с одним авторитетом (AC3, AC4)', () 
     expect(editor.state.canToggle).toBe(false);
     expect(documentBytes(harness.doc)).toEqual(before);
     expect(await tailRows(harness.db)).toHaveLength(0);
+  });
+});
+
+describe('E10-S3: guard перестановки на порту (AC2, AC3, AC6)', () => {
+  let harness: Harness | undefined;
+
+  beforeEach(() => {
+    resetFenceForTests();
+  });
+
+  afterEach(async () => {
+    resetFenceForTests();
+    harness?.controller.dispose();
+    await harness?.db.close();
+    harness = undefined;
+  });
+
+  it('при одном чужом клиенте: отказ без строки, кадра и изменения документа', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([
+        { id: ITEM_A, text: 'хлеб' },
+        { id: ITEM_B, text: 'молоко' },
+        { id: ITEM_C, text: 'сыр' },
+      ]),
+    });
+
+    // Сосед появился уже после того, как модель посчитала доступность: guard
+    // обязан сработать в двери, а не только на кнопке (AC3).
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false, 0);
+    const before = documentBytes(harness.doc);
+
+    harness.setPeers(1);
+
+    const result = await editor.moveUp(ITEM_B);
+
+    expect(result).toEqual({ ok: false, code: 'REORDER_BLOCKED_PEER' });
+    expect(await tailRows(harness.db)).toHaveLength(0);
+    expect(harness.sends).toHaveLength(0);
+    expect(documentBytes(harness.doc)).toEqual(before);
+    expect(liveIds(harness.doc)).toEqual([ITEM_A, ITEM_B, ITEM_C]);
+  });
+
+  it('модель при одном клиенте: перестановка выключена, остальные действия — прежние', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([
+        { id: ITEM_A, text: 'хлеб' },
+        { id: ITEM_B, text: 'молоко' },
+      ]),
+      peers: 1,
+    });
+
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false, 1);
+
+    expect(editor.state.rows.every((row) => !row.canMoveUp && !row.canMoveDown)).toBe(true);
+    expect(editor.state.canReorder).toBe(false);
+    expect(editor.state.canAdd).toBe(true);
+    expect(editor.state.canEditText).toBe(true);
+    expect(editor.state.canRemove).toBe(true);
+  });
+
+  it('клиент ушёл — перестановка снова работает без ручного сброса (AC6)', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([
+        { id: ITEM_A, text: 'хлеб' },
+        { id: ITEM_B, text: 'молоко' },
+      ]),
+      peers: 1,
+    });
+
+    expect(
+      await createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false, 1).moveUp(ITEM_B),
+    ).toEqual({ ok: false, code: 'REORDER_BLOCKED_PEER' });
+
+    // Сигнал снялся: следующий расчёт видит ноль клиентов и дверь пропускает.
+    harness.setPeers(0);
+
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false, 0);
+    const result = await editor.moveUp(ITEM_B);
+
+    expect(result.ok).toBe(true);
+    expect(liveIds(harness.doc)).toEqual([ITEM_B, ITEM_A]);
+    expect(await tailRows(harness.db)).toHaveLength(1);
+    expect(harness.sends).toHaveLength(1);
+  });
+
+  it('порт перестановки один, и общий порт правок остался прежним (AC5)', async () => {
+    harness = await createHarness({ doc: documentWithItems([{ id: ITEM_A, text: 'хлеб' }]) });
+
+    const port = harness.port();
+
+    expect(typeof port.reorderChecklistItem).toBe('function');
+    expect(typeof port.applyChecklistMutation).toBe('function');
+
+    // Добавление идёт общим портом и по-прежнему пишет одну строку.
+    const added = await port.applyChecklistMutation((items) => {
+      insertItem(items, { text: 'молоко' });
+    });
+
+    expect(added.ok).toBe(true);
+    expect(await tailRows(harness.db)).toHaveLength(1);
+    expect(liveIds(harness.doc)).toHaveLength(2);
+  });
+
+  it('закрытая сессия отвергает перестановку до записи (AD-36)', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([
+        { id: ITEM_A, text: 'хлеб' },
+        { id: ITEM_B, text: 'молоко' },
+      ]),
+    });
+
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST');
+    const before = documentBytes(harness.doc);
+
+    harness.controller.dispose();
+
+    const result = await editor.moveUp(ITEM_B);
+
+    expect(result).toEqual({ ok: false, code: 'SESSION_CLOSED' });
+    expect(harness.sends).toHaveLength(0);
+    expect(documentBytes(harness.doc)).toEqual(before);
   });
 });
