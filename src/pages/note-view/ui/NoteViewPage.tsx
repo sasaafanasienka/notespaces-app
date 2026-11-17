@@ -236,7 +236,7 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
           <Button
             size="sm"
             onPress={() => {
-              router.push('/note/' + noteId + '/schedule');
+              router.push({ pathname: '/note/[noteId]/schedule', params: { noteId } });
             }}
             testID="note-schedule-open"
             accessibilityLabel="Открыть расписание заметки"

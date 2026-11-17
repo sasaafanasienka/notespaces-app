@@ -163,7 +163,7 @@ describe('разметка экрана (AC5)', () => {
     const page = read(NOTE_VIEW_PAGE);
 
     expect(page).toContain('note-schedule-open');
-    expect(page).toContain("'/note/' + noteId + '/schedule'");
+    expect(page).toContain("pathname: '/note/[noteId]/schedule'");
   });
 });
 

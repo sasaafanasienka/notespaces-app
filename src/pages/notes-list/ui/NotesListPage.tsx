@@ -281,7 +281,7 @@ export function NotesListPage() {
         return;
       }
 
-      router.push('/note/' + noteId);
+      router.push({ pathname: '/note/[noteId]', params: { noteId } });
     },
     [router, states.states],
   );
