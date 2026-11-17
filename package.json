@@ -12,12 +12,13 @@
     "lint": "oxlint",
     "steiger": "steiger ./src",
     "test": "vitest run",
-        "tokens:gen": "node scripts/gen-tokens.mjs",
+    "tokens:gen": "node scripts/gen-tokens.mjs",
     "editor:build": "node scripts/build-editor-web.mjs",
     "ci": "npm run typecheck && npm run lint && npm run steiger && npm run test"
   },
   "dependencies": {
     "@expo/ui": "58.0.27",
+    "@expo/vector-icons": "15.1.1",
     "@shopify/flash-list": "2.3.3",
     "expo": "58.0.23",
     "expo-constants": "58.0.15",

@@ -20,5 +20,5 @@ export {
   type SignInEvent,
   type SignInState,
 } from './model/signInState';
-export { SignInForm } from './ui/SignInForm';
+export { SignInForm, type SignInFormProps } from './ui/SignInForm';
 export { SignOutButton } from './ui/SignOutButton';

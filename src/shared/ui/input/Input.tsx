@@ -1,6 +1,11 @@
+import { useState } from 'react';
 import type { TextInputProps } from 'react-native';
+import { Pressable } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { Input as HeroInput } from 'heroui-native/input';
+import { InputGroup } from 'heroui-native/input-group';
 import { tv, type VariantProps } from 'tailwind-variants';
+import { withUniwind } from 'uniwind';
 
 /**
  * Input — поле ввода слоя `shared/ui` поверх `heroui-native/input` (AD-52).
@@ -19,7 +24,13 @@ import { tv, type VariantProps } from 'tailwind-variants';
  * Почему `TextInputProps` используется только для типов отдельных пропсов.
  * Пробрасывать наружу весь набор кита значило бы разрешить экрану менять
  * цвета и стили в обход токенов; здесь перечислены только нужные поля.
+ *
+ * Почему глазик внутри `Input`. Для `secureTextEntry` показ/скрытие — часть
+ * поля, а не экрана: кит даёт `InputGroup.Suffix`, а наружу остаётся тот же
+ * API. По умолчанию toggle включён для пароля; `revealable={false}` отключает.
  */
+
+const StyledIonicons = withUniwind(Ionicons);
 
 const input = tv({
   base: 'rounded-xl border bg-field text-text',
@@ -52,6 +63,11 @@ export type InputProps = VariantProps<typeof input> & {
   readonly placeholder?: string;
   /** Скрытый ввод для пароля (AC7: по умолчанию не открытым текстом). */
   readonly secureTextEntry?: boolean;
+  /**
+   * Кнопка «показать / скрыть» для `secureTextEntry`.
+   * По умолчанию `true`, когда поле парольное.
+   */
+  readonly revealable?: boolean;
   readonly keyboardType?: TextInputProps['keyboardType'];
   readonly autoCapitalize?: TextInputProps['autoCapitalize'];
   readonly autoComplete?: TextInputProps['autoComplete'];
@@ -74,11 +90,75 @@ export type InputProps = VariantProps<typeof input> & {
   readonly className?: string;
 };
 
+type FieldProps = {
+  readonly value: string;
+  readonly onChangeText: (value: string) => void;
+  readonly placeholder?: string;
+  readonly secureTextEntry: boolean;
+  readonly keyboardType?: TextInputProps['keyboardType'];
+  readonly autoCapitalize?: TextInputProps['autoCapitalize'];
+  readonly autoComplete?: TextInputProps['autoComplete'];
+  readonly textContentType?: TextInputProps['textContentType'];
+  readonly autoCorrect?: boolean;
+  readonly editable: boolean;
+  readonly returnKeyType?: TextInputProps['returnKeyType'];
+  readonly onSubmitEditing?: () => void;
+  readonly onBlur?: () => void;
+  readonly testID?: string;
+  readonly accessibilityLabel?: string;
+  readonly className: string;
+};
+
+function FieldInput({
+  value,
+  onChangeText,
+  placeholder,
+  secureTextEntry,
+  keyboardType,
+  autoCapitalize,
+  autoComplete,
+  textContentType,
+  autoCorrect,
+  editable,
+  returnKeyType,
+  onSubmitEditing,
+  onBlur,
+  testID,
+  accessibilityLabel,
+  className,
+}: FieldProps) {
+  return (
+    <HeroInput
+      value={value}
+      onChangeText={onChangeText}
+      placeholder={placeholder}
+      placeholderColorClassName="text-text-muted"
+      selectionColorClassName="text-accent"
+      className={className}
+      // Слой кита не рисуется: `--field` в токенах нет (см. комментарий модуля).
+      background={null}
+      secureTextEntry={secureTextEntry}
+      keyboardType={keyboardType}
+      autoCapitalize={autoCapitalize}
+      autoComplete={autoComplete}
+      textContentType={textContentType}
+      autoCorrect={autoCorrect}
+      editable={editable}
+      returnKeyType={returnKeyType}
+      onSubmitEditing={onSubmitEditing}
+      onBlur={onBlur}
+      testID={testID}
+      accessibilityLabel={accessibilityLabel}
+    />
+  );
+}
+
 export function Input({
   value,
   onChangeText,
   placeholder,
   secureTextEntry = false,
+  revealable,
   keyboardType,
   autoCapitalize,
   autoComplete,
@@ -95,28 +175,72 @@ export function Input({
   invalid = false,
   disabled = !editable,
 }: InputProps) {
+  const [revealed, setRevealed] = useState(false);
+  const showReveal = secureTextEntry && (revealable ?? true);
+  const fieldClassName = input({ size, invalid, disabled, className });
+
+  const fieldProps: FieldProps = {
+    value,
+    onChangeText,
+    placeholder,
+    secureTextEntry: secureTextEntry && !revealed,
+    keyboardType,
+    autoCapitalize,
+    autoComplete,
+    textContentType,
+    autoCorrect,
+    editable,
+    returnKeyType,
+    onSubmitEditing,
+    onBlur,
+    testID,
+    accessibilityLabel,
+    className: fieldClassName,
+  };
+
+  if (!showReveal) {
+    return <FieldInput {...fieldProps} />;
+  }
+
   return (
-    <HeroInput
-      value={value}
-      onChangeText={onChangeText}
-      placeholder={placeholder}
-      placeholderColorClassName="text-text-muted"
-      selectionColorClassName="text-accent"
-      className={input({ size, invalid, disabled, className })}
-      // Слой кита не рисуется: `--field` в токенах нет (см. комментарий модуля).
-      background={null}
-      secureTextEntry={secureTextEntry}
-      keyboardType={keyboardType}
-      autoCapitalize={autoCapitalize}
-      autoComplete={autoComplete}
-      textContentType={textContentType}
-      autoCorrect={autoCorrect}
-      editable={editable}
-      returnKeyType={returnKeyType}
-      onSubmitEditing={onSubmitEditing}
-      onBlur={onBlur}
-      testID={testID}
-      accessibilityLabel={accessibilityLabel}
-    />
+    <InputGroup isDisabled={disabled} className="w-full">
+      <InputGroup.Input
+        value={fieldProps.value}
+        onChangeText={fieldProps.onChangeText}
+        placeholder={fieldProps.placeholder}
+        placeholderColorClassName="text-text-muted"
+        selectionColorClassName="text-accent"
+        className={fieldProps.className}
+        background={null}
+        secureTextEntry={fieldProps.secureTextEntry}
+        keyboardType={fieldProps.keyboardType}
+        autoCapitalize={fieldProps.autoCapitalize}
+        autoComplete={fieldProps.autoComplete}
+        textContentType={fieldProps.textContentType}
+        autoCorrect={fieldProps.autoCorrect}
+        editable={fieldProps.editable}
+        returnKeyType={fieldProps.returnKeyType}
+        onSubmitEditing={fieldProps.onSubmitEditing}
+        onBlur={fieldProps.onBlur}
+        testID={fieldProps.testID}
+        accessibilityLabel={fieldProps.accessibilityLabel}
+      />
+      <InputGroup.Suffix>
+        <Pressable
+          onPress={() => setRevealed((current) => !current)}
+          disabled={disabled}
+          hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel={revealed ? 'Скрыть пароль' : 'Показать пароль'}
+          testID={testID === undefined ? undefined : `${testID}-reveal`}
+        >
+          <StyledIonicons
+            name={revealed ? 'eye-off-outline' : 'eye-outline'}
+            size={20}
+            colorClassName="accent-text-muted"
+          />
+        </Pressable>
+      </InputGroup.Suffix>
+    </InputGroup>
   );
 }

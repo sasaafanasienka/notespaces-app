@@ -1,4 +1,4 @@
-import { useCallback, useReducer, useState } from 'react';
+import { useCallback, useReducer } from 'react';
 
 import { sessionActions } from '@/entities/session';
 import { Box, Button, Field, InlineLink, Input, Text } from '@/shared/ui';
@@ -22,10 +22,11 @@ import {
  * обращения к киту здесь нет.
  *
  * Почему одна кнопка и ссылка, а не две кнопки. Режим (`вход` / `регистрация`)
- * — это состояние формы, а не два равноправных действия: главное действие одно,
- * и оно выглядит кнопкой. Переключение режима — текстовая ссылка под кнопкой
- * («Нет аккаунта? Зарегистрироваться» / «Уже есть аккаунт? Войти»), поэтому
- * экран регистрации — тот же экран с другой подписью, а не второй маршрут.
+ * controlled снаружи (страница владеет заголовком), а не два равноправных
+ * действия: главное действие одно, и оно выглядит кнопкой. Переключение
+ * режима — текстовая ссылка под кнопкой («Нет аккаунта? Зарегистрироваться» /
+ * «Уже есть аккаунт? Войти»), поэтому экран регистрации — тот же экран с
+ * другой подписью, а не второй маршрут.
  */
 
 const EMAIL_AUTOCOMPLETE = 'email';
@@ -47,9 +48,13 @@ const MODE_COPY = {
   },
 } as const;
 
-export function SignInForm() {
+export type SignInFormProps = {
+  mode: AuthAction;
+  onModeChange: (mode: AuthAction) => void;
+};
+
+export function SignInForm({ mode, onModeChange }: SignInFormProps) {
   const [state, dispatch] = useReducer(reduceSignIn, EMPTY_SIGN_IN_STATE);
-  const [mode, setMode] = useState<AuthAction>('sign-in');
 
   const submit = useCallback(
     (action: AuthAction) => {
@@ -88,9 +93,9 @@ export function SignInForm() {
   );
 
   const switchMode = useCallback(() => {
-    setMode((current) => (current === 'sign-in' ? 'register' : 'sign-in'));
+    onModeChange(mode === 'sign-in' ? 'register' : 'sign-in');
     dispatch({ type: 'reset' });
-  }, []);
+  }, [mode, onModeChange]);
 
   const primary = useCallback(() => submit(mode), [mode, submit]);
 
@@ -98,7 +103,7 @@ export function SignInForm() {
   const copy = MODE_COPY[mode];
 
   return (
-    <Box testID="sign-in-form">
+    <Box gap="md" testID="sign-in-form">
       <Field
         label="Email"
         error={state.fieldErrors.email}
