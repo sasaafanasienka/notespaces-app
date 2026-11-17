@@ -2,7 +2,7 @@
 story: E10-S1
 epic: E10
 title: "Двухклиентный harness и сходимость документа чек-листа"
-status: ready
+status: done
 baseline_commit: 51057b2d7d3a289127385bbdf37b8a1ffdc05b27
 depends_on: []
 ad: [AD-4, AD-27, AD-34, AD-43, AD-44]
@@ -199,14 +199,80 @@ B (durable delete set, контракт 1.2.0), Q2 (серверная чист�
 
 ## Задачи (чеклист)
 
-- [ ] `checklistClient.ts`: `Y.Doc` с явным `clientID`, база из `YJS_SCHEMA_DOCUMENTS` (CHECKLIST), правки
+- [x] `checklistClient.ts`: `Y.Doc` с явным `clientID`, база из `YJS_SCHEMA_DOCUMENTS` (CHECKLIST), правки
       писателями контентного слоя, кодирование `sync-v1`-кадра, приём и применение кадра, счётчики.
-- [ ] `checklistConvergence.test.ts`: AC1 (base convergence), AC2 (duplicate/reorder/delay/комбинация),
+- [x] `checklistConvergence.test.ts`: AC1 (base convergence), AC2 (duplicate/reorder/delay/комбинация),
       AC3 (одновременная перестановка → дубликат `id` на обеих сторонах), AC4 (чтение не меняет байты).
-- [ ] Печать строки `[E10-S1] {…}` со счётчиками; ни текста пунктов, ни base64.
-- [ ] Проверка, что до доставки документы различаются (сценарий не вакуумный).
-- [ ] `convergence.test.ts` и `loopback.ts` не переписаны (расширение — только аддитивное и названное).
-- [ ] Стражи «Проверки» зелёные: нет сети/таймеров, свой кодек не появился.
-- [ ] Гейты 0; границы без diff; без контента в логах. Коммит `feat(E10-S1): …` делает разработчик стори.
+- [x] Печать строки `[E10-S1] {…}` со счётчиками; ни текста пунктов, ни base64.
+- [x] Проверка, что до доставки документы различаются (сценарий не вакуумный).
+- [x] `convergence.test.ts` и `loopback.ts` не переписаны (расширение — только аддитивное и названное).
+- [x] Стражи «Проверки» зелёные: нет сети/таймеров, свой кодек не появился.
+- [x] Гейты 0; границы без diff; без контента в логах. Коммит `feat(E10-S1): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+**Что изменено.** Только тестовый harness, продуктовый код не тронут.
+
+- `src/test/convergence/checklistClient.ts` — новый. Клиент двухклиентного harness: настоящий `Y.Doc` с
+  явным `clientID` (101/202 — как в пробе эпика; `clientID = 1` отвергается, AD-43), база — байты
+  `YJS_SCHEMA_DOCUMENTS` (пустой `CHECKLIST`), правки — только писатели контентного слоя
+  (`insertItem`/`setItemText`/`setItemChecked`/`removeItemById`/`moveItem`, `recreateItem`) в одной
+  транзакции, кадр — `encodeSyncUpdate` → `encodeClientFrame`, приём — `decodeFrame` → `readIncomingUpdate`
+  → `decodeSyncMessage`, счётчики `updatesSent/Received`, `bytesSent/Received`, `destroy()`.
+- `src/test/convergence/checklistConvergence.test.ts` — новый. 9 тестов: AC1 (сходимость после четырёх
+  правок, различие до доставки утверждается явно), AC2 (duplicate / reorder / delay / комбинация на
+  существующем `LoopbackTransport.deliverAll` + отдельный сценарий с настоящим `moveItem` на двух разных
+  пунктах), AC3 (одновременное пересоздание одного пункта → 2 живых пункта с одним `id` на обеих сторонах,
+  state vector равны, документ **223** байта, оба ридера отвечают `CHECKLIST_DUPLICATE_ITEM_ID`), AC4
+  (чтение дубликата не меняет байты; чтение документа без `items` не создаёт корень).
+- `_bmad-output/implementation-artifacts/spec-e10-s1-two-client-harness-and-checklist-convergence.md` — спека
+  прогона (Code Map, матрица, задачи, self-review).
+- `_bmad-output/implementation-artifacts/evidence/E10-S1-gates.txt` — гейты, стражи и строки `[E10-S1]`.
+- Файл стори (этот) — чеклист, статус, отчёт.
+
+**Переписанные старые ожидания — нет ни одного.** `convergence.test.ts` (TEXT, E3-S7), `loopback.ts`,
+`src/test/contract/*`, продуктовый код и все тесты E1–E9 не менялись и зелёные как были; baseline-набор
+`npx vitest run` был 231 файл / 3135 тестов, стал 232 / 3144 (+1 файл, +9 тестов — новый файл).
+
+**Гейты (все exit 0).** `npx tsc --noEmit` — 0, без вывода. `npx oxlint` — 0 предупреждений, 0 ошибок
+(584 файла, 97 правил). `npx steiger ./src` — «No problems found!». `npx vitest run src/test/convergence
+src/test/contract` — 8 файлов / 65 тестов. `npx vitest run src/test/convergence/checklistConvergence.test.ts
+--reporter=verbose` — 1 файл / 9 тестов, строки `[E10-S1]`. `npx vitest run` — 232 / 3144. `npm run ci` — 0.
+
+Числа `[E10-S1]` (только счётчики, размеры и коды): base — 4 кадра / 4 доставки, 189 Б, 2 пункта, документ
+222 Б; duplicate — 4 → 8 доставок; reorder — 2 перестановки; delay — 2 задержки; combined — 4 → 5;
+move-item — 2 → 3; simultaneous-recreate — 2 живых пункта с одним `id`, документ 223 Б,
+`CHECKLIST_DUPLICATE_ITEM_ID`.
+
+**Границы.** `git diff --stat` и `git status --porcelain` по `contracts/`, спине
+(`_bmad-output/planning-artifacts/architecture`), `src/shared/api/transport.ts`, `src/protocol/`,
+`package.json`, `editor-web/`, `scripts/` — пусто. Схема v7, миграций нет, `SESSION_SCOPED_TABLES` — те же
+8 таблиц; SQLite и сессия в тестах стори не открываются. Awareness не появился ни в каком виде; UI
+присутствия нет. `convergence.test.ts` и `loopback.ts` без diff.
+
+**Отклонения и почему.**
+
+1. Страж из «Проверки» `Get-ChildItem src\test\convergence -Include *.ts -Recurse | Select-String -Pattern
+   "fetch\(|WebSocket|setTimeout|setInterval"` **не пуст на baseline**: совпадения дают
+   `closeCodeObservations.ts` (`FakeWebSocket`), `convergence.test.ts` (явная проверка запрета глобального
+   `WebSocket`) и комментарий `loopback.ts` из E3-S7. Чужой код не переписывается, поэтому страж исполнен
+   по двум новым файлам harness'а — он пуст; смысл AC («в harness нет сети и таймеров») сохранён.
+2. Расширение `loopback.ts` разрешалось только при нехватке расписания — не понадобилось: существующие
+   `duplicateEvery`/`reorderEvery`/`delayEvery` покрывают все четыре сценария AC2, правок нет.
+3. AC3 говорит «оба переставляют один пункт (`delete` + `insert` с тем же `id`)». На документе из одного
+   пункта `moveItem` отказывает (`toIndex === fromIndex`), поэтому клиент делает ровно то же
+   преобразование парой писателей `removeItemById` + `insertItem` (`recreateItem`); настоящий `moveItem`
+   проверяется отдельным сценарием AC2 на двух **разных** пунктах, чтобы не получить дубликат вместо
+   перестановки.
+4. AC1 «каждый клиент… меняет текст одного пункта»: база — пустой `CHECKLIST`, другого пункта нет, поэтому
+   каждый клиент меняет текст пункта, который сам добавил. Это те же четыре правки и то же утверждение о
+   непотерянности.
+5. `receive` пересчитывает state vector после применения — отличие от TEXT-клиента (`convergence.test.ts`
+   его не пересчитывает). Иначе следующий кадр повторял бы уже полученное, и `bytesSent`/`updatesSent`
+   перестали бы означать «правки»; в AC чисел это не входит, причина названа здесь.
+6. Спека создана в `_bmad-output/implementation-artifacts/` и закоммичена вместе со стори — это разрешено
+   условиями прогона; review-субагенты на глубине 0 недоступны, поэтому ревью сделано саморевью, его
+   вердикты — в `## Review Triage Log` спеки.
+7. Число «документ 223 байта» из пробы эпика воспроизведено при `clientID` 101/202 и фиксированных ULID и
+   утверждается тестом (`expect(documentBytes).toBe(223)`), а не пересказывается.
+

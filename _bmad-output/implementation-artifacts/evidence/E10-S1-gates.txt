@@ -1,0 +1,96 @@
+# E10-S1 — гейты, стражи и числа (2026-11-17, Windows, Node v22.23.4, PowerShell 5.1)
+
+Стенд тот же, что § `[E6]`–`[E9]`: Node `v22.23.4`, настоящий `Y.Doc` (`yjs 13.6.33`), настоящий кодек
+(`y-protocols 1.0.7`), детерминированный `LoopbackTransport`; сети в тестах нет (`src/test/setup.ts`
+бросает `fetch` и `WebSocket`). База сравнения — `88fde79330fb01f59702732f62687125d7a56c9b` (нарезка
+E10), рабочее дерево на старте было чистым (`git status --porcelain` пуст). Продуктовый код этой стори не
+менялся: новые файлы — только тестовый harness.
+
+## Гейты (все exit 0)
+
+```text
+npx tsc --noEmit
+→ exit 0, без вывода.
+
+npx oxlint
+→ Found 0 warnings and 0 errors. Finished in 81ms on 584 files with 97 rules using 20 threads.
+
+npx steiger ./src
+→ √ No problems found!
+
+npx vitest run src/test/convergence src/test/contract
+→ 8 файлов / 65 тестов, exit 0 (включая новый checklistConvergence.test.ts — 9 тестов).
+
+npx vitest run src/test/convergence/checklistConvergence.test.ts --reporter=verbose
+→ 1 файл / 9 тестов, exit 0.
+
+npx vitest run
+→ 232 файла / 3144 теста, exit 0 (baseline нарезки — 231 / 3135: +1 файл, +9 тестов).
+
+npm run ci
+→ exit 0 (232 файла / 3144 теста).
+```
+
+## Числа сценариев (строки `[E10-S1]`, AD-39: только счётчики, размеры и коды)
+
+```text
+[E10-S1] {"scenario":"base","frames":4,"delivered":4,"duplicates":0,"reorders":0,"delays":0,
+"updatesReceived":4,"bytesSent":189,"bytesReceived":189,"items":2,"documentBytes":222}
+[E10-S1] {"scenario":"duplicate","frames":4,"delivered":8,"duplicates":4,"reorders":0,"delays":0,
+"updatesReceived":8,"bytesSent":189,"bytesReceived":378,"items":2,"documentBytes":222,"pending":0}
+[E10-S1] {"scenario":"reorder","frames":4,"delivered":4,"duplicates":0,"reorders":2,"delays":0,
+"updatesReceived":4,"bytesSent":189,"bytesReceived":189,"items":2,"documentBytes":222,"pending":0}
+[E10-S1] {"scenario":"delay","frames":4,"delivered":4,"duplicates":0,"reorders":0,"delays":2,
+"updatesReceived":4,"bytesSent":189,"bytesReceived":189,"items":2,"documentBytes":222,"pending":0}
+[E10-S1] {"scenario":"combined","frames":4,"delivered":5,"duplicates":1,"reorders":1,"delays":1,
+"updatesReceived":5,"bytesSent":189,"bytesReceived":200,"items":2,"documentBytes":222,"pending":0}
+[E10-S1] {"scenario":"move-item","frames":2,"delivered":3,"duplicates":1,"reorders":1,"delays":1,
+"updatesReceived":5,"bytesSent":330,"bytesReceived":410,"items":2,"documentBytes":240}
+[E10-S1] {"scenario":"simultaneous-recreate","items":2,"liveWithSameId":2,
+"documentBytes":223,"readCode":"CHECKLIST_DUPLICATE_ITEM_ID"}
+```
+
+(переносы строк — только для читаемости этого файла; в stdout каждая строка печатается одной строкой.
+`move-item` показывает накопленные счётчики двух фаз доставки: 2 кадра первой фазы и 3 доставки второй.
+Число 223 воспроизводит пробу эпика `clientID 101/202`; тест утверждает его, а не пересказывает.)
+
+## Стражи из раздела «Проверка» стори
+
+```text
+Select-String -Path src\test\convergence\checklistClient.ts,
+  src\test\convergence\checklistConvergence.test.ts
+  -Pattern "fetch\(|WebSocket|setTimeout|setInterval"
+→ пусто: в новых файлах harness нет ни сети, ни таймеров.
+
+Select-String -Path src\test\convergence\checklistClient.ts,
+  src\test\convergence\checklistConvergence.test.ts
+  -Pattern "encodeSyncUpdate|readIncomingUpdate|decodeSyncMessage"
+→ только вызовы существующего кодека (`protocol/sync.ts`, `tail/incoming.ts`); своего кодирования
+  кадров в harness нет.
+
+Select-String -Path src\test\convergence\checklistClient.ts -Pattern "clientID === 1"
+→ есть: клиент с `clientID = 1` отвергается (AD-43: этот идентификатор принадлежит фикстуре).
+
+git diff --stat -- src/test/convergence/convergence.test.ts src/test/convergence/loopback.ts
+→ пусто: TEXT-доказательство E3-S7 и транспорт не переписаны; аддитивное расширение не понадобилось.
+
+git diff --stat -- contracts _bmad-output/planning-artifacts/architecture
+  src/shared/api/transport.ts src/protocol package.json editor-web scripts
+git status --porcelain contracts _bmad-output/planning-artifacts/architecture
+  src/shared/api/transport.ts src/protocol package.json editor-web scripts
+→ пусто: границы без diff, новых зависимостей нет.
+```
+
+Отклонение от буквы одной команды названо: страж
+`Get-ChildItem src\test\convergence -Include *.ts -Recurse | Select-String -Pattern "fetch\(|WebSocket|setTimeout|setInterval"`
+**не пуст уже на baseline**: совпадения дают `closeCodeObservations.ts` (`FakeWebSocket`), `convergence.test.ts`
+(явная проверка запрета глобального `WebSocket`) и комментарий `loopback.ts` из E3-S7. Чужой код не
+переписывается, поэтому страж исполнен по двум новым файлам harness'а — он пуст.
+
+## Что изменено в этом прогоне
+
+Новые файлы: `src/test/convergence/checklistClient.ts`, `src/test/convergence/checklistConvergence.test.ts`.
+Документы: спека `spec-e10-s1-two-client-harness-and-checklist-convergence.md`, отчёт в файле стори, этот
+файл. Продуктовый код не менялся; переписанных ожиданий нет (baseline-тесты зелёные как были). Схема v7,
+`SESSION_SCOPED_TABLES` (8 таблиц) и `src/protocol/` не тронуты; SQLite и сессия в тестах стори не
+открываются — это уровень документа и кадров.
