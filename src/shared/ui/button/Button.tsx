@@ -45,7 +45,15 @@ export function Button({
       onPress={onPress}
       // Радиус как у полей ввода (`Input`: rounded-xl): кит рисует «пилюлю»
       // радиусом 3xl/4xl, и кнопка выбивалась из общей геометрии формы.
-      className={className === undefined ? 'rounded-xl' : `rounded-xl ${className}`}
+      // Высота `md` равна высоте поля ввода (54): кнопка и инпут стоят в одной
+      // строке формы и обязаны совпадать по росту. `sm` остаётся китовым.
+      className={[
+        'rounded-xl',
+        size === 'md' ? 'h-[54px]' : '',
+        className ?? '',
+      ]
+        .filter((value) => value !== '')
+        .join(' ')}
       testID={testID}
       accessibilityLabel={accessibilityLabel}
     >

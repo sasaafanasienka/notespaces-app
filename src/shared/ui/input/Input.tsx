@@ -13,7 +13,7 @@ import { tv, type VariantProps } from 'tailwind-variants';
  * fallback-цветом `field`, а в маппинге токенов (`tokens.generated.ts`,
  * `heroUIMap`) переменных `--field`/`--field-placeholder` нет — такой слой
  * выглядел бы пустым (прозрачным) на телефоне. Поэтому фон и рамка задаются
- * нашими классами (`bg-surface`, `border-border`), а подсказка — классом
+ * нашими классами (`bg-field`, `border-border`), а подсказка — классом
  * `text-text-muted` вместо несуществующего `field-placeholder`.
  *
  * Почему `TextInputProps` используется только для типов отдельных пропсов.
@@ -25,7 +25,9 @@ const input = tv({
   base: 'rounded-xl border bg-field text-text',
   variants: {
     size: {
-      md: 'px-3 py-3 text-base',
+      // Высота `md` — общая с кнопкой (`Button` рисует те же 54): поле и главное
+      // действие формы совпадают по росту. `sm` остаётся компактным.
+      md: 'px-3 py-3 text-base min-h-[54px]',
       sm: 'px-3 py-2 text-sm',
     },
     invalid: {
