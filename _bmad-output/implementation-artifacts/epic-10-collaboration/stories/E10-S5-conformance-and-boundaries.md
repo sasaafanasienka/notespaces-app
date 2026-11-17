@@ -2,7 +2,7 @@
 story: E10-S5
 epic: E10
 title: "Conformance и границы"
-status: ready
+status: done
 baseline_commit: 51057b2d7d3a289127385bbdf37b8a1ffdc05b27
 depends_on: [E10-S4]
 ad: [AD-38, AD-39, AD-42, AD-44, AD-50, AD-52, AD-53]
@@ -205,16 +205,111 @@ Select-String -Path steiger.config.ts -Pattern "pages-no-shared-lib|insignifican
 
 ## Задачи (чеклист)
 
-- [ ] `awarenessFixtures.test.ts`: чтение `sync-core.json` и `asyncapi.yaml`; сверка 0x01, лимитов,
+- [x] `awarenessFixtures.test.ts`: чтение `sync-core.json` и `asyncapi.yaml`; сверка 0x01, лимитов,
   `awarenessPersisted: false`, `awarenessProtocol`.
-- [ ] `epic10Boundaries.test.ts`: отсутствие UI присутствия, awareness в storage/migrations, `console.*`,
+- [x] `epic10Boundaries.test.ts`: отсутствие UI присутствия, awareness в storage/migrations, `console.*`,
   `shared/lib` в `pages`/`widgets`, hex/`StyleSheet.create`/`heroui-native` вне `shared/ui`.
-- [ ] Проверка «один путь перестановки» и «`checklistPeers` только в `entities`» (дублирует S3 на уровне
+- [x] Проверка «один путь перестановки» и «`checklistPeers` только в `entities`» (дублирует S3 на уровне
   эпика, но без второго источника).
-- [ ] `yjsSchemaFixtures.test.ts`: трасса дубликата на входящем пути (ссылка на S4).
-- [ ] `realtimeFrames`/`sync`/`noteLifecycle`: без изменений, тесты зелёные; неисполнимое названо.
-- [ ] Проверка «тесты без сети» и «нет новых зависимостей» (`package.json`, lock — без diff).
-- [ ] Steiger без ослаблений; `local/pages-no-shared-lib` присутствует.
-- [ ] Гейты 0; границы без diff; evidence без контента. Коммит `feat(E10-S5): …` делает разработчик стори.
+- [x] `yjsSchemaFixtures.test.ts`: трасса дубликата на входящем пути (ссылка на S4).
+- [x] `realtimeFrames`/`sync`/`noteLifecycle`: без изменений, тесты зелёные; неисполнимое названо.
+- [x] Проверка «тесты без сети» и «нет новых зависимостей» (`package.json`, lock — без diff).
+- [x] Steiger без ослаблений; `local/pages-no-shared-lib` присутствует.
+- [x] Гейты 0; границы без diff; evidence без контента. Коммит `feat(E10-S5): …` делает разработчик стори.
 
 ## Отчёт по сборке
+
+Сделано: эпик доказан **отсутствием** того, чего быть не должно, и чтением контракта вместо его пересказа.
+`awarenessFixtures.test.ts` (11 тестов) читает `sync-core.json` как JSON и `asyncapi.yaml` как текст — YAML-парсера
+нет, как и в `src/test/editor/schema.test.ts` и `src/test/contract/fixtures.test.ts` — и сверяет факты с клиентом:
+`AWARENESS` = `0x01` в контракте и в `FRAME_TYPE`, `awarenessProtocol`/`syncProtocol`, `maxAwarenessBytes`,
+`maxInboundFrameBytes`, `maxEncoded{Update,Document}Bytes` против `PROTOCOL_LIMITS`, `yjs`/`y-protocols` против
+`package.json`, `awarenessPersisted: false` вместе с формулировкой «is never persisted». Числа лимитов в тесте
+литералами не записаны — они парсятся из файла (это утверждается отдельно по исходнику теста).
+
+`epic10Boundaries.test.ts` (27 тестов) доказывает отсутствия сканом и поведением: `awareness` нет ни в
+`src/shared/lib/storage` (включая миграции), ни в SQL; в продовом `src` слово встречается ровно в девяти файлах
+(протокол, realtime, сессия) — allowlist закрыт, десятый файл обязан появиться в диффе; настоящий движок с
+awareness-кадром и продлением присутствия не меняет счётчики всех восьми таблиц и не создаёт в `sqlite_master`
+ни таблицы, ни колонки, ни индекса awareness; схеме v7 и восьми `SESSION_SCOPED_TABLES` есть положительное
+подтверждение. UI присутствия нет: ни `note-presence-*`, ни аватаров, ни «кто здесь», `cursor` — только курсор
+пагинации; набор маршрутов `app/` не расширился. Слои: `pages`/`widgets` без импортов `shared/lib`,
+`getAwareness` не поднимается выше `entities` (два файла), `checklistPeers` — поле снимка в `entities` и один
+пропс на странице, `resolveReorderPolicy` объявлена один раз, `REORDER_BLOCKED_PEER` — только политика и дверь.
+Кит, `StyleSheet.create` и hex — только `shared/ui`. Steiger не ослаблен: `local/pages-no-shared-lib` остаётся
+`'error'`, `fsd/insignificant-slice` выключается только списком `files`. Сеть в тестах проверена вызовом, а не
+чтением setup; рендерера и presence-зависимостей в манифесте нет; в продукте сеть и сокет создаются ровно в двух
+файлах, тесты эпика второго транспорта не заводят.
+
+`yjsSchemaFixtures.test.ts` (+2 теста, чистое дополнение) связывает conformance с путями эпика:
+`checklistBase()`/`ChecklistLoopbackClient` S1 стартуют с **контрактных** байтов пустого CHECKLIST (state vector
+равен фикстурному), а дубликат `id`, рождённый двумя настоящими клиентами, отвергается `receiveRemoteUpdate` тем
+же кодом `CHECKLIST_DUPLICATE_ITEM_ID`: ноль строк `yjs_updates`, байты документа прежние, `titleWriter.schedule`
+не зван. Conformance-таблица в страже эпика называет четыре исполненные строки и три неисполнимые с причиной
+(awareness-вектор в контракте, серверная рассылка awareness, серверный `DOCUMENT_SCHEMA_INVALID`).
+
+**Что изменено по файлам.** Новые: `src/test/contract/awarenessFixtures.test.ts` (11 тестов),
+`src/test/__tests__/epic10Boundaries.test.ts` (27 тестов). Дополнен: `src/test/contract/yjsSchemaFixtures.test.ts`
+(+2 теста, существующие ожидания не тронуты). Документы: спека
+`spec-e10-s5-conformance-and-boundaries.md`, evidence `evidence/E10-S5-gates.txt`, файл стори. Продуктовых файлов
+не изменено ни одного: код и спека — 4 файла, 1199 добавленных строк, 0 удалённых; удаления в коммите есть только
+в файле стори (заменённые строки чеклиста и раздела отчёта).
+
+**Переписанные старые ожидания (все, с причиной).** Ни одного. Дифф не удаляет и не меняет ни одной строки
+E1–E9: `realtimeFrames`, `sync`, `noteLifecycle`, `yjsSchema`-транскрипция, стражи `src/protocol/` — те же;
+`src/protocol/__tests__/{limits,awareness}.test.ts` не дублированы и остаются единственными стражами литерала
+16 384 и round-trip awareness (9 файлов / 95 тестов зелёные).
+
+**Гейты (2026-11-17, все exit 0).** `npx tsc --noEmit` — 0. `npx oxlint` — 0 предупреждений, 0 ошибок (589
+файлов). `npx steiger ./src` — «No problems found!». `npx vitest run` и `npm run ci` — 236 файлов / 3278 тестов
+(baseline E10-S4: 234 / 3238; +2 файла, +40 тестов). Точечные: `src/test/__tests__` 22/304, `src/test/contract`
+7/64, `src/protocol` 9/95. Границы (`contracts`, спина, `transport.ts`, `src/protocol`, `package.json`,
+`editor-web`, `scripts`, lock-файлы) — без diff; `git status --porcelain` по ним пуст; `tail/outgoing.ts` и
+`sync/` не тронуты; схема v7, миграций нет, восемь таблиц. Evidence — `evidence/E10-S5-gates.txt`.
+
+**Отклонения.**
+
+1. Стори говорит «тизеры S2/S4 уже считают снимок таблиц». Проверено по коду: такого снимка в репозитории нет —
+   `noteSession.test.ts` работает на фейковом порту, realtime-тесты базу не открывают. Проверка «до/после»
+   реализована в этой стори на настоящей SQLite: засеянная заметка + настоящий движок с awareness-кадром и
+   продлением присутствия.
+2. `Select-String`-стражи стори («первые три — пустые, последняя — пустая») буквально дают совпадения: строки
+   `note-presence-*` и `shared/lib` встречаются в комментариях, которые **объясняют** границу, и в тестах,
+   которые её охраняют. Страж эпика меряет код без комментариев и без тестовых файлов — там ноль.
+3. «В продовом коде эпика нет `console.*`» уточнено: в `src` есть четыре легальных `console.info` диагностики
+   E1–E9 (`ticketDiagnostics`, `noteViewDiagnostics`, `useNoteContentPrefetch`). Проверяется обещанное: ни один
+   файл со словом `awareness` не логирует, и сигнальный/контентный путь эпика (`realtime`, `content/checklist`,
+   `content/tail`, `noteSession`, `checklistMutations`) не содержит `console.*` вообще.
+4. Проверка «awareness-векторов в контракте нет» сужена до строк, где встречается `awareness`: hex-скан по всему
+   `asyncapi.yaml` падал бы на любом легальном байте в контракте и запрещал бы правку, к awareness не относящуюся.
+5. «Единственный литерал 16 384» не переписан в новом тесте: это страж `src/protocol/__tests__/limits.test.ts`
+   (сканирует продовый код), и дублировать его запрещено AC1. Новый тест утверждает, что страж на месте и что сам
+   он литералов лимита не содержит.
+
+**Ответы на прямые вопросы.**
+
+(а) Может ли документ с дубликатом `id` появиться через наш путь и что тогда происходит? — Через наш путь
+документ с дубликатом не появляется: источник — чужие байты, слияние двух перестановок одного пункта (S1).
+Входящий апдейт, после которого два живых пункта имеют один `id`, отвергается целиком **до** `appendUpdate` и
+**до** `Y.applyUpdate`: `{applied:false, rejected:true, reason:'DOCUMENT_SCHEMA_INVALID',
+code:'CHECKLIST_DUPLICATE_ITEM_ID'}`, ноль строк `yjs_updates`, ноль карантинных строк, байты документа и
+`yjs_snapshot` прежние, `titleWriter.schedule` не зван, документ не «чинится» (AD-43). На экране — read-only с
+причиной из словаря; локальные правки при этом отвергаются тем же кодом и не создают второй путь. Новый тест S5
+доказывает это на дубликате, **рождённом двумя настоящими клиентами** S1, а не на собранном вручную апдейте.
+
+(б) Пишется ли awareness куда-либо в базу и логируется ли контент? — Нет. Ни таблицы, ни колонки, ни миграции,
+ни SQL со словом `awareness`; счётчики всех восьми таблиц до и после awareness-кадра и продления присутствия
+равны, `sqlite_master` не содержит ни таблицы, ни колонки, ни индекса awareness. Логирование: ни один файл со
+словом `awareness` не зовёт `console.*`, сигнальный и контентный путь эпика — без `console.*`; в evidence и в
+этом отчёте только id, коды, счётчики, размеры и время (AD-39).
+
+(в) Не появился ли UI присутствия? — Нет. Ни `testID` вида `note-presence-*`, ни аватаров, ни курсоров
+соавтора, ни списка «кто здесь», ни нового экрана или маршрута: набор маршрутов `app/` тот же, что до эпика.
+Единственное, что эпик добавил в разметку, — существующая полоса причины с `testID`
+`note-view-checklist-collision` из словаря страницы.
+
+(г) Не изменились ли порядок сессии, число push/pull и `tail/outgoing.ts`? — Нет. `sync/` и `tail/outgoing.ts`
+без diff, порядок AD-30 (`pull → push → pull → tickets → yjs-exchange → compaction`) не переставлялся, один
+push/один pull, компакция по DV и durable-before-send прежние; `src/protocol/`, `transport.ts`, `contracts/`,
+спина и `package.json` — без diff.
+

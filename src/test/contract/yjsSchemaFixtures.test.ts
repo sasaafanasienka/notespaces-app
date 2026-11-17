@@ -38,6 +38,11 @@ import type { Db } from '@/shared/lib/storage';
 import { insertMany } from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
 import {
+  ChecklistLoopbackClient,
+  checklistBase,
+} from '@/test/convergence/checklistClient';
+import { LoopbackTransport } from '@/test/convergence/loopback';
+import {
   bytesToHex,
   DUPLICATE_CHECKLIST_ITEM_TRACE,
   hexToBytes,
@@ -585,5 +590,122 @@ describe('yjsSchema: трасса дубликата id на входящем п
     expect(readChecklistItems(doc)).toEqual([{ id: duplicateId, text: 'first' }]);
 
     doc.destroy();
+  });
+});
+
+/**
+ * Conformance на путях эпика (E10-S5, AC4; AD-44).
+ *
+ * Строки `yjsSchema` уже исполняются: пустой `CHECKLIST` — на чтении и записи,
+ * трасса дубликата — на входящем пути. Чего не хватало — **связи** с
+ * двухклиентным путём S1: контрактная база это не «ещё одна копия байтов», а
+ * ровно то, с чего начинают оба клиента, а дубликат `id`, который реально
+ * рождается двумя клиентами, отвергается тем же кодом, что и собранный вручную.
+ *
+ * Поэтому здесь нет ни второго harness, ни второго golden-вектора: тест
+ * импортирует S1 (`checklistBase`, `ChecklistLoopbackClient`) и входящий путь S4.
+ */
+describe('yjsSchema: conformance исполняется на путях эпика (E10-S5, AC4; AD-44)', () => {
+  it('пустой CHECKLIST-документ — база обоих клиентов S1, а не вторая копия', () => {
+    const fixture = checklistFixture();
+    const base = checklistBase();
+
+    // Байты базы — ровно `update` фикстуры: S1 не транскрибирует контракт заново.
+    expect(bytesToHex(base)).toBe(fixture.updateHex);
+    expect(fixture.roots.map((root) => root.name)).toEqual(['meta', 'title', 'items']);
+
+    const transport = new LoopbackTransport();
+    const first = new ChecklistLoopbackClient('a', 101, checklistBase(), transport);
+    const second = new ChecklistLoopbackClient('b', 202, checklistBase(), transport);
+
+    try {
+      // Оба клиента стартуют с одной и той же базы: state vector равен
+      // контрактному, а документ пуст по чек-листу.
+      expect(bytesToHex(Y.encodeStateVector(first.doc))).toBe(fixture.stateVectorHex);
+      expect(bytesToHex(Y.encodeStateVector(second.doc))).toBe(fixture.stateVectorHex);
+      expect(readChecklistItems(first.doc)).toEqual([]);
+      expect(readChecklistItems(second.doc)).toEqual([]);
+    } finally {
+      first.destroy();
+      second.destroy();
+    }
+  });
+
+  it('дубликат id, рождённый двумя клиентами, отвергается входящим путём тем же кодом', async () => {
+    const NOTE_ID = 'note-e10-s5-two-client';
+    const WORKSPACE_ID = 'workspace-e10-s5-two-client';
+    const GENERATION = 4;
+    const database = await openTestDatabase();
+    const transport = new LoopbackTransport();
+    const local = new ChecklistLoopbackClient('a', 101, checklistBase(), transport);
+    const peer = new ChecklistLoopbackClient('b', 202, checklistBase(), transport);
+
+    try {
+      await insertMany(database.driver, [
+        {
+          id: NOTE_ID,
+          workspaceId: WORKSPACE_ID,
+          title: null,
+          type: 'CHECKLIST',
+          lifecycle: 'READY',
+          noteGeneration: GENERATION,
+          version: 1,
+          rawJson: JSON.stringify({ id: NOTE_ID, type: 'CHECKLIST' }),
+          updatedAt: '2026-11-17T00:00:00.000Z',
+        },
+      ]);
+
+      const duplicateId = DUPLICATE_CHECKLIST_ITEM_TRACE.duplicateItemId;
+
+      // Одна и та же операция двух офлайн-клиентов: каждый вставил пункт с одним
+      // ULID. Ни один кадр не доставлен — это и есть слияние после перестановки.
+      local.addItem({ id: duplicateId, text: 'first' });
+      peer.addItem({ id: duplicateId, text: 'second' });
+
+      const update = Y.encodeStateAsUpdate(peer.doc, Y.encodeStateVector(local.doc));
+      const before = Y.encodeStateAsUpdate(local.doc).length;
+      const scheduled: string[] = [];
+
+      const result = await receiveRemoteUpdate(
+        {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          update: encodeSyncUpdate(update),
+          doc: local.doc,
+        },
+        {
+          openDatabase: async () => ({ driver: database.driver }),
+          titleWriter: {
+            schedule: (noteId: string) => {
+              scheduled.push(noteId);
+            },
+            flush: async () => undefined,
+            dispose: () => undefined,
+          },
+        },
+      );
+
+      // Тот же типизированный отказ, что и на собранном вручную апдейте (S4).
+      expect(result).toEqual({
+        applied: false,
+        rejected: true,
+        reason: 'DOCUMENT_SCHEMA_INVALID',
+        code: CHECKLIST_ERROR_CODES.duplicateItemId,
+      });
+
+      const rows = await database.driver.getAll<{ total: number }>(
+        'SELECT COUNT(*) AS total FROM yjs_updates',
+      );
+
+      expect(Number(rows[0]?.total ?? 0)).toBe(0);
+      expect(Y.encodeStateAsUpdate(local.doc).length).toBe(before);
+      expect(scheduled).toEqual([]);
+      // Свой документ остался валидным: свой пункт на месте и не «починен» (AD-43).
+      expect(readChecklistItems(local.doc)).toEqual([{ id: duplicateId, text: 'first' }]);
+    } finally {
+      local.destroy();
+      peer.destroy();
+      await database.close();
+    }
   });
 });

@@ -1,0 +1,137 @@
+# E10-S5 — гейты, стражи и числа (2026-11-17, Windows, Node v22.23.4, PowerShell 5.1)
+
+Стенд тот же, что § `[E6]`–`[E10-S4]`: Node `v22.23.4`, `yjs 13.6.33`, `y-protocols 1.0.7`, настоящая SQLite
+(`openTestDatabase`), настоящий `Y.Doc`; сети в тестах нет (`src/test/setup.ts` бросает `fetch` и `WebSocket`),
+рендерера нет. База сравнения — `59a3f7b80ac70feb3234b80b4e64f994ceb69289`, рабочее дерево на старте было чистым
+(`git status --porcelain` пуст).
+
+Изменено четыре файла, все — тесты и документы: два новых теста (`src/test/contract/awarenessFixtures.test.ts`,
+`src/test/__tests__/epic10Boundaries.test.ts`), одно дополнение без правок
+(`src/test/contract/yjsSchemaFixtures.test.ts`) и спека. Продуктовый код, `contracts/`, спина,
+`src/protocol/`, `src/shared/api/transport.ts`, `package.json`, `editor-web/`, `scripts/`, миграции — без diff.
+
+## Гейты (все exit 0)
+
+```text
+npx tsc --noEmit
+→ exit 0, без вывода.
+
+npx oxlint
+→ Found 0 warnings and 0 errors. Finished in 129ms on 589 files with 97 rules using 20 threads.
+
+npx steiger ./src
+→ √ No problems found!
+
+npx vitest run
+→ 236 файлов / 3278 тестов, exit 0 (baseline E10-S4: 234 / 3238; +2 файла, +40 тестов).
+
+npm run ci
+→ tsc + oxlint + steiger + vitest, exit 0 (236 / 3278).
+```
+
+Точечные прогоны:
+
+```text
+npx vitest run src/test/__tests__        → 22 файла / 304 теста, exit 0 (+27 в epic10Boundaries.test.ts)
+npx vitest run src/test/contract         → 7 файлов / 64 теста, exit 0 (+11 awarenessFixtures, +2 yjsSchemaFixtures)
+npx vitest run src/protocol              → 9 файлов / 95 тестов, exit 0 (стражи лимитов и awareness зелёные, не тронуты)
+npx vitest run src/test/contract/awarenessFixtures.test.ts --reporter=verbose  → 11 тестов, exit 0
+npx vitest run src/test/__tests__/epic10Boundaries.test.ts --reporter=verbose  → 27 тестов, exit 0
+npx vitest run src/test/contract/yjsSchemaFixtures.test.ts --reporter=verbose  → 12 тестов, exit 0
+```
+
+## Стражи «Проверки» стори
+
+Контракт и лимиты (AC1):
+
+```text
+Select-String -Path contracts\releases\1.1.0\asyncapi.yaml
+  -Pattern "AWARENESS|maxAwarenessBytes|awarenessPersisted|awarenessProtocol"
+→ 101: "0x01": AWARENESS
+  114: "0x01": AWARENESS
+  130: AWARENESS (frameType 1): remaining bytes are exactly one y-protocols 1.0.7 awareness-v1
+  173: awarenessProtocol: y-protocols/awareness-v1
+  227: maxAwarenessBytes: 16384
+  249: awarenessPersisted: false
+
+Select-String -Path contracts\releases\1.1.0\sync-core.json -Pattern "awarenessProtocol|maxEncodedDocumentBytes"
+→ 11: "awarenessProtocol": "y-protocols/awareness-v1",
+   13: "maxEncodedDocumentBytes": 524288,
+
+Get-ChildItem -Recurse src -Include *.ts,*.tsx | Select-String -Pattern "16384|16_384"
+→ src\protocol\limits.ts:27                                      (единственный литерал в продукте)
+  src\protocol\__tests__\limits.test.ts:53,82,138,174            (страж литерала, не дублируется)
+  src\shared\lib\content\document\__tests__\documentLimit.test.ts:34  (тот же страж по списку лимитов)
+```
+
+Сверка с клиентом идёт **из файла**, а не из литерала: `awarenessFixtures.test.ts` парсит `sync-core.json`
+(`JSON.parse`) и `asyncapi.yaml` (регексы) и сравнивает значения с `PROTOCOL_LIMITS`, `FRAME_TYPE.AWARENESS`
+(`0x01`), `package.json` (`yjs 13.6.33`, `y-protocols 1.0.7`). Отдельный тест утверждает, что сам файл не
+содержит присвоения лимиту числа.
+
+Отсутствие персиста и присутствия (AC2, AC3):
+
+```text
+Get-ChildItem -Recurse src\shared\lib\storage -Include *.ts | Select-String -Pattern "awareness"
+→ 0 совпадений.
+
+Get-ChildItem -Recurse src -Include *.ts | Select-String -Pattern "INSERT INTO .*awareness|CREATE TABLE .*awareness"
+→ 0 совпадений.
+
+Select-String (весь src, *.ts,*.tsx) -Pattern "note-presence-|presence-avatar|presence-cursor"
+→ 6 совпадений, все — тесты и комментарии-объяснения (collaborationPolicy.test.ts, epic10Boundaries.test.ts).
+  Скан по коду без комментариев и без тестов (страж) — 0.
+
+Select-String (src\pages, src\widgets) -Pattern "shared/lib"
+→ 11 совпадений — все комментарии («страница не импортирует shared/lib») и один предсуществующий тест
+  widgets/editor-host/model/__tests__/webviewBoundary.test.ts.
+  Скан импортов (`importsOf`) по продуктам слоёв (страж) — 0.
+```
+
+Причина расхождения с формулировкой стори названа: `Select-String` по всему `src` читает и прозу, которая эту
+границу объясняет, и тесты, которые её охраняют. Страж `epic10Boundaries.test.ts` меряет код без комментариев и
+без тестовых файлов — там ноль, и это то утверждение, которое нужно.
+
+Границы, зависимости и гейты (AC5, AC6):
+
+```text
+git diff --stat -- contracts _bmad-output/planning-artifacts/architecture src/shared/api/transport.ts
+  src/protocol package.json editor-web scripts
+→ пусто.
+
+git status --porcelain contracts _bmad-output/planning-artifacts/architecture src/shared/api/transport.ts
+  src/protocol package.json editor-web scripts
+→ пусто.
+
+git diff --stat -- pnpm-lock.yaml package-lock.json yarn.lock
+→ пусто.
+
+Select-String -Path steiger.config.ts -Pattern "pages-no-shared-lib|insignificant-slice"
+→ 38: name: 'local/pages-no-shared-lib',
+   74: 'local/pages-no-shared-lib': 'error',      (не ослаблено)
+   88…224: 'fsd/insignificant-slice': 'off' — восемь блоков, у каждого свой `files: [...]`
+```
+
+`ARCHITECTURE-SPINE.md` в корне репозитория отсутствует; спина проверена по настоящему пути
+`_bmad-output/planning-artifacts/architecture/architecture-notespaces-app-2026-11-11/` — без diff.
+
+## Числа стори
+
+| Что | Значение |
+|---|---|
+| Новых тестов | 40 (контракт awareness 11, стражи эпика 27, двухклиентная ссылка `yjsSchema` 2) |
+| Новых тестовых файлов | 2 |
+| Продуктовых файлов изменено | 0 |
+| Продовых файлов со словом `awareness` | 9 (протокол, realtime, сессия) — allowlist закрыт |
+| Таблиц/колонок/индексов awareness в `sqlite_master` | 0 |
+| Строк в восьми таблицах после awareness-кадров и продления присутствия | те же, что до (засеяна 1 заметка) |
+| Awareness-кадров в тесте: публикация + продление + приём | 2 отправлено, 1 принят (ровно один чужой клиент) |
+| Awareness-векторов в `contracts/fixtures.yaml` | 0 (названо; golden даёт пинованная `y-protocols`) |
+| `testID` присутствия | 0 |
+| `console.*` на сигнальном и контентном пути эпика | 0 (легальные `console.info` диагностики E1–E9 вне пути) |
+| Импортов `shared/lib` в `pages`/`widgets` | 0 |
+| Литералов 16 384 в продукте | 1 (`src/protocol/limits.ts:27`) |
+| Схема | v7, миграций 7 + `index.ts` + `migrate.ts`; `SESSION_SCOPED_TABLES` — 8 |
+
+AD-39: в числах и в этом файле нет ни состояния awareness, ни текста пунктов, ни payload, ни base64 — только
+id, коды, счётчики, размеры и время.
