@@ -14,10 +14,10 @@ import { Box, Screen, Text } from '@/shared/ui';
 export function SignInPage() {
   return (
     <Screen testID="sign-in-screen">
-      <Box fill padding="lg" gap="lg" justify="center">
+      <Box fill paddingX="md" paddingY="lg" gap="lg" justify="center">
         <Box gap="sm">
           <Text variant="title">Вход в NoteSpaces</Text>
-          <Text tone="muted">
+          <Text variant="caption" tone="muted">
             Войдите или создайте аккаунт. После входа данные хранятся на устройстве и доступны
             без сети.
           </Text>

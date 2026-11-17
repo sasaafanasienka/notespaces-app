@@ -30,6 +30,20 @@ const box = tv({
       md: 'p-4',
       lg: 'p-6',
     },
+    // Горизонтальный и вертикальный отступы отдельно: боковой стандарт экрана —
+    // `paddingX="md"` (16), вертикаль у каждого экрана своя.
+    paddingX: {
+      none: '',
+      sm: 'px-2',
+      md: 'px-4',
+      lg: 'px-6',
+    },
+    paddingY: {
+      none: '',
+      sm: 'py-2',
+      md: 'py-4',
+      lg: 'py-6',
+    },
     gap: {
       none: '',
       sm: 'gap-2',
@@ -67,6 +81,8 @@ const box = tv({
   defaultVariants: {
     background: 'none',
     padding: 'none',
+    paddingX: 'none',
+    paddingY: 'none',
     gap: 'none',
     radius: 'none',
     border: 'none',
