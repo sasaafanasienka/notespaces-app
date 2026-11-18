@@ -159,11 +159,13 @@ describe('testID-контракт разметки (AC9)', () => {
 
   it('вход в настройки есть у общей области и отсутствует у личной (AC8)', () => {
     const screenState = read(join(WORKSPACES_SLICE, 'model', 'workspacesScreenState.ts'));
-    const page = read(join(WORKSPACES_SLICE, 'ui', 'WorkspacesPage.tsx'));
 
     expect(screenState).toContain("settings: 'workspace-row-settings-open'");
-    expect(page).toContain('row.settingsTestID');
-    expect(page).not.toContain('workspace-row-settings-open');
+    // Строка списка вынесена в компонент: действие настроек там, а страница
+    // только передаёт идентификатор из модели.
+    const row = read(join(WORKSPACES_SLICE, 'ui', 'WorkspaceRowItem.tsx'));
+    expect(row).toContain('row.settingsTestID');
+    expect(row).not.toContain('workspace-row-settings-open');
   });
 });
 

@@ -167,6 +167,11 @@ export {
   type WorkspaceMembersResultView,
 } from './model/useWorkspaceMembers';
 export {
+  useWorkspaceMembersSummary,
+  type UseWorkspaceMembersSummaryOptions,
+  type WorkspaceMemberSummary,
+} from './model/useWorkspaceMembersSummary';
+export {
   invitationEmailIssue,
   INVITATION_EMAIL_MAX_LENGTH,
   INVITATION_EMAIL_MIN_LENGTH,

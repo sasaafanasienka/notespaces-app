@@ -54,6 +54,7 @@ import {
   WORKSPACES_SCREEN_TEXTS as TEXTS,
   workspacesScreenState,
 } from '../model/workspacesScreenState';
+import { WorkspaceRowItem } from './WorkspaceRowItem';
 
 /** Сколько заглушек показывает первая загрузка: список «не пуст на глаз». */
 const LOADING_SKELETON_COUNT = 3;
@@ -67,10 +68,10 @@ const LOADING_SKELETON_COUNT = 3;
  */
 export function WorkspacesPage() {
   const router = useRouter();
-  const { state } = useSession();
+  const session = useSession();
 
   const list = useWorkspaceList({ auth: sessionAuth });
-  const create = useCreateWorkspace({ auth: sessionAuth, sessionState: state });
+  const create = useCreateWorkspace({ auth: sessionAuth, sessionState: session.state });
   const selection = useWorkspaceSelection();
 
   const [formOpen, setFormOpen] = useState(false);
@@ -288,84 +289,19 @@ export function WorkspacesPage() {
               </Text>
             </Box>
           ) : (
-            <Box testID={IDS.list} gap="sm">
-              {view.rows.map((row) => {
-                // Локальная константа, а не свойство в замыкании: разметка не
-                // должна получать `null` там, где действие показано.
-                const target = row.activate;
-
-                return (
-                  <Box
-                    key={row.id}
-                    padding="sm"
-                    radius="md"
-                    border="subtle"
-                    background="surface"
-                    gap="sm"
-                    testID={row.testID}
-                  >
-                    <Box className="flex-row justify-between items-center" gap="sm" testID={IDS.row}>
-                      <Text variant="label">{row.name}</Text>
-                      <Box className="flex-row items-center" gap="sm">
-                        <Text variant="caption" tone="muted">
-                          {row.kindLabel}
-                        </Text>
-                        {/* Активная область помечена словом (E8-S6, AC7): видно,
-                            чьи строки читает список заметок. */}
-                        {row.activeBadgeTestID === null ? null : (
-                          <Text
-                            variant="caption"
-                            tone="accent"
-                            testID={row.activeBadgeTestID}
-                          >
-                            {TEXTS.activeBadge}
-                          </Text>
-                        )}
-                        <Text variant="caption" tone="accent" testID={IDS.roleBadge}>
-                          {row.roleLabel}
-                        </Text>
-                      </Box>
-                    </Box>
-                    {/* Действие строки (E8-S6, AC6): «сделать активным» — не
-                        действие над областью, а фильтр чтения, поэтому оно есть и
-                        у личной, и у общей области с ролью участника. У
-                        `DELETING`/`TOMBSTONED` его нет: модель не даёт
-                        `canCreateNotes`, и выбирать там нечего. */}
-                    {target === null ? null : (
-                      <Box className="flex-row justify-end">
-                        <Button
-                          size="sm"
-                          onPress={() => {
-                            activate(target);
-                          }}
-                          testID={row.activateTestID ?? undefined}
-                          accessibilityLabel={COPY.workspaces.activateA11y}
-                        >
-                          {row.activateLabel ?? TEXTS.activate}
-                        </Button>
-                      </Box>
-                    )}
-                    {/* Вход в настройки области (E8-S2, AC9): переименование,
-                        удаление и восстановление живут на отдельном экране. У
-                        личной области входа нет — действия для неё не существует,
-                        а не «спрятано» (AD-10). */}
-                    {row.settingsTestID === null ? null : (
-                      <Box className="flex-row justify-end">
-                        <Button
-                          size="sm"
-                          onPress={() => {
-                            router.push(`/workspace/${row.id}`);
-                          }}
-                          testID={row.settingsTestID}
-                          accessibilityLabel={COPY.workspaces.settingsA11y}
-                        >
-                          {row.settingsLabel}
-                        </Button>
-                      </Box>
-                    )}
-                  </Box>
-                );
-              })}
+            <Box testID={IDS.list}>
+              {view.rows.map((row) => (
+                <WorkspaceRowItem
+                  key={row.id}
+                  row={row}
+                  currentUserId={session.userId}
+                  auth={sessionAuth}
+                  onActivate={activate}
+                  onOpenSettings={(workspaceId) => {
+                    router.push(`/workspace/${workspaceId}`);
+                  }}
+                />
+              ))}
             </Box>
           )}
         </Box>

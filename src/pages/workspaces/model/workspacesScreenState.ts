@@ -83,6 +83,10 @@ export const WORKSPACES_SCREEN_TEST_IDS = {
   activeBadge: 'workspace-active-badge',
   /** Действие «сделать активным» (E8-S6, AC6, AC7): только у `READY`-области. */
   activate: 'workspace-activate',
+  /** Сводка участников в строке списка. */
+  members: 'workspace-members-summary',
+  /** Кнопка меню строки (три точки). */
+  menuOpen: 'workspace-menu-open',
 } as const;
 
 /**
@@ -170,6 +174,8 @@ export type WorkspacesScreenKind = 'loading' | 'ready' | 'empty' | 'error' | 'un
 export interface WorkspacesScreenRow {
   readonly id: string;
   readonly name: string;
+  /** Вид области без маппинга: личная она или общая. */
+  readonly kind: 'personal' | 'shared';
   /** `workspace-row-personal` или `workspace-row-shared` (AC8). */
   readonly testID: string;
   /** «Личная»/«Общая» — пометка рядом с именем. */
@@ -322,6 +328,7 @@ export function workspacesScreenState(
     return {
       id: row.id,
       name: row.name,
+      kind: row.kind,
       testID:
         row.kind === 'personal'
           ? WORKSPACES_SCREEN_TEST_IDS.personalRow
