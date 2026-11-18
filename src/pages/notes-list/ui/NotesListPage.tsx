@@ -508,9 +508,6 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
   return (
     <Screen testID="notes-list-screen">
       <Box padding="md" gap="sm">
-        <Text variant="title">
-          {inTrash ? COPY.notes.trashTitle : COPY.notes.title}
-        </Text>
         {/* Активный workspace (E8-S6, AC1, AC7): видно, чьи строки читает
             список. Подпись и её наличие решает `resolveNotesActiveWorkspace`;
             когда workspace не определён, строки нет — экран покажет своё
@@ -554,6 +551,11 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
             )}
           </Box>
         </Box>
+
+        <Text variant="title">
+          {inTrash ? COPY.notes.trashTitle : COPY.notes.title}
+        </Text>
+
         {/* `DEGRADED` не выкидывает из приложения (AC3), но объясняет, почему
             изменения недоступны: баннер приходит из `entities/session`. */}
         {screen.showDegradedBanner ? <SessionNotice /> : null}

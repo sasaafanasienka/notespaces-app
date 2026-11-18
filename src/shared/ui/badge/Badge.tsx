@@ -35,10 +35,10 @@ export type BadgeProps = {
 export function Badge({ children, tone = 'neutral', testID }: BadgeProps) {
   return (
     <Box
-      className={`self-start rounded-full px-3 py-1 ${CONTAINER[tone]}`}
+      className={`self-start rounded-full px-2 py-0.5 ${CONTAINER[tone]}`}
       testID={testID}
     >
-      <Text variant="caption" tone={TEXT_TONE[tone]} numberOfLines={1}>
+      <Text variant="hint" weight="medium" tone={TEXT_TONE[tone]} numberOfLines={1}>
         {children}
       </Text>
     </Box>
