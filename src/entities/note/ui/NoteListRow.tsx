@@ -1,8 +1,9 @@
-import { memo } from 'react';
-import { Pressable } from 'react-native';
+import { memo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { Pressable, View } from 'react-native';
 
+import { COPY } from '@/shared/config';
 import type { NoteProjection } from '@/shared/lib/storage';
-import { Badge, Box, Text } from '@/shared/ui';
+import { ActionIcon, Badge, Box, Popover, Text } from '@/shared/ui';
 
 import {
   formatNoteRow,
@@ -19,28 +20,24 @@ import type { NoteSyncState } from '../model/useNoteSyncState';
  * берётся из заметки; если его нет, показываем начало текста, а не
  * «Text · Jan 1»: пользователь узнаёт заметку по первым словам.
  *
- * Превью приходит из prefetch (`notes.previews`), потому что в проекции текста
- * нет — только заголовок и метаданные. Пока контент не скачан, вместо текста
- * остаётся прежняя пометка о состоянии контента, а не выдуманный отрывок.
+ * Почему действие прячется в три точки. «Удалить» под каждой строкой — это
+ * постоянная опасная кнопка на экране чтения; в строке области действия давно
+ * живут в меню. Здесь та же форма: кнопка меню — сосед `Pressable` строки, а не
+ * его потомок (вложенный `Pressable` на Android отдаёт нажатие внешнему).
  *
- * `memo` здесь не «оптимизация на будущее», а требование скролла: FlashList
+ * Почему содержимое меню приходит снаружи. Строка — `entities`, она не имеет
+ * права знать про `features/delete-note`. Страница собирает пункт удаления и
+ * передаёт его как `menu`; без `menu` кнопки нет вовсе (черновик, корзина).
+ *
+ * `memo` — требование скролла, а не «оптимизация на будущее»: FlashList
  * переиспользует ячейки, и строка с неизменившимися данными не должна
  * перерисовываться на каждом кадре прокрутки.
  */
 export type NoteListRowProps = {
   readonly note: NoteProjection;
-  /**
-   * Заголовок, только что записанный контентным слоем (E2-S5, AC5).
-   *
-   * `undefined` — «ничего нового»: показывается `notes.title` из проекции.
-   * `null` — контент скачан, но заголовок пуст: показывается начало текста или
-   * плейсхолдер.
-   */
+  /** Заголовок, только что записанный контентным слоем (E2-S5, AC5). */
   readonly title?: string | null;
-  /**
-   * Начало текста заметки из prefetch. `undefined` — контент ещё не прочитан;
-   * пустая строка — прочитан, но текста нет.
-   */
+  /** Начало текста заметки из prefetch; `undefined` — контент не прочитан. */
   readonly preview?: string;
   /** Состояние контента строки (AC2). */
   readonly contentState?: NoteRowContentState;
@@ -48,7 +45,12 @@ export type NoteListRowProps = {
   readonly onPress?: (noteId: string) => void;
   /** Состояние синхронизации строки (E6-S6, AC7). */
   readonly sync?: NoteSyncState;
+  /** Содержимое меню трёх точек (действия строки); без него меню нет. */
+  readonly menu?: ReactNode;
 };
+
+/** Высота таб-бара с запасом: меню не должно заезжать под него. */
+const TAB_BAR_RESERVED = 72;
 
 export const NoteListRow = memo(function NoteListRow({
   note,
@@ -57,7 +59,10 @@ export const NoteListRow = memo(function NoteListRow({
   contentState = 'missing',
   onPress,
   sync,
+  menu,
 }: NoteListRowProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuAnchor = useRef<ComponentRef<typeof View>>(null);
   const effectiveTitle = title === undefined ? note.title : title;
   const view = formatNoteRow(
     { ...note, title: effectiveTitle },
@@ -70,44 +75,75 @@ export const NoteListRow = memo(function NoteListRow({
   const titleText = noteTitle !== '' ? noteTitle : body !== '' ? body : view.title;
 
   return (
-    <Pressable
-      onPress={onPress === undefined ? undefined : () => onPress(note.id)}
-      disabled={onPress === undefined}
-      className="border-b border-border py-4"
-      testID={`note-row-${note.id}`}
-      accessibilityRole="button"
-    >
-      <Box gap="xs">
-        <Text variant="subtitle" numberOfLines={2}>
-          {titleText}
-        </Text>
+    <Box className="border-b border-border py-4" testID={`note-row-${note.id}`}>
+      <Box className="flex-row items-start justify-between" gap="sm">
+        <Pressable
+          onPress={onPress === undefined ? undefined : () => onPress(note.id)}
+          disabled={onPress === undefined}
+          className="flex-1"
+          accessibilityRole="button"
+        >
+          <Box gap="xs">
+            <Text variant="subtitle" numberOfLines={2}>
+              {titleText}
+            </Text>
 
-        {body === '' ? null : (
-          <Text variant="caption" tone="muted" numberOfLines={2}>
-            {body}
-          </Text>
-        )}
+            {body === '' ? null : (
+              <Text variant="caption" tone="muted" numberOfLines={2}>
+                {body}
+              </Text>
+            )}
 
-        {body !== '' || view.notice === null ? null : (
-          <Text variant="caption" tone="muted" testID={view.notice.testID}>
-            {view.notice.text}
-          </Text>
-        )}
+            {body !== '' || view.notice === null ? null : (
+              <Text variant="caption" tone="muted" testID={view.notice.testID}>
+                {view.notice.text}
+              </Text>
+            )}
 
-        <Box className="flex-row">
-          <Badge testID="note-row-type">{formatNoteType(note.type)}</Badge>
-        </Box>
+            <Box className="flex-row">
+              <Badge testID="note-row-type">{formatNoteType(note.type)}</Badge>
+            </Box>
 
-        {view.syncNotice === null ? null : (
-          <Text
-            variant="caption"
-            tone={view.syncNotice.tone}
-            testID={view.syncNotice.testID}
-          >
-            {view.syncNotice.text}
-          </Text>
+            {view.syncNotice === null ? null : (
+              <Text
+                variant="caption"
+                tone={view.syncNotice.tone}
+                testID={view.syncNotice.testID}
+              >
+                {view.syncNotice.text}
+              </Text>
+            )}
+          </Box>
+        </Pressable>
+
+        {menu === undefined ? null : (
+          <View ref={menuAnchor} collapsable={false}>
+            <ActionIcon
+              icon="ellipsis-vertical"
+              size="sm"
+              tone="muted"
+              label={COPY.notes.rowMenuA11y}
+              onPress={() => {
+                setMenuOpen(true);
+              }}
+              testID={`note-row-menu-${note.id}`}
+            />
+          </View>
         )}
       </Box>
-    </Pressable>
+
+      {menu === undefined ? null : (
+        <Popover
+          visible={menuOpen}
+          anchorRef={menuAnchor}
+          onClose={() => {
+            setMenuOpen(false);
+          }}
+          reservedBottom={TAB_BAR_RESERVED}
+        >
+          <Box className="rounded-2xl border border-border bg-surface p-2">{menu}</Box>
+        </Popover>
+      )}
+    </Box>
   );
 });

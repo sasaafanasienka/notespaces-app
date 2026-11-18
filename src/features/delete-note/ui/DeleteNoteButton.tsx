@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { Pressable } from 'react-native';
 
 import { COPY } from '@/shared/config';
 import { Box, Button, Text } from '@/shared/ui';
@@ -22,6 +23,12 @@ export type DeleteNoteButtonProps = {
   readonly onChanged?: () => void;
   /** `testID` кнопки: разметку задаёт страница (AC6). */
   readonly testID: string;
+  /**
+   * Как выглядит действие: `button` — отдельная кнопка под строкой (корзина,
+   * старые места), `menu` — строка в поповере трёх точек. Логика удаления одна,
+   * меняется только оболочка.
+   */
+  readonly appearance?: 'button' | 'menu';
 };
 
 export function DeleteNoteButton({
@@ -29,6 +36,7 @@ export function DeleteNoteButton({
   baseVersion,
   onChanged,
   testID,
+  appearance = 'button',
 }: DeleteNoteButtonProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -50,6 +58,32 @@ export function DeleteNoteButton({
       },
     );
   }, [baseVersion, busy, noteId, onChanged]);
+
+  if (appearance === 'menu') {
+    return (
+      <Box gap="xs">
+        <Pressable
+          onPress={press}
+          disabled={busy}
+          className="rounded-xl px-3 py-3"
+          testID={testID}
+          accessibilityRole="button"
+          accessibilityLabel={COPY.notes.deleteNoteA11y}
+          accessibilityState={{ disabled: busy }}
+        >
+          <Text variant="body" tone="danger">
+            {busy ? COPY.notes.deletingNote : COPY.common.delete}
+          </Text>
+        </Pressable>
+
+        {error === null ? null : (
+          <Text variant="caption" tone="danger">
+            {error}
+          </Text>
+        )}
+      </Box>
+    );
+  }
 
   return (
     <Box className="flex-row justify-end items-center" gap="sm">

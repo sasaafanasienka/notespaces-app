@@ -146,6 +146,7 @@ export const COPY = {
     creatingNote: 'Creating…',
     deleteNote: 'Delete note',
     deleteNoteA11y: 'Delete note',
+    rowMenuA11y: 'Note actions',
     deletingNote: 'Deleting…',
     deleteFailed: 'Could not delete the note',
     restoreNote: 'Restore',

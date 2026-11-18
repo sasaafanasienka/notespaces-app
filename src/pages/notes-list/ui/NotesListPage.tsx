@@ -1,4 +1,4 @@
-﻿import { FlashList, type ListRenderItem, type ViewToken } from '@shopify/flash-list';
+import { FlashList, type ListRenderItem, type ViewToken } from '@shopify/flash-list';
 import { useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
@@ -375,6 +375,17 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
           contentState={prefetch.contentStateFor(item.note)}
           sync={states.states.get(item.note.id)}
           onPress={mode === 'trash' ? undefined : openNote}
+          menu={
+            mode === 'list' && !item.draft ? (
+              <DeleteNoteButton
+                noteId={item.note.id}
+                baseVersion={item.note.version}
+                onChanged={bumpLocalRevision}
+                testID={NOTE_DELETE_TEST_ID}
+                appearance="menu"
+              />
+            ) : undefined
+          }
         />
       );
 
@@ -401,25 +412,9 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
         );
       }
 
-      return (
-        <Box>
-          {row}
-          {/* У черновика нет серверной версии и строки `notes`: `DELETE_NOTE`
-              против него невозможен, поэтому и кнопки удаления нет (AC1, AC3). */}
-          {item.draft ? null : (
-            <Box padding="md">
-              <DeleteNoteButton
-                noteId={item.note.id}
-                baseVersion={item.note.version}
-                onChanged={bumpLocalRevision}
-                testID={NOTE_DELETE_TEST_ID}
-              />
-            </Box>
-          )}
-        </Box>
-      );
+      return row;
     },
-    [mode, prefetch.titles, prefetch.contentStateFor, openNote, states.states, bumpLocalRevision],
+    [mode, prefetch.titles, prefetch.previews, prefetch.contentStateFor, openNote, states.states, bumpLocalRevision],
   );
 
   const items = useMemo<readonly NotesListItem[]>(() => {
