@@ -71,6 +71,8 @@ export interface ContentPrefetchDeps {
    * `setTimeout`, а тесты обязаны обходиться без реальных таймеров.
    */
   readonly titleWriter?: TitleWriter;
+  /** Начало текста заметки после загрузки: строка списка показывает превью. */
+  readonly onPreview?: (noteId: string, preview: string) => void;
   /**
    * Предел бюджета сессии, байт.
    *
@@ -271,6 +273,7 @@ function createLoader(
   client: NoteContentClient,
   openDatabase: () => Promise<Pick<Db, 'driver'>>,
   titleWriter: TitleWriter | undefined,
+  onPreview: ((noteId: string, preview: string) => void) | undefined,
 ): PrefetchLoader {
   return async (target, signal) => {
     const result = await loadNoteContent(
@@ -285,8 +288,10 @@ function createLoader(
 
     switch (result.kind) {
       case 'applied':
+        if (result.preview !== undefined) onPreview?.(target.noteId, result.preview);
         return { kind: 'applied', bytes: result.updateBytes, title: result.title };
       case 'not-modified':
+        if (result.preview !== undefined) onPreview?.(target.noteId, result.preview);
         return { kind: 'not-modified' };
       case 'unavailable':
         return { kind: 'unavailable', reason: result.reason };
@@ -364,7 +369,7 @@ export function createContentPrefetchEngine(deps: ContentPrefetchDeps): ContentP
   }
 
   const queue: PrefetchQueue = createPrefetchQueue({
-    load: createLoader(deps.client, openDatabase, deps.titleWriter),
+    load: createLoader(deps.client, openDatabase, deps.titleWriter, deps.onPreview),
     rateLimiter,
     budget,
     diagnostics,

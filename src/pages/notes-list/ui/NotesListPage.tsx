@@ -1,4 +1,4 @@
-import { FlashList, type ListRenderItem, type ViewToken } from '@shopify/flash-list';
+﻿import { FlashList, type ListRenderItem, type ViewToken } from '@shopify/flash-list';
 import { useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
@@ -371,6 +371,7 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
         <NoteListRow
           note={item.note}
           title={prefetch.titles.get(item.note.id)}
+          preview={prefetch.previews.get(item.note.id)}
           contentState={prefetch.contentStateFor(item.note)}
           sync={states.states.get(item.note.id)}
           onPress={mode === 'trash' ? undefined : openNote}
@@ -605,7 +606,7 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
           retryTestID="notes-list-retry"
         />
       ) : (
-        <Box fill>
+        <Box fill paddingX="md">
           <FlashList
             data={items}
             renderItem={renderItem}
@@ -616,6 +617,7 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
             onViewableItemsChanged={handleViewableItemsChanged}
             viewabilityConfig={VIEWABILITY_CONFIG}
             ListFooterComponent={footer}
+            extraData={prefetch.previews}
             testID={inTrash ? NOTES_TRASH_LIST_TEST_ID : 'notes-list'}
           />
         </Box>

@@ -87,6 +87,14 @@ export interface NoteContentPrefetchResult {
    * эта карта не решает.
    */
   readonly titles: ReadonlyMap<string, string | null>;
+  /**
+   * Начало текста заметки, скачанного в этой сессии.
+   *
+   * Ключа нет, пока контент не прочитан: строка списка показывает либо превью,
+   * либо пометку «контент не загружен». Превью приходит и при `304`, из
+   * локального снапшота, поэтому после рестарта оно не пропадает.
+   */
+  readonly previews: ReadonlyMap<string, string>;
   /** Размер текущего окна, id (AC1). */
   readonly windowSize: number;
   /** Запросов в очереди прямо сейчас (диагностика, AC8). */
@@ -148,6 +156,23 @@ export function useNoteContentPrefetch(
     [options.client, transport, options.apiOrigin, auth],
   );
 
+  const [previews, setPreviews] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
+
+  const onPreview = useCallback((noteId: string, preview: string) => {
+    setPreviews((previous) => {
+      if (previous.get(noteId) === preview) {
+        return previous;
+      }
+
+      const next = new Map(previous);
+      next.set(noteId, preview);
+
+      return next;
+    });
+  }, []);
+
   const engine = useMemo<ContentPrefetchEngine | null>(() => {
     if (workspaceId === null) {
       return null;
@@ -159,8 +184,14 @@ export function useNoteContentPrefetch(
       openDatabase,
       appState,
       concurrency: options.concurrency,
+      onPreview,
     });
-  }, [workspaceId, client, openDatabase, appState, options.concurrency]);
+  }, [workspaceId, client, openDatabase, appState, options.concurrency, onPreview]);
+
+  // Смена области — чужие превью: карта привязана к текущему workspace.
+  useEffect(() => {
+    setPreviews(new Map());
+  }, [workspaceId]);
 
   // Уход с экрана: ин-flight запросы прерываются, окно очищается (AC6).
   useEffect(
@@ -407,5 +438,12 @@ export function useNoteContentPrefetch(
     [snapshotPack, workspaceId, availabilityEpoch, pendingSnapshotEpoch],
   );
 
-  return { titles, windowSize, pending, availabilityEpoch, contentStateFor: resolveContentStateFor };
+  return {
+    titles,
+    previews,
+    windowSize,
+    pending,
+    availabilityEpoch,
+    contentStateFor: resolveContentStateFor,
+  };
 }

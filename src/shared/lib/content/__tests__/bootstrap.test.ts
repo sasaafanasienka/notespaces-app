@@ -196,7 +196,7 @@ describe('loadNoteContent: conditional GET (AC3)', () => {
       { noteId: NOTE_ID, noteType: 'TEXT', noteGeneration: GENERATION },
     );
 
-    expect(result).toEqual({ kind: 'not-modified', etag: STRONG_ETAG });
+    expect(result).toMatchObject({ kind: 'not-modified', etag: STRONG_ETAG });
     expect(transport.requests[0]?.headers['If-None-Match']).toBe(STRONG_ETAG);
 
     const snapshot = await readSnapshot(database.driver, NOTE_ID, GENERATION);

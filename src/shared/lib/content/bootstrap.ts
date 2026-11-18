@@ -35,7 +35,7 @@ import { CONTENT_MAX_BASE64_CHARS, CONTENT_MAX_NOTE_BYTES } from '../../config';
 import { openAppDatabase, type Db, type SqlDriver } from '../storage';
 import { enforceContentBudgetInTransaction } from './budget/eviction';
 import { decodeBase64 } from './codec';
-import { applyNoteContent } from './document';
+import { applyNoteContent, readDocumentPreview } from './document';
 import {
   readSnapshot,
   readSnapshotMeta,
@@ -104,7 +104,7 @@ function toTerminalReason(status: number): 'NOT_FOUND' | 'CONFLICT' | null {
 
 /** Результат одного условного запроса контента (AC3). */
 export type NoteContentFetchResult =
-  | { readonly kind: 'not-modified'; readonly etag: string }
+  | { readonly kind: 'not-modified'; readonly etag: string; readonly preview?: string }
   | { readonly kind: 'content'; readonly etag: string; readonly body: NoteContentBody }
   | {
       readonly kind: 'unavailable';
@@ -219,12 +219,14 @@ export interface LoadNoteContentInput {
 
 /** Итог загрузки контента (AC3–AC6). */
 export type NoteContentLoadResult =
-  | { readonly kind: 'not-modified'; readonly etag: string }
+  | { readonly kind: 'not-modified'; readonly etag: string; readonly preview?: string }
   | {
       readonly kind: 'applied';
       readonly etag: string;
       /** Заголовок, записанный (или запланированный к записи); `null` — пустой. */
       readonly title: string | null;
+      /** Начало текста заметки для строки списка; undefined — превью нет. */
+      readonly preview?: string;
       /** Длина записанного `state` в байтах (AC5: `length(state) > 0`). */
       readonly stateBytes: number;
       /**
@@ -293,6 +295,37 @@ async function restoreTitleFromSnapshot(
 }
 
 /**
+ * Превью уже сохранённого снапшота для `304`.
+ *
+ * `304` не несёт тела, но строка списка всё равно должна показать начало текста.
+ * Читаем снапшот локально и собираем превью тем же правилом, что и при `200`:
+ * второго формата «что считать текстом» быть не должно. Испорченный снапшот —
+ * пустое превью, а не падение.
+ */
+async function readSnapshotPreview(
+  driver: SqlDriver,
+  input: LoadNoteContentInput,
+): Promise<string> {
+  const snapshot = await readSnapshot(driver, input.noteId, input.noteGeneration);
+
+  if (snapshot === null) {
+    return '';
+  }
+
+  const doc = new Y.Doc();
+
+  try {
+    Y.applyUpdate(doc, snapshot.state);
+
+    return readDocumentPreview(doc);
+  } catch {
+    return '';
+  } finally {
+    doc.destroy();
+  }
+}
+
+/**
  * Скачивает и применяет контент заметки (AC3–AC6).
  *
  * Функция — единственная дверь к контенту для слоя сущностей: она не знает про
@@ -326,7 +359,7 @@ export async function loadNoteContent(
     // это локальное чтение, сети и применения контента здесь нет (AD-26, AD-47).
     await restoreTitleFromSnapshot(db.driver, input, titleWriter);
 
-    return { kind: 'not-modified', etag: fetched.etag };
+    return { kind: 'not-modified', etag: fetched.etag, preview: await readSnapshotPreview(db.driver, input) };
   }
 
   if (fetched.kind === 'unavailable') {
@@ -383,6 +416,7 @@ export async function loadNoteContent(
     kind: 'applied',
     etag: fetched.etag,
     title: applied.title,
+    preview: applied.preview,
     stateBytes: state.length,
     updateBytes: update.length,
   };

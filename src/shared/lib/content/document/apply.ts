@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Применение bootstrap-контента к пустому `Y.Doc` с guard'ами (AC4, AC5).
  *
  * Порядок ровно тот, который требует AC4 и AD-54: создать пустой `Y.Doc`,
@@ -19,6 +19,7 @@
 
 import * as Y from 'yjs';
 
+import { readDocumentPreview } from './preview';
 import { DOCUMENT_SCHEMA_VERSION, materializeDocumentRoots, readDocumentShape } from './schema';
 import { normalizeNoteTitle, readDocumentTitle } from './title';
 
@@ -62,6 +63,8 @@ export type ApplyNoteContentResult =
       readonly doc: Y.Doc;
       /** Заголовок, нормализованный по AD-26 (пустой → `null`). */
       readonly title: string | null;
+      /** Начало текста заметки для строки списка; пустым не бывает при валидном документе. */
+      readonly preview: string;
       readonly schemaVersion: number;
       readonly noteType: string;
     }
@@ -124,6 +127,7 @@ export function applyNoteContent(input: ApplyNoteContentInput): ApplyNoteContent
     ok: true,
     doc,
     title: normalizeNoteTitle(readDocumentTitle(doc)),
+    preview: readDocumentPreview(doc),
     schemaVersion: shape.schemaVersion,
     noteType: shape.noteType,
   };

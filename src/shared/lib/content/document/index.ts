@@ -12,6 +12,7 @@ export {
   type ContentRejectionReason,
   type NoteContentEnvelope,
 } from './apply';
+export { readDocumentPreview } from './preview';
 export {
   resolveNoteEditability,
   type NoteEditability,
