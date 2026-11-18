@@ -1,4 +1,4 @@
-﻿import { FlashList, type ListRenderItem, type ViewToken } from '@shopify/flash-list';
+import { FlashList, type ListRenderItem, type ViewToken } from '@shopify/flash-list';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
@@ -233,9 +233,18 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
   }, []);
 
   // Возврат с экрана заметки (в том числе сразу после создания): перечитываем
-  // список, иначе новая заметка появится только после синхронизации.
+  // список, иначе новая заметка появится только после синхронизации. Первый
+  // фокус пропускается: начальное чтение уже делает `useNotesList`, и второй
+  // запрос на монтировании только мигал бы скелетонами.
+  const firstFocus = useRef(true);
   useFocusEffect(
     useCallback(() => {
+      if (firstFocus.current) {
+        firstFocus.current = false;
+
+        return;
+      }
+
       bumpLocalRevision();
     }, [bumpLocalRevision]),
   );

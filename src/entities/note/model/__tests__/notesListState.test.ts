@@ -98,8 +98,39 @@ describe('notesListReducer', () => {
     expect(loaded.hasMore).toBe(false);
   });
 
-  it('never flickers back to loading or clears rows while loading more', () => {
+  it('keeps the shown rows when a refresh is requested', () => {
     const ready = notesListReducer(createInitialNotesListState(), {
+      type: 'pageLoaded',
+      rows: [makeNote('a'), makeNote('b')],
+      nextCursor: null,
+    });
+
+    const refreshing = notesListReducer(ready, { type: 'refreshRequested' });
+
+    expect(refreshing.status).toBe('ready');
+    expect(refreshing.rows).toBe(ready.rows);
+    expect(refreshing.error).toBeNull();
+  });
+
+  it('replaces rows when the refreshed first page arrives', () => {
+    const ready = notesListReducer(createInitialNotesListState(), {
+      type: 'pageLoaded',
+      rows: [makeNote('a'), makeNote('b')],
+      nextCursor: 'cursor-2',
+    });
+
+    const refreshed = notesListReducer(ready, {
+      type: 'pageLoaded',
+      rows: [makeNote('c')],
+      nextCursor: null,
+      replace: true,
+    });
+
+    expect(refreshed.rows.map((row) => row.id)).toEqual(['c']);
+    expect(refreshed.hasMore).toBe(false);
+  });
+
+  it('never flickers back to loading or clears rows while loading more', () => {    const ready = notesListReducer(createInitialNotesListState(), {
       type: 'pageLoaded',
       rows: [makeNote('a')],
       nextCursor: 'cursor-2',

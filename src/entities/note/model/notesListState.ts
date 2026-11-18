@@ -68,6 +68,8 @@ export function createInitialNotesListState(): NotesListState {
 /** Действия над состоянием списка; асинхронную часть держит контроллер. */
 export type NotesListAction =
   | { readonly type: 'firstRequested' }
+  /** Перечитывание поверх уже показанного списка: строки не стираются. */
+  | { readonly type: 'refreshRequested' }
   | { readonly type: 'moreRequested' }
   | {
       readonly type: 'pageLoaded';
@@ -80,6 +82,8 @@ export type NotesListAction =
        * показанные черновики, а новая первая страница приходит со своим набором.
        */
       readonly drafts?: readonly NoteProjection[];
+      /** Первая страница перечитывания заменяет строки, а не дополняет их. */
+      readonly replace?: boolean;
     }
   | { readonly type: 'totalLoaded'; readonly total: number | null }
   | {
@@ -168,6 +172,13 @@ export function notesListReducer(
         failureKind: null,
       };
 
+    case 'refreshRequested':
+      // Перечитывание не должно подменять готовый список скелетонами: строки
+      // остаются на экране до pageLoaded, который заменит их одной пачкой.
+      return state.status === 'ready' || state.status === 'empty'
+        ? { ...state, loadingMore: false, error: null, failureKind: null }
+        : state;
+
     case 'moreRequested':
       // Догружать нечего или некуда: состояние не меняется, запрос не уходит.
       if (state.status !== 'ready' || !state.hasMore || state.loadingMore) {
@@ -177,7 +188,8 @@ export function notesListReducer(
       return { ...state, loadingMore: true, error: null };
 
     case 'pageLoaded': {
-      const rows = appendUniqueRows(state.rows, action.rows);
+      const rows =
+        action.replace === true ? action.rows : appendUniqueRows(state.rows, action.rows);
 
       return {
         status: rows.length === 0 && (action.drafts ?? state.drafts).length === 0 ? 'empty' : 'ready',
@@ -302,7 +314,11 @@ export function createNotesListController(
     }
   };
 
-  const readPage = async (cursor: string | null, ticket: number): Promise<void> => {
+  const readPage = async (
+    cursor: string | null,
+    ticket: number,
+    replace: boolean = false,
+  ): Promise<void> => {
     try {
       const page = await options.loadPage({
         workspaceId: options.workspaceId,
@@ -319,6 +335,7 @@ export function createNotesListController(
           rows: page.rows,
           nextCursor: page.nextCursor,
           drafts: page.drafts,
+          replace: replace && cursor === null,
         },
         ticket,
       );
@@ -346,7 +363,7 @@ export function createNotesListController(
     }
   };
 
-  const loadFirst = async (): Promise<void> => {
+  const loadFirst = async (kind: 'initial' | 'refresh' = 'initial'): Promise<void> => {
     if (inFlight) {
       return;
     }
@@ -358,8 +375,13 @@ export function createNotesListController(
 
     inFlight = true;
     generation += 1;
-    dispatch({ type: 'firstRequested' }, generation);
-    await readPage(null, generation);
+
+    // `refresh` сохраняет готовые строки: скелетон — только для первой загрузки.
+    const keepRows =
+      kind === 'refresh' && (state.status === 'ready' || state.status === 'empty');
+
+    dispatch({ type: keepRows ? 'refreshRequested' : 'firstRequested' }, generation);
+    await readPage(null, generation, keepRows);
   };
 
   /**
@@ -374,7 +396,7 @@ export function createNotesListController(
   const reload = async (): Promise<void> => {
     generation += 1;
     inFlight = false;
-    await loadFirst();
+    await loadFirst('refresh');
   };
 
   const loadMore = async (): Promise<void> => {
