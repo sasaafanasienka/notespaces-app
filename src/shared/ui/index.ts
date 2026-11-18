@@ -7,6 +7,7 @@
  */
 export * from './badge';
 export * from './box';
+export * from './brand-splash';
 export * from './button';
 export * from './empty-state';
 export * from './field';

@@ -74,7 +74,6 @@ export const COPY = {
   },
 
   session: {
-    restoring: 'Restoring your session…',
     degradedNotice:
       'No connection — only saved data is available. Changes are disabled until the connection returns.',
     signOut: 'Sign out',

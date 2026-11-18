@@ -13,8 +13,7 @@ import {
   resetWorkspaceSelection,
   shouldResetProjection,
 } from '@/entities/workspace';
-import { COPY } from '@/shared/config';
-import { Box, Screen, Skeleton, Text } from '@/shared/ui';
+import { BrandSplash } from '@/shared/ui';
 
 import { AppProviders } from './providers';
 import { AppTabBarHost } from './providers/AppTabBarHost';
@@ -46,15 +45,9 @@ import { AppTabBarHost } from './providers/AppTabBarHost';
 
 function SessionRestoringScreen() {
   return (
-    <Screen testID="session-restoring">
-      <Box fill padding="lg" gap="md" justify="center" align="center">
-        <Skeleton className="h-6 w-40" />
-        <Skeleton className="h-4 w-56" />
-        <Text variant="caption" tone="muted">
-          {COPY.session.restoring}
-        </Text>
-      </Box>
-    </Screen>
+    <View className="flex-1" testID="session-restoring">
+      <BrandSplash />
+    </View>
   );
 }
 
