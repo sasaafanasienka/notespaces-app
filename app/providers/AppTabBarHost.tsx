@@ -12,6 +12,7 @@ import {
   useWorkspaceSelection,
 } from '@/entities/workspace';
 import { createAppCreateNoteController } from '@/features/create-note';
+import { SignOutButton } from '@/features/auth';
 import { COPY } from '@/shared/config';
 import { Box, Text } from '@/shared/ui';
 import { AppTabBar } from '@/widgets/app-tab-bar';
@@ -152,6 +153,7 @@ export function AppTabBarHost() {
           workspaces: NOTES_WORKSPACES_OPEN_TEST_ID,
           trash: NOTES_TRASH_OPEN_TEST_ID,
         }}
+        menuFooter={<SignOutButton />}
       />
     </View>
   );

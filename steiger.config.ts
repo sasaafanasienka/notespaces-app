@@ -224,6 +224,19 @@ export default defineConfig([
   },
   {
     /*
+     * AD-50: `features/auth` — вход и выход. Потребители: страница входа
+     * (`pages/sign-in`) и общий нижний бар в `app/providers` (бургер-меню).
+     * Steiger считает только срезы и видит один ссылочный срез, но `app` — не
+     * срез, а композиция; слияние с страницей входа протащило бы выход в экран,
+     * который к нему не относится.
+     */
+    files: ['src/features/auth/**'],
+    rules: {
+      'fsd/insignificant-slice': 'off',
+    },
+  },
+  {
+    /*
      * AD-50, E6-S8 AC6: `features/create-note` и `features/delete-note` —
      * действия пользователя, и их потребитель ровно один: экран списка. Правило
      * `fsd/insignificant-slice` предлагает слить их со страницей, но это прямо

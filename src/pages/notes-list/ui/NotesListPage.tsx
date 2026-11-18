@@ -20,7 +20,6 @@ import {
   useActiveWorkspace,
   useWorkspaceSelection,
 } from '@/entities/workspace';
-import { SignOutButton } from '@/features/auth';
 import { DeleteNoteButton, RestoreNoteButton, trashItemView } from '@/features/delete-note';
 import { COPY } from '@/shared/config';
 import { Box, Button, EmptyState, Screen, Text } from '@/shared/ui';
@@ -544,11 +543,7 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
         {/* Явный выход живёт в `features/auth` (AC4): только `AUTHENTICATED`/
             `DEGRADED`, потому что в `REJECTED`/`LOGGED_OUT` экран уже на входе.
             Отдельная строка — чтобы подтверждение не сжимало заголовок. */}
-        {screen.showSignOut ? (
-          <Box className="flex-row justify-end">
-            <SignOutButton />
-          </Box>
-        ) : null}
+
         {/* `DEGRADED` не выкидывает из приложения (AC3), но объясняет, почему
             изменения недоступны: баннер приходит из `entities/session`. */}
         {screen.showDegradedBanner ? <SessionNotice /> : null}

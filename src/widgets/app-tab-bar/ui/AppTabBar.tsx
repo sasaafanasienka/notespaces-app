@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import { Modal, Pressable, View } from 'react-native';
 
 import { COPY } from '@/shared/config';
@@ -53,6 +53,11 @@ export type AppTabBarProps = {
   readonly onTrash: () => void;
   /** Пункты бургера: синхронизация, настройки области и т. п. */
   readonly menu: readonly AppTabBarItem[];
+  /**
+   * Действие внизу бургер-меню (например, «Выйти»). Живёт отдельно от пунктов,
+   * потому что это не навигация, а действие со своим подтверждением.
+   */
+  readonly menuFooter?: ReactNode;
   readonly testIDs?: AppTabBarTestIDs;
 };
 
@@ -131,6 +136,7 @@ export function AppTabBar({
   trashActive,
   onTrash,
   menu,
+  menuFooter,
   testIDs,
 }: AppTabBarProps) {
   const [open, setOpen] = useState<MenuKind>(null);
@@ -219,6 +225,10 @@ export function AppTabBar({
                 testID={item.key}
               />
             ))}
+
+            {open === 'burger' && menuFooter !== undefined ? (
+              <Box className="mt-1 gap-1 border-t border-border pt-2">{menuFooter}</Box>
+            ) : null}
           </Box>
         </View>
       </Modal>
