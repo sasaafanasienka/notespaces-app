@@ -23,7 +23,7 @@ import {
 import { SignOutButton } from '@/features/auth';
 import { DeleteNoteButton, RestoreNoteButton, trashItemView } from '@/features/delete-note';
 import { COPY } from '@/shared/config';
-import { Box, Button, Screen, Text } from '@/shared/ui';
+import { Box, Button, EmptyState, Screen, Text } from '@/shared/ui';
 import { ConflictSheet } from '@/widgets/conflict-sheet';
 
 import {
@@ -581,12 +581,12 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
       ) : screen.kind === 'trash-empty' ? (
         // Пустая корзина — состояние, а не ошибка (E6-S8, AC6): нет ни повтора,
         // ни красного текста, только объяснение и `testID`.
-        <Box padding="lg" gap="sm" align="center" testID={NOTES_TRASH_EMPTY_TEST_ID}>
-          <Text variant="title">{COPY.notes.trashEmptyTitle}</Text>
-          <Text variant="caption" tone="muted">
-            {COPY.notes.trashEmptyText}
-          </Text>
-        </Box>
+        <EmptyState
+          title={COPY.notes.trashEmptyTitle}
+          description={COPY.notes.trashEmptyText}
+          descriptionVariant="caption"
+          testID={NOTES_TRASH_EMPTY_TEST_ID}
+        />
       ) : screen.kind === 'restart-required' ? (
         // База новее приложения (E3H-S4, AC2): прямо про перезапуск, без кнопки —
         // повторять нечего, и `retry` контроллера открытие снова не зовёт.

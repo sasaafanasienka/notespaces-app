@@ -88,8 +88,7 @@ export const COPY = {
     title: 'Notes',
     trashTitle: 'Trash',
     emptyTitle: 'No notes in this workspace yet',
-    emptyText:
-      'The list is read from the local database and works offline. Notes will appear here as soon as the server returns them for your personal workspace.',
+    emptyHint: 'Tap + to add your first note.',
     trashEmptyTitle: 'Trash is empty',
     trashEmptyText:
       'Deleted notes will appear here and can be restored until the date the server specifies.',

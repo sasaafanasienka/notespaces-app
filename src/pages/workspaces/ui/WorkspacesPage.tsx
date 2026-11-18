@@ -47,7 +47,7 @@ import {
   type WorkspaceSelection,
 } from '@/entities/workspace';
 import { COPY } from '@/shared/config';
-import { Box, Button, Input, Screen, Skeleton, Text } from '@/shared/ui';
+import { Box, Button, EmptyState, Input, Screen, Skeleton, Text } from '@/shared/ui';
 
 import {
   WORKSPACES_SCREEN_TEST_IDS as IDS,
@@ -261,12 +261,12 @@ export function WorkspacesPage() {
           ) : view.kind === 'empty' ? (
             // Пустой список — состояние, а не ошибка (AC8): ни повтора, ни
             // красного текста.
-            <Box padding="lg" gap="sm" align="center" testID={IDS.empty}>
-              <Text variant="title">{TEXTS.emptyTitle}</Text>
-              <Text variant="caption" tone="muted">
-                {view.emptyText}
-              </Text>
-            </Box>
+            <EmptyState
+              title={TEXTS.emptyTitle}
+              description={view.emptyText ?? undefined}
+              descriptionVariant="caption"
+              testID={IDS.empty}
+            />
           ) : view.kind === 'error' ? (
             <Box padding="lg" gap="sm" align="center" testID={IDS.error}>
               <Text variant="title">{TEXTS.listErrorTitle}</Text>
