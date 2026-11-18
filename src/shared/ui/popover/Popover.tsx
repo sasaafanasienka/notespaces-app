@@ -1,4 +1,4 @@
-﻿import { useEffect, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
+import { useEffect, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
 import { Modal, Pressable, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -53,9 +53,41 @@ export function Popover({
       return;
     }
 
-    anchorRef.current?.measureInWindow((x, y, measuredWidth, measuredHeight) => {
-      setAnchor({ x, y, width: measuredWidth, height: measuredHeight });
-    });
+    let frame: number | null = null;
+    let stopped = false;
+
+    /**
+     * Меню должно ехать вместе с кнопкой, а не оставаться на месте при скролле.
+     * `measureInWindow` — единственный способ узнать новую позицию: `ScrollView`
+     * не рассылает события вложенным детям. Опрос в `requestAnimationFrame`
+     * останавливается сразу при закрытии; состояние обновляется только при
+     * реальном изменении, поэтому лишних ререндеров нет.
+     */
+    const follow = () => {
+      anchorRef.current?.measureInWindow((x, y, measuredWidth, measuredHeight) => {
+        if (stopped) return;
+
+        setAnchor((previous) =>
+          previous !== null &&
+          previous.x === x &&
+          previous.y === y &&
+          previous.width === measuredWidth &&
+          previous.height === measuredHeight
+            ? previous
+            : { x, y, width: measuredWidth, height: measuredHeight },
+        );
+
+        frame = requestAnimationFrame(follow);
+      });
+    };
+
+    frame = requestAnimationFrame(follow);
+
+    return () => {
+      stopped = true;
+
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
   }, [visible, anchorRef]);
 
   const position =
