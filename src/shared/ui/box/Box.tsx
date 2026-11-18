@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
-import { View } from 'react-native';
-import { tv, type VariantProps } from 'tailwind-variants';
+import type { ReactNode } from "react";
+import { View } from "react-native";
+import { tv, type VariantProps } from "tailwind-variants";
 
 /**
  * Box — нейтральный контейнер слоя `shared/ui` (AD-52).
@@ -16,103 +16,104 @@ import { tv, type VariantProps } from 'tailwind-variants';
  * отдаются: раскладка собирается вариантами и `className`.
  */
 const box = tv({
-  variants: {
-    background: {
-      none: '',
-      transparent: 'bg-transparent',
-      base: 'bg-bg',
-      surface: 'bg-surface',
-      accent: 'bg-accent',
-    },
-    padding: {
-      none: '',
-      sm: 'p-2',
-      md: 'p-4',
-      lg: 'p-6',
-    },
-    // Горизонтальный и вертикальный отступы отдельно: боковой стандарт экрана —
-    // `paddingX="md"` (16), вертикаль у каждого экрана своя.
-    paddingX: {
-      none: '',
-      sm: 'px-2',
-      md: 'px-4',
-      lg: 'px-6',
-    },
-    paddingY: {
-      none: '',
-      sm: 'py-2',
-      md: 'py-4',
-      lg: 'py-6',
-    },
-    gap: {
-      none: '',
-      sm: 'gap-2',
-      md: 'gap-3',
-      lg: 'gap-4',
-    },
-    radius: {
-      none: '',
-      md: 'rounded-xl',
-      lg: 'rounded-2xl',
-    },
-    border: {
-      none: '',
-      subtle: 'border border-border',
-    },
-    align: {
-      none: '',
-      start: 'items-start',
-      center: 'items-center',
-      end: 'items-end',
-      stretch: 'items-stretch',
-    },
-    justify: {
-      none: '',
-      start: 'justify-start',
-      center: 'justify-center',
-      end: 'justify-end',
-      between: 'justify-between',
-    },
-    fill: {
-      true: 'flex-1',
-      false: '',
-    },
-  },
-  defaultVariants: {
-    background: 'none',
-    padding: 'none',
-    paddingX: 'none',
-    paddingY: 'none',
-    gap: 'none',
-    radius: 'none',
-    border: 'none',
-    align: 'none',
-    justify: 'none',
-    fill: false,
-  },
+	variants: {
+		background: {
+			none: "",
+			transparent: "bg-transparent",
+			base: "bg-bg",
+			surface: "bg-surface",
+			accent: "bg-accent",
+		},
+		padding: {
+			none: "",
+			sm: "p-2",
+			md: "p-4",
+			lg: "p-6",
+		},
+		// Горизонтальный и вертикальный отступы отдельно: боковой стандарт экрана —
+		// `paddingX="md"` (16), вертикаль у каждого экрана своя.
+		paddingX: {
+			none: "",
+			sm: "px-2",
+			md: "px-4",
+			lg: "px-6",
+		},
+		paddingY: {
+			none: "",
+			sm: "py-2",
+			md: "py-4",
+			lg: "py-6",
+		},
+		gap: {
+			none: "",
+			xs: "gap-1",
+			sm: "gap-2",
+			md: "gap-3",
+			lg: "gap-4",
+		},
+		radius: {
+			none: "",
+			md: "rounded-xl",
+			lg: "rounded-2xl",
+		},
+		border: {
+			none: "",
+			subtle: "border border-border",
+		},
+		align: {
+			none: "",
+			start: "items-start",
+			center: "items-center",
+			end: "items-end",
+			stretch: "items-stretch",
+		},
+		justify: {
+			none: "",
+			start: "justify-start",
+			center: "justify-center",
+			end: "justify-end",
+			between: "justify-between",
+		},
+		fill: {
+			true: "flex-1",
+			false: "",
+		},
+	},
+	defaultVariants: {
+		background: "none",
+		padding: "none",
+		paddingX: "none",
+		paddingY: "none",
+		gap: "none",
+		radius: "none",
+		border: "none",
+		align: "none",
+		justify: "none",
+		fill: false,
+	},
 });
 
 export type BoxProps = VariantProps<typeof box> & {
-  children?: ReactNode;
-  className?: string;
-  testID?: string;
-  accessibilityLabel?: string;
+	children?: ReactNode;
+	className?: string;
+	testID?: string;
+	accessibilityLabel?: string;
 };
 
 export function Box({
-  children,
-  className,
-  testID,
-  accessibilityLabel,
-  ...variants
+	children,
+	className,
+	testID,
+	accessibilityLabel,
+	...variants
 }: BoxProps) {
-  return (
-    <View
-      className={box({ ...variants, className })}
-      testID={testID}
-      accessibilityLabel={accessibilityLabel}
-    >
-      {children}
-    </View>
-  );
+	return (
+		<View
+			className={box({ ...variants, className })}
+			testID={testID}
+			accessibilityLabel={accessibilityLabel}
+		>
+			{children}
+		</View>
+	);
 }
