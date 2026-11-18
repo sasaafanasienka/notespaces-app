@@ -1,15 +1,24 @@
-import { useState } from 'react';
-import { Modal, Pressable, View } from 'react-native';
+﻿import { useRef, useState, type ComponentRef } from 'react';
+import { Pressable, View } from 'react-native';
 
 import {
   useWorkspaceMembersSummary,
   type WorkspaceSessionAuth,
 } from '@/entities/workspace';
 import { COPY } from '@/shared/config';
-import { ActionIcon, Badge, Box, Text } from '@/shared/ui';
+import { ActionIcon, Badge, Box, Popover, Text } from '@/shared/ui';
 
 import { formatWorkspaceMembers } from '../model/membersSummary';
-import { WORKSPACES_SCREEN_TEST_IDS, type WorkspacesScreenRow } from '../model/workspacesScreenState';
+import {
+  WORKSPACES_SCREEN_TEST_IDS,
+  type WorkspacesScreenRow,
+} from '../model/workspacesScreenState';
+
+/**
+ * Высота таб-бара с запасом: поповер не должен заезжать под него. Бар живёт в
+ * layout, а меню — в `Modal`, поэтому `reservedBottom` передаётся явно.
+ */
+const TAB_BAR_RESERVED = 72;
 
 /**
  * Строка списка областей (E8-S6, AC6, AC7).
@@ -18,10 +27,9 @@ import { WORKSPACES_SCREEN_TEST_IDS, type WorkspacesScreenRow } from '../model/w
  * состояния: открытое меню и сводка участников (свой `GET` на общую область).
  * Хук нельзя вызвать в цикле, поэтому строка — компонент.
  *
- * Почему меню, а не две кнопки. Действий у области два, и оба — не основные:
- * «сделать активной» и «настройки». Три точки прячут их, пока они не нужны;
- * если показывать нечего (у личной области нет настроек, а активной нечего
- * выбирать), кнопки нет вовсе.
+ * Почему поповер, а не модальный лист. Действий два, и они принадлежат строке:
+ * меню должно появляться у самой кнопки, а не внизу экрана. `Popover` сам
+ * решает, открыться вниз или вверх, если снизу не хватает места или там таб-бар.
  *
  * Почему дивайдер, а не карточка. Список областей — навигация, а не набор
  * объектов: строки разделяются линией, как в системных списках.
@@ -49,6 +57,7 @@ export function WorkspaceRowItem({
   onOpenSettings,
 }: WorkspaceRowItemProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuAnchor = useRef<ComponentRef<typeof View>>(null);
   const members = useWorkspaceMembersSummary(row.id, {
     auth,
     enabled: row.kind === 'shared',
@@ -86,20 +95,26 @@ export function WorkspaceRowItem({
 
   return (
     <Box className="border-b border-border py-4" gap="sm" testID={row.testID}>
-      <Box className="flex-row items-center justify-between" gap="sm" testID={WORKSPACES_SCREEN_TEST_IDS.row}>
+      <Box
+        className="flex-row items-center justify-between"
+        gap="sm"
+        testID={WORKSPACES_SCREEN_TEST_IDS.row}
+      >
         <Text variant="subtitle">{row.name}</Text>
 
         {items.length === 0 ? null : (
-          <ActionIcon
-            icon="ellipsis-vertical"
-            size="sm"
-            tone="muted"
-            label={COPY.workspaces.menuA11y}
-            onPress={() => {
-              setMenuOpen(true);
-            }}
-            testID={WORKSPACES_SCREEN_TEST_IDS.menuOpen}
-          />
+          <View ref={menuAnchor} collapsable={false}>
+            <ActionIcon
+              icon="ellipsis-vertical"
+              size="sm"
+              tone="muted"
+              label={COPY.workspaces.menuA11y}
+              onPress={() => {
+                setMenuOpen(true);
+              }}
+              testID={WORKSPACES_SCREEN_TEST_IDS.menuOpen}
+            />
+          </View>
         )}
       </Box>
 
@@ -121,43 +136,32 @@ export function WorkspaceRowItem({
         </Box>
       ) : null}
 
-      <Modal
-        transparent
+      <Popover
         visible={menuOpen}
-        animationType="fade"
-        onRequestClose={() => {
+        anchorRef={menuAnchor}
+        onClose={() => {
           setMenuOpen(false);
         }}
-        statusBarTranslucent
+        reservedBottom={TAB_BAR_RESERVED}
       >
-        <View className="flex-1 justify-end">
-          <Pressable
-            className="absolute inset-0"
-            onPress={() => {
-              setMenuOpen(false);
-            }}
-            accessibilityLabel={COPY.common.close}
-          />
-
-          <Box className="mx-4 mb-24 gap-1 rounded-2xl border border-border bg-surface p-2">
-            {items.map((item) => (
-              <Pressable
-                key={item.key}
-                onPress={() => {
-                  setMenuOpen(false);
-                  item.onPress();
-                }}
-                className="rounded-xl px-3 py-3"
-                testID={item.testID}
-                accessibilityRole="button"
-                accessibilityLabel={item.label}
-              >
-                <Text variant="body">{item.label}</Text>
-              </Pressable>
-            ))}
-          </Box>
-        </View>
-      </Modal>
+        <Box className="gap-1 rounded-2xl border border-border bg-surface p-2">
+          {items.map((item) => (
+            <Pressable
+              key={item.key}
+              onPress={() => {
+                setMenuOpen(false);
+                item.onPress();
+              }}
+              className="rounded-xl px-3 py-3"
+              testID={item.testID}
+              accessibilityRole="button"
+              accessibilityLabel={item.label}
+            >
+              <Text variant="body">{item.label}</Text>
+            </Pressable>
+          ))}
+        </Box>
+      </Popover>
     </Box>
   );
 }

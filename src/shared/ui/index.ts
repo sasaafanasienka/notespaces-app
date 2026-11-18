@@ -15,6 +15,7 @@ export * from './field';
 export * from './icon';
 export * from './input';
 export * from './link';
+export * from './popover';
 export * from './provider';
 export * from './screen';
 export * from './skeleton';
