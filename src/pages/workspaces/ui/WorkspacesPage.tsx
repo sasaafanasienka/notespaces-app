@@ -47,7 +47,7 @@ import {
   type WorkspaceSelection,
 } from '@/entities/workspace';
 import { COPY } from '@/shared/config';
-import { Box, Button, EmptyState, Input, Screen, Skeleton, Text } from '@/shared/ui';
+import { ActionIcon, Box, Button, EmptyState, Input, Screen, Skeleton, Text } from '@/shared/ui';
 
 import {
   WORKSPACES_SCREEN_TEST_IDS as IDS,
@@ -155,19 +155,18 @@ export function WorkspacesPage() {
     <Screen testID={IDS.screen}>
       <ScrollView className="flex-1">
         <Box padding="md" gap="md">
-          <Box className="flex-row justify-between items-center" gap="sm">
-            <Button
-              size="sm"
-              onPress={() => {
-                // Штатный `back`: экран не вводит своих переходов и deep links.
-                router.back();
-              }}
-              testID={IDS.back}
-              accessibilityLabel={COPY.workspaces.backA11y}
-            >
-              {COPY.common.back}
-            </Button>
-            <Text variant="subtitle">{view.title}</Text>
+          {/* Заголовок как у списка заметок: название и одно действие-иконка.
+              «Назад» живёт в нижнем баре и не дублируется на странице. */}
+          <Box className="flex-row items-center justify-between" gap="sm">
+            <Text variant="title">{view.title}</Text>
+            {view.create.open ? null : (
+              <ActionIcon
+                icon="add"
+                label={COPY.workspaces.newA11y}
+                onPress={openCreate}
+                testID={IDS.createOpen}
+              />
+            )}
           </Box>
 
           {/* Форма создания живёт отдельно от списка: отказ создания не
@@ -238,18 +237,7 @@ export function WorkspacesPage() {
                   </Box>
                 )}
               </Box>
-            ) : (
-              <Box className="flex-row justify-end">
-                <Button
-                  size="sm"
-                  onPress={openCreate}
-                  testID={IDS.createOpen}
-                  accessibilityLabel={COPY.workspaces.newA11y}
-                >
-                  {TEXTS.createOpen}
-                </Button>
-              </Box>
-            )}
+            ) : null}
           </Box>
 
           {view.kind === 'loading' ? (
@@ -301,13 +289,6 @@ export function WorkspacesPage() {
             </Box>
           ) : (
             <Box testID={IDS.list} gap="sm">
-              {/* Счётчики, а не «сколько всего на сервере»: их считает модель
-                  строк, поэтому личная область не теряется среди общих (AC8). */}
-              <Text variant="caption" tone="muted">
-                {`${TEXTS.personalCount(view.personalCount)} · ${TEXTS.sharedCount(
-                  view.sharedCount,
-                )}`}
-              </Text>
               {view.rows.map((row) => {
                 // Локальная константа, а не свойство в замыкании: разметка не
                 // должна получать `null` там, где действие показано.
