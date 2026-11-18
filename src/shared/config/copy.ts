@@ -474,6 +474,7 @@ export const COPY = {
     membersAnd: 'and',
     membersAndMore: (count: number): string => `and ${count} more`,
     menuA11y: 'Workspace actions',
+    openA11y: 'Open workspace',
     activate: 'Make active',
     backA11y: 'Back to notes',
     nameA11y: 'Workspace name',

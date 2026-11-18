@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Экран рабочых областей: список, создание общей области, роль, активный
  * workspace (E8-S1, E8-S6; AC7, AC8; AD-10, AD-11, AD-37, AD-38, AD-48, AD-50,
  * AD-51).
@@ -54,6 +54,7 @@ import {
   WORKSPACES_SCREEN_TEXTS as TEXTS,
   workspacesScreenState,
 } from '../model/workspacesScreenState';
+import type { WorkspacesScreenRow } from '../model/workspacesScreenState';
 import { WorkspaceRowItem } from './WorkspaceRowItem';
 
 /** Сколько заглушек показывает первая загрузка: список «не пуст на глаз». */
@@ -127,6 +128,26 @@ export function WorkspacesPage() {
   const activate = useCallback((target: WorkspaceSelection) => {
     selectWorkspace(target);
   }, []);
+
+  /**
+   * Открытие области: выбор (если она ещё не активна) и возврат к заметкам.
+   * Активную область не переписываем — иначе каждое нажатие дергало бы
+   * подписчиков выбора без изменения ответа.
+   */
+  const openWorkspace = useCallback(
+    (row: WorkspacesScreenRow) => {
+      if (!row.isActive) {
+        selectWorkspace({
+          workspaceId: row.id,
+          name: row.name,
+          kind: row.kind === 'personal' ? 'PERSONAL' : 'SHARED',
+        });
+      }
+
+      router.push('/');
+    },
+    [router],
+  );
 
   // Успешное создание перечитывает список **запросом** (AC2): локальной
   // вставки строки нет, иначе роль и `lifecycle` пришли бы из догадки.
@@ -296,6 +317,7 @@ export function WorkspacesPage() {
                   row={row}
                   currentUserId={session.userId}
                   auth={sessionAuth}
+                  onOpen={openWorkspace}
                   onActivate={activate}
                   onOpenSettings={(workspaceId) => {
                     router.push(`/workspace/${workspaceId}`);
