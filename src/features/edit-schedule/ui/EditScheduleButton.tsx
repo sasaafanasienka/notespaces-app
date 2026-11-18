@@ -20,8 +20,9 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import { Box, Button } from '@/shared/ui';
 import type { ScheduleValue } from '@/shared/api';
+import { COPY } from '@/shared/config';
+import { Box, Button } from '@/shared/ui';
 
 import {
   createAppEditScheduleController,
@@ -52,9 +53,11 @@ export function EditScheduleButton({ mode, onPress, isDisabled = false }: EditSc
       onPress={onPress}
       isDisabled={isDisabled}
       testID={mode === 'create' ? EDIT_SCHEDULE_TEST_IDS.create : EDIT_SCHEDULE_TEST_IDS.edit}
-      accessibilityLabel={mode === 'create' ? 'Назначить расписание' : 'Изменить расписание'}
+      accessibilityLabel={
+        mode === 'create' ? COPY.schedule.assignSchedule : COPY.schedule.editSchedule
+      }
     >
-      {mode === 'create' ? 'Назначить' : 'Изменить'}
+      {mode === 'create' ? COPY.schedule.assign : COPY.schedule.edit}
     </Button>
   );
 }
@@ -139,9 +142,9 @@ export function ScheduleSaveButton({
         onPress={press}
         isDisabled={busy || value === null || !canEdit}
         testID={EDIT_SCHEDULE_TEST_IDS.save}
-        accessibilityLabel="Сохранить расписание"
+        accessibilityLabel={COPY.schedule.saveSchedule}
       >
-        {busy ? 'Сохраняем…' : 'Сохранить'}
+        {busy ? COPY.schedule.saving : COPY.schedule.save}
       </Button>
     </Box>
   );
@@ -199,9 +202,9 @@ export function ScheduleDeleteButton({
       onPress={press}
       isDisabled={busy || !canEdit || !canRemove}
       testID={EDIT_SCHEDULE_TEST_IDS.remove}
-      accessibilityLabel="Убрать расписание"
+      accessibilityLabel={COPY.schedule.removeSchedule}
     >
-      {busy ? 'Убираем…' : 'Убрать расписание'}
+      {busy ? COPY.schedule.removing : COPY.schedule.removeSchedule}
     </Button>
   );
 }

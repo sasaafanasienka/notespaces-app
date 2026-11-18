@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Чистое решение действия «пропустить/вернуть дату» (E7-S7, AC1, AC2; AD-24,
  * AD-31, AD-38, AD-46, AD-49).
  *
@@ -26,6 +26,7 @@
 
 import type { ProblemCodeValue } from '@/shared/api';
 import type { OccurrenceCalendarRow } from '@/entities/occurrence';
+import { COPY } from '@/shared/config';
 import { openAppDatabase, type SqlDriver } from '@/shared/lib/storage';
 import { setOccurrenceStatus } from '@/shared/lib/sync';
 
@@ -53,16 +54,16 @@ export type SkipOccurrenceTarget =
 
 /** Тексты действия: один словарь, а не литералы в JSX (AD-38). */
 export const SKIP_OCCURRENCE_TEXTS = {
-  skip: 'Пропустить',
-  restore: 'Вернуть',
-  skipped: 'пропущено',
-  unsavedSkip: 'пропуск не подтверждён',
-  unsavedRestore: 'возврат не подтверждён',
-  conflict: 'Дата изменилась на сервере — нужно решение по конфликту.',
-  conflictBlocked: 'Резолюция недоступна: сохранённый конфликт не разобран.',
-  gone: 'Дата больше недоступна на сервере.',
-  rejectedWithoutCode: 'Изменение не сохранено на сервере.',
-  resolve: 'Повторить',
+  skip: COPY.schedule.skip.skip,
+  restore: COPY.schedule.skip.restore,
+  skipped: COPY.schedule.skip.skipped,
+  unsavedSkip: COPY.schedule.skip.unsavedSkip,
+  unsavedRestore: COPY.schedule.skip.unsavedRestore,
+  conflict: COPY.schedule.conflictNeedsDecision,
+  conflictBlocked: COPY.schedule.skip.conflictBlocked,
+  gone: COPY.schedule.gone,
+  rejectedWithoutCode: COPY.schedule.rejectedWithoutCode,
+  resolve: COPY.schedule.skip.resolve,
 } as const;
 
 /** Вход решения: строка календаря (E7-S6) уже несёт всё нужное. */
@@ -115,14 +116,14 @@ export function describeSkipProblemCode(code: ProblemCodeValue | null): string {
 
   switch (code) {
     case 'VALIDATION_FAILED':
-      return 'Сервер отклонил изменение даты: проверьте пункт или режим отметки.';
+      return COPY.schedule.rejectedValidation;
     case 'METADATA_CONFLICT':
       return SKIP_OCCURRENCE_TEXTS.conflict;
     case 'GONE':
     case 'NOT_FOUND':
       return SKIP_OCCURRENCE_TEXTS.gone;
     default:
-      return `Изменение не сохранено · ${code}`;
+      return COPY.schedule.unsavedWithCode(code);
   }
 }
 
@@ -241,7 +242,7 @@ export function skipOccurrenceState(input: SkipOccurrenceInput): SkipOccurrenceV
       status: 'idle',
       target: null,
       actionLabel: null,
-      statusText: `Неизвестный статус даты: ${input.status}`,
+      statusText: COPY.schedule.unknownStatus(input.status),
       canAct: false,
     };
   }

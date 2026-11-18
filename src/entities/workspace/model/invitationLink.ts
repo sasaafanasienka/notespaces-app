@@ -31,6 +31,8 @@
  * и сети.
  */
 
+import { COPY } from '@/shared/config';
+
 /** Минимальная длина токена приглашения по контракту 1.1.0 (`openapi.yaml:489`). */
 export const INVITATION_TOKEN_MIN_LENGTH = 32;
 
@@ -88,12 +90,9 @@ export type InvitationLinkResult =
 export type InvitationTokenIssue = 'empty' | 'too-short' | 'too-long';
 
 const LINK_TEXTS = {
-  unknownPath:
-    'Ссылка ведёт не на приглашение: нужен путь invite, а не другой экран.',
-  noToken:
-    'В ссылке нет токена приглашения — откройте ссылку из письма целиком или вставьте токен вручную.',
-  invalidToken:
-    'Токен приглашения испорчен: ожидается строка от 32 до 512 символов, без лишних параметров в ссылке.',
+  unknownPath: COPY.workspaces.invitations.linkUnknownPath,
+  noToken: COPY.workspaces.invitations.linkNoToken,
+  invalidToken: COPY.workspaces.invitations.linkInvalidToken,
 } as const;
 
 /**
@@ -148,11 +147,11 @@ export function invitationTokenIssue(token: string): InvitationTokenIssue | null
 export function invitationTokenIssueText(issue: InvitationTokenIssue): string {
   switch (issue) {
     case 'empty':
-      return 'Вставьте токен приглашения из письма.';
+      return COPY.workspaces.invitations.tokenEmpty;
     case 'too-short':
-      return `Токен короче ${INVITATION_TOKEN_MIN_LENGTH} символов — скопируйте его целиком.`;
+      return COPY.workspaces.invitations.tokenTooShort(INVITATION_TOKEN_MIN_LENGTH);
     default:
-      return `Токен длиннее ${INVITATION_TOKEN_MAX_LENGTH} символов — проверьте, что скопирован только токен.`;
+      return COPY.workspaces.invitations.tokenTooLong(INVITATION_TOKEN_MAX_LENGTH);
   }
 }
 

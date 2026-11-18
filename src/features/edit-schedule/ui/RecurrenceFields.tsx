@@ -24,32 +24,25 @@ import {
   type RecurrenceForm,
   type ScheduleFormIssue,
 } from '@/entities/schedule';
+import { COPY } from '@/shared/config';
 import { RECURRENCE_WEEKDAYS, SCHEDULE_VALUE_LIMITS } from '@/shared/lib/sync';
 import { Box, Button, Input, Text } from '@/shared/ui';
 
 /** Частоты с подписями: порядок — порядок контракта. */
 const FREQUENCY_OPTIONS: ReadonlyArray<{ readonly value: string; readonly label: string }> = [
-  { value: 'DAILY', label: 'Каждый день' },
-  { value: 'WEEKLY', label: 'Каждую неделю' },
-  { value: 'MONTHLY', label: 'Ежемесячно' },
+  { value: 'DAILY', label: COPY.schedule.frequency.daily },
+  { value: 'WEEKLY', label: COPY.schedule.frequency.weekly },
+  { value: 'MONTHLY', label: COPY.schedule.frequency.monthly },
 ];
 
 /** Подписи дней недели для кнопок (короткие, как в описании серии). */
-const WEEKDAY_OPTIONS: Readonly<Record<string, string>> = {
-  MO: 'Пн',
-  TU: 'Вт',
-  WE: 'Ср',
-  TH: 'Чт',
-  FR: 'Пт',
-  SA: 'Сб',
-  SU: 'Вс',
-};
+const WEEKDAY_OPTIONS: Readonly<Record<string, string>> = COPY.schedule.weekday;
 
 /** Режимы завершения с подписями. */
 const END_OPTIONS: Readonly<Record<RecurrenceEndMode, string>> = {
-  never: 'Бессрочно',
-  untilDate: 'До даты',
-  count: 'По числу',
+  never: COPY.schedule.end.never,
+  untilDate: COPY.schedule.end.untilDate,
+  count: COPY.schedule.end.count,
 };
 
 /** `testID` полей контракта разметки (AC5). */
@@ -79,7 +72,7 @@ function FrequencyPicker({
   return (
     <Box gap="sm" testID={RECURRENCE_FIELD_TEST_IDS.frequency}>
       <Text variant="label" tone="muted">
-        Частота
+        {COPY.schedule.path.frequency}
       </Text>
       <Box className="flex-row gap-2">
         {FREQUENCY_OPTIONS.map((option) => (
@@ -115,7 +108,7 @@ function WeekdayPicker({
   return (
     <Box gap="sm" testID={RECURRENCE_FIELD_TEST_IDS.weekdays}>
       <Text variant="label" tone="muted">
-        Дни недели
+        {COPY.schedule.path.weekdays}
       </Text>
       <Box className="flex-row gap-2">
         {RECURRENCE_WEEKDAYS.map((day) => {
@@ -163,7 +156,7 @@ function EndPicker({
   return (
     <Box gap="sm" testID={RECURRENCE_FIELD_TEST_IDS.end}>
       <Text variant="label" tone="muted">
-        Завершение
+        {COPY.schedule.path.end}
       </Text>
       <Box className="flex-row gap-2">
         {RECURRENCE_END_MODES.map((mode) => (
@@ -187,13 +180,13 @@ function EndPicker({
           onChangeText={(untilDate) => {
             onChange({ ...form, untilDate });
           }}
-          placeholder="ГГГГ-ММ-ДД"
+          placeholder={COPY.schedule.placeholderDate}
           keyboardType="numbers-and-punctuation"
           autoCapitalize="none"
           autoCorrect={false}
           invalid={invalidUntilDate}
           testID={RECURRENCE_FIELD_TEST_IDS.untilDate}
-          accessibilityLabel="Дата окончания повторения"
+          accessibilityLabel={COPY.schedule.untilDateA11y}
         />
       ) : null}
       {form.endMode === 'count' ? (
@@ -206,7 +199,7 @@ function EndPicker({
           keyboardType="number-pad"
           invalid={invalidCount}
           testID={RECURRENCE_FIELD_TEST_IDS.count}
-          accessibilityLabel="Число повторений"
+          accessibilityLabel={COPY.schedule.countA11y}
         />
       ) : null}
     </Box>
@@ -232,7 +225,10 @@ export function RecurrenceFields({ form, onChange, issues }: RecurrenceFieldsPro
       <FrequencyPicker form={form} onChange={onChange} />
       <Box gap="sm">
         <Text variant="label" tone="muted">
-          {`Интервал (${SCHEDULE_VALUE_LIMITS.intervalMin}…${SCHEDULE_VALUE_LIMITS.intervalMax})`}
+          {COPY.schedule.intervalLabel(
+            SCHEDULE_VALUE_LIMITS.intervalMin,
+            SCHEDULE_VALUE_LIMITS.intervalMax,
+          )}
         </Text>
         <Input
           value={form.interval}
@@ -242,7 +238,7 @@ export function RecurrenceFields({ form, onChange, issues }: RecurrenceFieldsPro
           keyboardType="number-pad"
           invalid={invalidInterval}
           testID={RECURRENCE_FIELD_TEST_IDS.interval}
-          accessibilityLabel="Интервал повторения"
+          accessibilityLabel={COPY.schedule.intervalA11y}
         />
       </Box>
       {form.frequency === 'WEEKLY' ? (
@@ -250,7 +246,7 @@ export function RecurrenceFields({ form, onChange, issues }: RecurrenceFieldsPro
       ) : null}
       {invalidWeekdays && form.frequency !== 'WEEKLY' ? (
         <Text variant="caption" tone="danger">
-          Для этой частоты дни недели не задаются
+          {COPY.schedule.weekdaysForbiddenInline}
         </Text>
       ) : null}
       <EndPicker

@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 
+import { COPY } from '@/shared/config';
 import { Box, Button, Text } from '@/shared/ui';
 
 import {
@@ -53,7 +54,7 @@ export function RestoreNoteButton({
       },
       () => {
         setBusy(false);
-        setError('Не удалось восстановить заметку');
+        setError(COPY.notes.restoreFailed);
       },
     );
   }, [busy, onChanged, view.noteId]);
@@ -71,7 +72,7 @@ export function RestoreNoteButton({
       },
       () => {
         setBusy(false);
-        setError('Не удалось очистить заметку');
+        setError(COPY.notes.purgeFailed);
       },
     );
   }, [busy, onChanged, view.noteId]);
@@ -99,7 +100,7 @@ export function RestoreNoteButton({
             testID={restoreTestID}
             accessibilityLabel={RESTORE_ACTION_LABEL}
           >
-            {busy ? 'Восстанавливаем…' : RESTORE_ACTION_LABEL}
+            {busy ? COPY.notes.restoringNote : RESTORE_ACTION_LABEL}
           </Button>
         ) : null}
       </Box>

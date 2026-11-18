@@ -139,10 +139,14 @@ describe('даты фикстур не воспроизводятся (AD-14)', 
   });
 
   it('описание собирается из полей правила, а не из дат', () => {
-    expect(describeRecurrence(CONTRACT_RULES[0]?.rule as never)).toBe('каждые 2 недели, пн');
-    expect(describeRecurrence(CONTRACT_RULES[1]?.rule as never)).toBe('ежемесячно, 4 раза');
+    expect(describeRecurrence(CONTRACT_RULES[0]?.rule as never)).toBe(
+      'every 2 weeks, Mon',
+    );
+    expect(describeRecurrence(CONTRACT_RULES[1]?.rule as never)).toBe(
+      'monthly, 4 times',
+    );
     expect(describeRecurrence(CONTRACT_RULES[2]?.rule as never)).toBe(
-      'каждые 2 дня, до 30.10.2026',
+      'every 2 days, until 10/30/2026',
     );
   });
 });

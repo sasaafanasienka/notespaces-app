@@ -4,7 +4,7 @@
  *
  * Всё здесь — строки из уже пришедших значений: частота, интервал, дни недели,
  * `untilDate`/`count`, `startDate`. Ни одна дата не вычисляется и в `Date` не
- * парсится: `YYYY-MM-DD` показывается как `дд.мм.гггг` перестановкой частей
+ * парсится: `YYYY-MM-DD` показывается как `MM/DD/YYYY` перестановкой частей
  * строки, поэтому смена таймзоны устройства не меняет ни одну цифру (AD-40).
  *
  * Почему описания, а не «первая дата». Показать «следующее occurrence» значило бы
@@ -13,37 +13,30 @@
  * правила, а не расчёт.
  *
  * Неизвестная частота не притворяется известной: значение enum, которого сборка
- * не знает, показывается как «повторение (частота не распознана)», а не как
+ * не знает, показывается как «recurrence (frequency not recognized)», а не как
  * `DAILY` (AD-38).
  */
 
 import type { Recurrence } from '@/shared/api';
+import { COPY } from '@/shared/config';
 
 /** Подписи дней недели контракта (`MO…SU`) в порядке ISO. */
-const WEEKDAY_LABELS: Readonly<Record<string, string>> = {
-  MO: 'пн',
-  TU: 'вт',
-  WE: 'ср',
-  TH: 'чт',
-  FR: 'пт',
-  SA: 'сб',
-  SU: 'вс',
-};
+const WEEKDAY_LABELS: Readonly<Record<string, string>> = COPY.schedule.weekday;
 
 /** Описание одноразового расписания: повторения нет. */
-const ONE_TIME_LABEL = 'без повторения';
+const ONE_TIME_LABEL = COPY.schedule.noRecurrence;
 
 /** Описание частоты, которой нет в контракте: не угадываем (AD-38). */
-const UNKNOWN_FREQUENCY_LABEL = 'повторение (частота не распознана)';
+const UNKNOWN_FREQUENCY_LABEL = COPY.schedule.unknownFrequency;
 
 /** Форма календарного дня контракта: та же, что у значения расписания. */
 const CALENDAR_DATE = /^(\d{4})-(\d{2})-(\d{2})$/u;
 
 /**
- * `YYYY-MM-DD` → `дд.мм.гггг` без `Date`.
+ * `YYYY-MM-DD` → `MM/DD/YYYY` без `Date`.
  *
  * Не дата — строка: если значение не в форме контракта, оно возвращается как
- * есть. Подставлять «дата неизвестна» вместо значения было бы ложью о том, что
+ * есть. Подставлять «date unknown» вместо значения было бы ложью о том, что
  * лежит в проекции.
  */
 export function formatCalendarDate(value: string): string {
@@ -55,28 +48,17 @@ export function formatCalendarDate(value: string): string {
 
   const [, year = '', month = '', day = ''] = match;
 
-  return `${day}.${month}.${year}`;
+  return `${month}/${day}/${year}`;
 }
 
 /**
- * Выбор русской формы числительного: 1 день, 2 дня, 5 дней.
+ * Выбор английской формы числительного: 1 day, 2 days.
  *
- * Нужен, потому что интервал вводит пользователь: «каждые 2 недели» и «каждые 5
- * недель» — разные слова, а не одно с числом.
+ * Нужен, потому что интервал вводит пользователь: «every 2 weeks» и «every 5
+ * weeks» — разные слова, а не одно с числом.
  */
-export function pluralRu(count: number, one: string, few: string, many: string): string {
-  const mod100 = count % 100;
-  const mod10 = count % 10;
-
-  if (mod10 === 1 && mod100 !== 11) {
-    return one;
-  }
-
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
-    return few;
-  }
-
-  return many;
+export function pluralEn(count: number, one: string, other: string): string {
+  return count === 1 ? one : other;
 }
 
 /** Дни недели в порядке значения: клиент порядок не переставляет. */
@@ -84,7 +66,7 @@ function weekdaysLabel(weekdays: readonly string[]): string {
   return weekdays.map((day) => WEEKDAY_LABELS[day] ?? day).join(', ');
 }
 
-/** «до 31.12.2026» либо «4 раза» — завершение серии из полей. */
+/** «until 12/31/2026» либо «4 times» — завершение серии из полей. */
 function endLabel(recurrence: Recurrence): string | null {
   const end = recurrence.end ?? null;
 
@@ -93,11 +75,11 @@ function endLabel(recurrence: Recurrence): string | null {
   }
 
   if ('untilDate' in end) {
-    return `до ${formatCalendarDate(String(end.untilDate ?? ''))}`;
+    return COPY.schedule.until(formatCalendarDate(String(end.untilDate ?? '')));
   }
 
   if ('count' in end) {
-    return `${end.count} ${pluralRu(end.count, 'раз', 'раза', 'раз')}`;
+    return COPY.schedule.timesCount(end.count);
   }
 
   return null;
@@ -106,8 +88,8 @@ function endLabel(recurrence: Recurrence): string | null {
 /**
  * Описание правила повторения из его полей (AC4).
  *
- * Примеры: «каждый день», «каждые 2 недели, пн», «ежемесячно, до 31.12.2026»,
- * «каждые 3 месяца, 4 раза». Ни одного occurrence и ни одной вычисленной даты.
+ * Примеры: «every day», «every 2 weeks, Mon», «monthly, until 12/31/2026»,
+ * «every 3 months, 4 times». Ни одного occurrence и ни одной вычисленной даты.
  */
 export function describeRecurrence(recurrence: Recurrence | null): string {
   if (recurrence === null) {
@@ -121,18 +103,14 @@ export function describeRecurrence(recurrence: Recurrence | null): string {
 
   if (frequency === 'DAILY') {
     const base =
-      interval === 1
-        ? 'каждый день'
-        : `каждые ${interval} ${pluralRu(interval, 'день', 'дня', 'дней')}`;
+      interval === 1 ? COPY.schedule.everyDay : COPY.schedule.everyNDays(interval);
 
     return `${base}${suffix}`;
   }
 
   if (frequency === 'WEEKLY') {
     const base =
-      interval === 1
-        ? 'каждую неделю'
-        : `каждые ${interval} ${pluralRu(interval, 'неделю', 'недели', 'недель')}`;
+      interval === 1 ? COPY.schedule.everyWeek : COPY.schedule.everyNWeeks(interval);
     const days = weekdaysLabel(recurrence.weekdays ?? []);
 
     return days === '' ? `${base}${suffix}` : `${base}, ${days}${suffix}`;
@@ -140,9 +118,7 @@ export function describeRecurrence(recurrence: Recurrence | null): string {
 
   if (frequency === 'MONTHLY') {
     const base =
-      interval === 1
-        ? 'ежемесячно'
-        : `каждые ${interval} ${pluralRu(interval, 'месяц', 'месяца', 'месяцев')}`;
+      interval === 1 ? COPY.schedule.monthly : COPY.schedule.everyNMonths(interval);
 
     return `${base}${suffix}`;
   }
@@ -165,5 +141,9 @@ export interface ScheduleDescriptionInput {
  * смена — осознанное действие пользователя.
  */
 export function describeSchedule(schedule: ScheduleDescriptionInput): string {
-  return `С ${formatCalendarDate(schedule.startDate)} · ${schedule.timezone} · ${describeRecurrence(schedule.recurrence)}`;
+  return COPY.schedule.summaryPrefix(
+    formatCalendarDate(schedule.startDate),
+    schedule.timezone,
+    describeRecurrence(schedule.recurrence),
+  );
 }

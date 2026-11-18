@@ -16,6 +16,7 @@
  */
 
 import type { ChecklistEditorState, NoteChecklistMutationResult } from '@/entities/note';
+import { COPY } from '@/shared/config';
 
 /** Состояния действия: ровно три (AD-41). */
 export const CHECKLIST_ACTION_STATUSES = ['idle', 'pending', 'failed'] as const;
@@ -37,18 +38,18 @@ export type ChecklistActionName = (typeof CHECKLIST_ACTIONS)[number];
 
 /** Подписи действий и отказа: один словарь, а не литералы в разметке. */
 export const CHECKLIST_ACTION_TEXTS = {
-  add: 'Добавить пункт',
-  remove: 'Удалить',
-  moveUp: 'Выше',
-  moveDown: 'Ниже',
-  toggleOn: 'Отметить',
-  toggleOff: 'Снять отметку',
-  textLabel: 'Текст пункта',
-  failed: 'Не удалось сохранить правку',
-  done: 'Выполнено',
-  notDone: 'Не выполнено',
-  overlay: 'Отметки этого списка живут в днях — откройте расписание заметки',
-  unsupported: 'Режим отметки вне контракта — отметка недоступна',
+  add: COPY.checklist.add,
+  remove: COPY.checklist.remove,
+  moveUp: COPY.checklist.moveUp,
+  moveDown: COPY.checklist.moveDown,
+  toggleOn: COPY.checklist.toggleOn,
+  toggleOff: COPY.checklist.toggleOff,
+  textLabel: COPY.checklist.textLabel,
+  failed: COPY.checklist.failed,
+  done: COPY.checklist.done,
+  notDone: COPY.checklist.notDone,
+  overlay: COPY.checklist.overlay,
+  unsupported: COPY.checklist.unsupported,
   /**
    * Причина недоступности перестановки (E10-S3, AC2; AD-4).
    *
@@ -56,7 +57,7 @@ export const CHECKLIST_ACTION_TEXTS = {
    * участник, перестановка пересоздала бы пункт с тем же `id` и могла бы дать
    * документ вне схемы. Это объяснение, а не присутствие: R7 — про сходимость.
    */
-  peer: 'В заметке есть другой участник — перестановка недоступна',
+  peer: COPY.checklist.peer,
 } as const;
 
 /** Готовое состояние действия для разметки. */

@@ -32,6 +32,7 @@
  */
 
 import { ApiError, isRetryableStatus, type Workspace, type WorkspaceMember } from '@/shared/api';
+import { COPY } from '@/shared/config';
 
 /**
  * Фаза секции: ровно пять значений AC1, AC2.
@@ -92,19 +93,17 @@ export interface WorkspaceMembersFailure {
  */
 export const WORKSPACE_MEMBERS_REASONS = {
   /** AD-11: роль — UX, авторитет у сервера. */
-  ownerOnly: 'Убирать участников может только владелец рабочей области.',
+  ownerOnly: COPY.workspaces.members.ownerOnly,
   /** AC5: контракт запрещает владельцу убирать себя. */
-  self: 'Владелец не может убрать себя из своей рабочей области.',
+  self: COPY.workspaces.members.self,
   /** AD-10: у личной области участников нет вовсе. */
-  personal: 'Личная рабочая область не имеет участников.',
+  personal: COPY.workspaces.members.personal,
   /** AD-38: незнакомое значение enum не маппится в известное. */
-  unsupported:
-    'Эта сборка не понимает роль участника или вид рабочей области, поэтому действие недоступно.',
+  unsupported: COPY.workspaces.members.unsupported,
   /** AC4: сага уже идёт, сервер отвечает `409`. */
-  deletionInProgress:
-    'Рабочая область удаляется — участников изменить нельзя (409 WORKSPACE_DELETION_IN_PROGRESS).',
+  deletionInProgress: COPY.workspaces.members.deletionInProgress,
   /** AC4: запрос не отправлялся, потому что сессия не позволяет мутацию. */
-  needsNetwork: 'Нужно соединение с сервером — действие не отправлено.',
+  needsNetwork: COPY.workspaces.members.needsNetwork,
 } as const;
 
 /**
@@ -115,14 +114,14 @@ export const WORKSPACE_MEMBERS_REASONS = {
  * и в объяснении, и в подписи рядом с ним.
  */
 const FAILURE_TEXTS = {
-  network: 'Нужно соединение с сервером — участники не прочитаны.',
-  forbidden: 'Сервер отказал в доступе к участникам.',
-  notFound: 'Рабочей области или участника больше нет — список перечитан.',
-  conflict: 'Список участников изменился — обновите его и повторите действие.',
-  deletionInProgress: 'Идёт удаление рабочей области — участников изменить нельзя.',
-  invalidResponse: 'Ответ сервера не соответствует контракту.',
-  aborted: 'Запрос отменён.',
-  unknown: 'Не удалось выполнить операцию с участниками.',
+  network: COPY.workspaces.members.network,
+  forbidden: COPY.workspaces.members.forbidden,
+  notFound: COPY.workspaces.members.notFound,
+  conflict: COPY.workspaces.members.conflict,
+  deletionInProgress: COPY.workspaces.members.deletionInProgress,
+  invalidResponse: COPY.workspaces.members.invalidResponse,
+  aborted: COPY.workspaces.members.aborted,
+  unknown: COPY.workspaces.members.unknown,
 } as const;
 
 /** Готовый отказ по строке — чтобы тексты не собирались в разметке. */
@@ -353,10 +352,10 @@ export interface WorkspaceMembersInput {
   readonly deletionInProgress: boolean;
 }
 
-/** Подпись роли: знакомые значения — по-русски, незнакомое — как есть. */
+/** Подпись роли: знакомые значения — по-английски, незнакомое — как есть. */
 function roleLabelOf(role: string): string {
-  if (role === 'OWNER') return 'Владелец';
-  if (role === 'MEMBER') return 'Участник';
+  if (role === 'OWNER') return COPY.workspaces.owner;
+  if (role === 'MEMBER') return COPY.workspaces.member;
 
   return role;
 }

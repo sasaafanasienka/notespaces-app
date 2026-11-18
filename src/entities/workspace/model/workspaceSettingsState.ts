@@ -27,6 +27,7 @@
  */
 
 import { ApiError, isRetryableStatus, type Workspace } from '@/shared/api';
+import { COPY } from '@/shared/config';
 
 import {
   isSupportedWorkspace,
@@ -145,40 +146,36 @@ export interface WorkspaceSettingsInput {
  */
 export const WORKSPACE_SETTINGS_REASONS = {
   /** AC4: во время саги восстановление недоступно — и это объяснено. */
-  deletingRestore:
-    'Идёт удаление — восстановление недоступно до TOMBSTONED.',
+  deletingRestore: COPY.workspaces.settings.reasons.deletingRestore,
   /** AC3: пока сага идёт, менять область нечем. */
-  deletingActions: 'Идёт удаление рабочей области: изменения недоступны.',
+  deletingActions: COPY.workspaces.settings.reasons.deletingActions,
   /** AC5: восстановление — только для `TOMBSTONED`. */
-  notTombstoned: 'Восстановление доступно только после TOMBSTONED.',
-  tombstonedRename: 'Рабочая область ждёт восстановления — переименование недоступно.',
-  tombstonedDelete: 'Рабочая область уже удалена — удалять нечего.',
+  notTombstoned: COPY.workspaces.settings.reasons.notTombstoned,
+  tombstonedRename: COPY.workspaces.settings.reasons.tombstonedRename,
+  tombstonedDelete: COPY.workspaces.settings.reasons.tombstonedDelete,
   /** AD-10: действие для личной области не «спрятано», а не существует. */
-  personal: 'Личная рабочая область не переименовывается, не удаляется и не восстанавливается.',
+  personal: COPY.workspaces.settings.reasons.personal,
   /** AD-11: роль — UX, а авторитет у сервера. */
-  role: 'Это действие доступно владельцу рабочей области.',
+  role: COPY.workspaces.settings.reasons.role,
   /** AC5: после `410` окно закрыто. */
-  gone: 'Срок восстановления истёк — восстановление больше не предлагается.',
-  forbidden: 'Сервер отказал в доступе к рабочей области.',
-  unsupported: 'Эта сборка не понимает состояние рабочей области.',
-  loading: 'Рабочая область ещё не прочитана.',
+  gone: COPY.workspaces.settings.reasons.gone,
+  forbidden: COPY.workspaces.settings.reasons.forbidden,
+  unsupported: COPY.workspaces.settings.reasons.unsupported,
+  loading: COPY.workspaces.settings.reasons.loading,
 } as const;
 
 /** Тексты отказов по классу (AD-38, AD-39: только коды и объяснения). */
 const FAILURE_TEXTS = {
-  network: 'Нужно соединение с сервером — состояние рабочей области не прочитано.',
-  forbidden: 'Сервер отказал в доступе к рабочей области (403 FORBIDDEN).',
-  gone: 'Срок восстановления истёк (410 GONE).',
-  conflict: 'Рабочая область изменена — обновите состояние и повторите действие.',
-  deletionInProgress:
-    'Восстановление невозможно: идёт удаление (409 WORKSPACE_DELETION_IN_PROGRESS).',
-  notFound: 'Рабочая область больше не доступна (404 NOT_FOUND) — обновите экран.',
-  idempotencyReused:
-    'Сервер уже видел этот ключ идемпотентности с другим телом (409 IDEMPOTENCY_KEY_REUSED) — ' +
-    'повтор с тем же ключом не поможет.',
-  invalidResponse: 'Ответ сервера не соответствует контракту.',
-  aborted: 'Запрос отменён.',
-  unknown: 'Не удалось выполнить операцию с рабочей областью.',
+  network: COPY.workspaces.settings.failure.network,
+  forbidden: COPY.workspaces.settings.failure.forbidden,
+  gone: COPY.workspaces.settings.failure.gone,
+  conflict: COPY.workspaces.settings.failure.conflict,
+  deletionInProgress: COPY.workspaces.settings.failure.deletionInProgress,
+  notFound: COPY.workspaces.settings.failure.notFound,
+  idempotencyReused: COPY.workspaces.settings.failure.idempotencyReused,
+  invalidResponse: COPY.workspaces.settings.failure.invalidResponse,
+  aborted: COPY.workspaces.settings.failure.aborted,
+  unknown: COPY.workspaces.settings.failure.unknown,
 } as const;
 
 /** Готовый отказ по строке — чтобы тексты не собирались в разметке. */
@@ -254,7 +251,7 @@ export function describeWorkspaceSettingsFailure(
           'problem',
           code,
           error.status !== undefined && isRetryableStatus(error.status),
-          `Сервер отказал: ${code}.`,
+          COPY.workspaces.settings.failure.serverRejected(code),
         );
     }
   }

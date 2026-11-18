@@ -56,6 +56,7 @@ import {
   ChecklistItemRow,
   toggleChecklistItemState,
 } from '@/features/toggle-checklist-item';
+import { COPY } from '@/shared/config';
 import { Box, Button, Input, Screen, Text } from '@/shared/ui';
 
 import {
@@ -86,7 +87,7 @@ function ScheduleTargetFields({
   return (
     <Box gap="sm">
       <Text variant="label" tone="muted">
-        Дата начала (ГГГГ-ММ-ДД)
+        {COPY.schedule.startDateLabel}
       </Text>
       <Input
         value={form.startDate}
@@ -99,10 +100,10 @@ function ScheduleTargetFields({
         autoCorrect={false}
         invalid={invalid.startDate}
         testID={SCHEDULE_SCREEN_TEST_IDS.startDate}
-        accessibilityLabel="Дата начала расписания"
+        accessibilityLabel={COPY.schedule.startDateA11y}
       />
       <Text variant="label" tone="muted">
-        Часовой пояс (IANA)
+        {COPY.schedule.timezoneLabel}
       </Text>
       <Input
         value={form.timezone}
@@ -114,7 +115,7 @@ function ScheduleTargetFields({
         autoCorrect={false}
         invalid={invalid.timezone}
         testID={SCHEDULE_SCREEN_TEST_IDS.timezone}
-        accessibilityLabel="Часовой пояс серии"
+        accessibilityLabel={COPY.schedule.timezoneA11y}
       />
       <Button
         size="sm"
@@ -123,9 +124,9 @@ function ScheduleTargetFields({
         }}
         className={form.recurring ? '' : 'opacity-60'}
         testID={SCHEDULE_SCREEN_TEST_IDS.recurringToggle}
-        accessibilityLabel="Повторяющееся расписание"
+        accessibilityLabel={COPY.schedule.recurringA11y}
       >
-        {form.recurring ? 'Повторяется' : 'Одноразовое'}
+        {form.recurring ? COPY.schedule.recurring : COPY.schedule.oneTime}
       </Button>
     </Box>
   );
@@ -348,11 +349,11 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
                 router.back();
               }}
               testID={SCHEDULE_SCREEN_TEST_IDS.back}
-              accessibilityLabel="Назад к заметке"
+              accessibilityLabel={COPY.schedule.screen.backA11y}
             >
-              Назад
+              {COPY.common.back}
             </Button>
-            <Text variant="subtitle">Расписание</Text>
+            <Text variant="subtitle">{COPY.schedule.screen.title}</Text>
           </Box>
 
           {view.unavailableText === null ? null : (
@@ -377,7 +378,7 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
 
           {view.showUnsaved ? (
             <Text variant="caption" tone="accent" testID={SCHEDULE_SCREEN_TEST_IDS.unsaved}>
-              Не подтверждено
+              {COPY.schedule.unsaved}
             </Text>
           ) : null}
 
@@ -393,9 +394,9 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
                   schedule.resolve();
                 }}
                 testID={SCHEDULE_SCREEN_TEST_IDS.resolve}
-                accessibilityLabel="Повторить сохранение поверх текущей версии"
+                accessibilityLabel={COPY.schedule.screen.resolveA11y}
               >
-                Повторить
+                {COPY.schedule.screen.resolve}
               </Button>
             </Box>
           ) : null}
@@ -413,8 +414,13 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
                 />
               ) : null}
               <Box className="flex-row justify-end items-center" gap="sm">
-                <Button size="sm" onPress={stopEditing} testID={SCHEDULE_SCREEN_TEST_IDS.cancel} accessibilityLabel="Отменить">
-                  Отмена
+                <Button
+                  size="sm"
+                  onPress={stopEditing}
+                  testID={SCHEDULE_SCREEN_TEST_IDS.cancel}
+                  accessibilityLabel={COPY.schedule.screen.cancelA11y}
+                >
+                  {COPY.common.cancel}
                 </Button>
                 <ScheduleSaveButton
                   noteId={noteId}
@@ -446,13 +452,13 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
           {view.calendar === null ? null : (
             <Box gap="sm" padding="sm" radius="md" border="subtle" background="surface">
               <Text variant="label" tone="muted">
-                Даты
+                {COPY.schedule.screen.dates}
               </Text>
 
               {view.calendar.showRangeFields ? (
                 <Box gap="sm">
                   <Text variant="label" tone="muted">
-                    С даты (ГГГГ-ММ-ДД)
+                    {COPY.schedule.screen.fromDateLabel}
                   </Text>
                   <Input
                     value={from}
@@ -462,10 +468,10 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
                     autoCapitalize="none"
                     autoCorrect={false}
                     testID={CALENDAR_SCREEN_TEST_IDS.from}
-                    accessibilityLabel="Начало диапазона дат"
+                    accessibilityLabel={COPY.schedule.screen.fromDateA11y}
                   />
                   <Text variant="label" tone="muted">
-                    По дату (ГГГГ-ММ-ДД)
+                    {COPY.schedule.screen.toDateLabel}
                   </Text>
                   <Input
                     value={to}
@@ -475,7 +481,7 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
                     autoCapitalize="none"
                     autoCorrect={false}
                     testID={CALENDAR_SCREEN_TEST_IDS.to}
-                    accessibilityLabel="Конец диапазона дат"
+                    accessibilityLabel={COPY.schedule.screen.toDateA11y}
                   />
                   {view.calendar.showRefresh ? (
                     <Box className="flex-row justify-end">
@@ -483,9 +489,9 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
                         size="sm"
                         onPress={refreshCalendar}
                         testID={CALENDAR_SCREEN_TEST_IDS.refresh}
-                        accessibilityLabel="Обновить даты"
+                        accessibilityLabel={COPY.schedule.screen.refreshDates}
                       >
-                        Обновить
+                        {COPY.common.refresh}
                       </Button>
                     </Box>
                   ) : null}
@@ -538,7 +544,7 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
                           setSelectedOccurrenceId(row.id);
                         }}
                         testID={OCCURRENCE_SCREEN_TEST_IDS.select}
-                        accessibilityLabel="Открыть пункты даты"
+                        accessibilityLabel={COPY.schedule.screen.openItemsA11y}
                       >
                         {OCCURRENCE_SCREEN_TEXTS.select}
                       </Button>
@@ -552,7 +558,7 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
           {view.occurrence === null || selected === null ? null : (
             <Box gap="sm" padding="sm" radius="md" border="subtle" background="surface">
               <Text variant="label" tone="muted">
-                Пункты
+                {COPY.schedule.screen.itemsTitle}
               </Text>
 
               {view.occurrence.statusText === null ? null : (

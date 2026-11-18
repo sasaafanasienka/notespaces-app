@@ -40,6 +40,7 @@
 
 import * as Y from 'yjs';
 
+import { COPY } from '@/shared/config';
 import {
   CHECKLIST_ERROR_CODES,
   EDITOR_MIRROR_ORIGIN,
@@ -753,7 +754,7 @@ function sessionKey(input: NoteSessionActivation): string {
 function toErrorMessage(error: unknown): string {
   return error instanceof Error && error.message.length > 0
     ? error.message
-    : 'Не удалось загрузить контент заметки';
+    : COPY.errors.noteContentLoad;
 }
 
 /** Та же причина: сравнение по значению, иначе `publish` эмитит на каждый кадр. */
@@ -1299,7 +1300,7 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
         // повтор осмыслен (AC2 различает `error` и `unavailable`).
         publishFor(session, {
           phase: 'error',
-          error: 'Заметка не найдена в локальной базе',
+          error: COPY.errors.noteMissingLocal,
           hasDocument: false,
         });
 
@@ -1350,7 +1351,7 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
           if (deps.downloadContent === undefined) {
             publishFor(session, {
               phase: 'error',
-              error: 'Контент заметки не загружен',
+              error: COPY.noteView.loadContentFailed,
               hasDocument: false,
             });
 

@@ -15,6 +15,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ApiError, type Invitation } from '@/shared/api';
+import { COPY } from '@/shared/config';
 
 import {
   buildWorkspaceInvitationsState,
@@ -133,10 +134,18 @@ describe('фазы секции (AC5)', () => {
 
 describe('статусы как есть (AC5, AD-38)', () => {
   it('labels the four contract statuses without changing the value', () => {
-    expect(invitationStatusLabel('PENDING')).toBe('Ожидает');
-    expect(invitationStatusLabel('ACCEPTED')).toBe('Принято');
-    expect(invitationStatusLabel('REVOKED')).toBe('Отозвано');
-    expect(invitationStatusLabel('EXPIRED')).toBe('Истекло');
+    expect(invitationStatusLabel('PENDING')).toBe(
+      COPY.workspaces.invitations.status.pending,
+    );
+    expect(invitationStatusLabel('ACCEPTED')).toBe(
+      COPY.workspaces.invitations.status.accepted,
+    );
+    expect(invitationStatusLabel('REVOKED')).toBe(
+      COPY.workspaces.invitations.status.revoked,
+    );
+    expect(invitationStatusLabel('EXPIRED')).toBe(
+      COPY.workspaces.invitations.status.expired,
+    );
   });
 
   it('keeps an unknown status as its own label instead of mapping it to PENDING', () => {

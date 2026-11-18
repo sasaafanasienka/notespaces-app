@@ -28,6 +28,7 @@
  */
 
 import type { InvitationAcceptState } from '@/entities/workspace';
+import { COPY } from '@/shared/config';
 
 /**
  * `testID`-контракт разметки (AC8).
@@ -89,18 +90,18 @@ export const INVITATION_ACCEPT_SCREEN_REQUIRED_TEST_IDS = [
  * требования к форме и объяснения причин.
  */
 export const INVITATION_ACCEPT_SCREEN_TEXTS = {
-  title: 'Приём приглашения',
-  hint: 'Вставьте токен из письма или откройте ссылку-приглашение. Запрос уйдёт только после подтверждения.',
-  tokenLabel: 'Токен приглашения',
-  tokenPlaceholder: 'Вставьте токен приглашения',
-  submit: 'Принять приглашение',
-  submitPending: 'Принимаем…',
-  acceptedTitle: 'Приглашение принято',
-  acceptedWorkspaceLabel: 'Рабочая область',
-  acceptedRoleLabel: 'Роль',
-  openWorkspaces: 'Открыть список областей',
-  unsupportedRole: 'Роль этого значения не распознана этой сборкой.',
-  offlineHint: 'Нужно соединение с сервером — приглашение не отправлено.',
+  title: COPY.workspaces.invitations.acceptTitle,
+  hint: COPY.workspaces.invitations.acceptHint,
+  tokenLabel: COPY.workspaces.invitations.tokenLabel,
+  tokenPlaceholder: COPY.workspaces.invitations.tokenPlaceholder,
+  submit: COPY.workspaces.invitations.submit,
+  submitPending: COPY.workspaces.invitations.submitPending,
+  acceptedTitle: COPY.workspaces.invitations.acceptedTitle,
+  acceptedWorkspaceLabel: COPY.workspaces.invitations.acceptedWorkspaceLabel,
+  acceptedRoleLabel: COPY.workspaces.invitations.acceptedRoleLabel,
+  openWorkspaces: COPY.workspaces.invitations.openWorkspaces,
+  unsupportedRole: COPY.workspaces.invitations.unsupportedRole,
+  offlineHint: COPY.workspaces.invitations.offlineHint,
 } as const;
 
 /** Одно сообщение экрана: показывать ли, что сказать и каким кодом (AD-38). */

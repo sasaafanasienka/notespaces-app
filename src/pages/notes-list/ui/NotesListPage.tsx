@@ -22,6 +22,7 @@ import {
 } from '@/entities/workspace';
 import { SignOutButton } from '@/features/auth';
 import { DeleteNoteButton, RestoreNoteButton, trashItemView } from '@/features/delete-note';
+import { COPY } from '@/shared/config';
 import { Box, Button, Screen, Text } from '@/shared/ui';
 import { ConflictSheet } from '@/widgets/conflict-sheet';
 
@@ -128,16 +129,16 @@ const VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 50 } as const;
 /** Причина, по которой рабочая область не определена (AC1, AD-24). */
 function describeWorkspaceError(code: string | null): string {
   if (code === 'WORKSPACE_AMBIGUOUS') {
-    return 'У аккаунта больше одной личной рабочей области — список не может выбрать одну.';
+    return COPY.notes.workspaceAmbiguous;
   }
 
   if (code === null) {
     // Сети нет и локальной проекции нет: определить область нечем, пока
     // соединение не вернётся (AD-24).
-    return 'Нет сети и локальных данных: подключитесь к сети, чтобы определить рабочую область.';
+    return COPY.notes.workspaceOffline;
   }
 
-  return 'У аккаунта нет личной рабочей области, доступной этой сборке.';
+  return COPY.notes.workspaceNoPersonal;
 }
 
 export type NotesListPageProps = {
@@ -386,7 +387,7 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
             <Box padding="md" gap="sm">
               {view.purgeAfterLabel === null ? null : (
                 <Text variant="caption" tone="muted">
-                  {`В корзине ${view.purgeAfterLabel}`}
+                  {COPY.notes.trashPurge(view.purgeAfterLabel)}
                 </Text>
               )}
               <RestoreNoteButton
@@ -458,7 +459,7 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
           {error}
         </Text>
         <Button size="sm" onPress={retry} testID="notes-list-footer-retry">
-          Повторить
+          {COPY.common.retry}
         </Button>
       </Box>
     );
@@ -488,10 +489,10 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
     return (
       <Box padding="sm" gap="sm" testID="notes-list-refresh-error">
         <Text variant="caption" tone="danger">
-          {`Не удалось обновить заметки: ${workspace.error}`}
+          {COPY.notes.refreshFailed(workspace.error)}
         </Text>
         <Button size="sm" onPress={workspace.refresh} testID="notes-list-refresh-retry">
-          Обновить ещё раз
+          {COPY.common.refreshAgain}
         </Button>
       </Box>
     );
@@ -506,16 +507,18 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
   const inTrash = mode === 'trash';
   const totalLabel =
     total === null
-      ? 'Локальная база'
+      ? COPY.notes.localDatabase
       : inTrash
-        ? `В корзине: ${total}`
-        : `Всего: ${total}`;
+        ? COPY.notes.trashTotal(total)
+        : COPY.notes.total(total);
 
   return (
     <Screen testID="notes-list-screen">
       <Box padding="md" gap="sm">
         <Box className="flex-row" justify="between" align="center">
-          <Text variant="title">{inTrash ? 'Корзина' : 'Заметки'}</Text>
+          <Text variant="title">
+            {inTrash ? COPY.notes.trashTitle : COPY.notes.title}
+          </Text>
           <Text variant="caption" tone="muted" testID="notes-list-total">
             {totalLabel}
           </Text>
@@ -562,16 +565,14 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
       {screen.kind === 'workspace-missing' ? (
         <NotesListError
           testID="notes-list-workspace-missing"
-          title="Рабочая область не найдена"
+          title={COPY.notes.workspaceMissingTitle}
           message={describeWorkspaceError(workspace.workspaceError)}
         />
       ) : screen.kind === 'workspace-error' ? (
         <NotesListError
           testID="notes-list-workspace-error"
-          title="Не удалось определить рабочую область"
-          message={
-            workspace.error ?? 'Нужно соединение с сервером — заметки останутся в базе.'
-          }
+          title={COPY.notes.workspaceErrorTitle}
+          message={workspace.error ?? COPY.notes.workspaceOfflineMessage}
           onRetry={workspace.refresh}
           retryTestID="notes-list-workspace-retry"
         />
@@ -581,10 +582,9 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
         // Пустая корзина — состояние, а не ошибка (E6-S8, AC6): нет ни повтора,
         // ни красного текста, только объяснение и `testID`.
         <Box padding="lg" gap="sm" align="center" testID={NOTES_TRASH_EMPTY_TEST_ID}>
-          <Text variant="title">Корзина пуста</Text>
+          <Text variant="title">{COPY.notes.trashEmptyTitle}</Text>
           <Text variant="caption" tone="muted">
-            Удалённые заметки появятся здесь и будут доступны для восстановления до
-            срока, который называет сервер.
+            {COPY.notes.trashEmptyText}
           </Text>
         </Box>
       ) : screen.kind === 'restart-required' ? (
@@ -598,8 +598,8 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
       ) : screen.kind === 'error' ? (
         <NotesListError
           testID="notes-list-error"
-          title={inTrash ? 'Не удалось прочитать корзину' : 'Не удалось прочитать заметки'}
-          message={error ?? 'База не ответила.'}
+          title={inTrash ? COPY.notes.readErrorTrash : COPY.notes.readErrorNotes}
+          message={error ?? COPY.notes.readErrorDefault}
           onRetry={retry}
           retryTestID="notes-list-retry"
         />

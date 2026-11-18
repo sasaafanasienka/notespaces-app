@@ -13,6 +13,7 @@ import {
   resetWorkspaceSelection,
   shouldResetProjection,
 } from '@/entities/workspace';
+import { COPY } from '@/shared/config';
 import { Box, Screen, Skeleton, Text } from '@/shared/ui';
 
 import { AppProviders } from './providers';
@@ -50,7 +51,7 @@ function SessionRestoringScreen() {
         <Skeleton className="h-6 w-40" />
         <Skeleton className="h-4 w-56" />
         <Text variant="caption" tone="muted">
-          Восстанавливаем сессию…
+          {COPY.session.restoring}
         </Text>
       </Box>
     </Screen>

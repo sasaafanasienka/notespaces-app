@@ -33,6 +33,7 @@ import type {
   ScheduleAvailability,
   ScheduleState,
 } from '@/entities/schedule';
+import { COPY } from '@/shared/config';
 
 /**
  * `testID`-контракт экрана (AC5).
@@ -316,17 +317,17 @@ export type ScheduleScreenView = ScheduleSectionView & {
 
 /** Тексты состояний: один словарь, а не литералы в JSX (AD-38). */
 export const SCHEDULE_SCREEN_TEXTS = {
-  empty: 'Расписания нет',
-  loading: 'Читаем расписание…',
-  unsaved: 'Не подтверждено',
-  draft: 'Заметка ещё не сохранена на сервере — расписание появится после синхронизации.',
-  deleted: 'Заметка в корзине — расписание не редактируется.',
-  purging: 'Заметка очищается — расписание недоступно.',
-  unknown: 'Состояние заметки неизвестно — расписание недоступно.',
-  rejectedWithoutCode: 'Изменение не сохранено на сервере.',
-  conflictWithoutVersion: 'Расписание изменилось на сервере — сохранённый конфликт не разобран.',
-  conflictResolutionBlocked: 'Резолюция недоступна',
-  resolutionReasonUnknown: 'причина неизвестна',
+  empty: COPY.schedule.noSchedule,
+  loading: COPY.schedule.loading,
+  unsaved: COPY.schedule.unsaved,
+  draft: COPY.schedule.draft,
+  deleted: COPY.schedule.deleted,
+  purging: COPY.schedule.purging,
+  unknown: COPY.schedule.unknown,
+  rejectedWithoutCode: COPY.schedule.rejectedWithoutCode,
+  conflictWithoutVersion: COPY.schedule.conflictWithoutVersion,
+  conflictResolutionBlocked: COPY.schedule.resolutionBlocked,
+  resolutionReasonUnknown: COPY.schedule.resolutionReasonUnknown,
 } as const;
 
 /** Текст «почему нельзя» по причине из модели. */
@@ -361,14 +362,14 @@ export function describeScheduleProblemCode(code: string | null): string {
 
   switch (code) {
     case 'METADATA_CONFLICT':
-      return 'Расписание изменилось на сервере — нужно решение по конфликту.';
+      return COPY.schedule.conflictNeedsDecision;
     case 'VALIDATION_FAILED':
-      return 'Сервер отклонил расписание: проверьте поля.';
+      return COPY.schedule.rejectedValidation;
     case 'GONE':
     case 'NOT_FOUND':
-      return 'Заметка больше недоступна на сервере.';
+      return COPY.schedule.gone;
     default:
-      return `Изменение не сохранено · ${code}`;
+      return COPY.schedule.unsavedWithCode(code);
   }
 }
 
@@ -399,17 +400,17 @@ const HIDDEN: Omit<ScheduleSectionView, 'kind'> = {
  * (AC3).
  */
 export const CALENDAR_SCREEN_TEXTS = {
-  loading: 'Читаем даты…',
-  empty: 'В этом диапазоне дат нет',
-  noSchedule: 'Расписания нет — даты появятся после его назначения.',
-  rangeHint: 'Укажите диапазон дат в формате ГГГГ-ММ-ДД',
-  refreshing: 'Обновляем даты…',
-  notFound: 'Даты недоступны: сервер их не отдаёт.',
-  offline: 'Нет сети — показаны сохранённые даты.',
-  forbidden: 'Сессия истекла — даты не обновлены.',
-  unsupported: 'Сервер прислал дату вне контракта — ответ не применён.',
-  invalidPage: 'Ответ сервера не соответствует контракту.',
-  unknown: 'Не удалось обновить даты.',
+  loading: COPY.schedule.calendar.loading,
+  empty: COPY.schedule.calendar.empty,
+  noSchedule: COPY.schedule.calendar.noSchedule,
+  rangeHint: COPY.schedule.calendar.rangeHint,
+  refreshing: COPY.schedule.calendar.refreshing,
+  notFound: COPY.schedule.calendar.notFound,
+  offline: COPY.schedule.calendar.offline,
+  forbidden: COPY.schedule.calendar.forbidden,
+  unsupported: COPY.schedule.calendar.unsupported,
+  invalidPage: COPY.schedule.calendar.invalidPage,
+  unknown: COPY.schedule.calendar.unknown,
 } as const;
 
 /** Текст отказа окна; `null` — отказа нет. */
@@ -543,13 +544,13 @@ export function calendarScreenState(
  * ошибка (AC5).
  */
 export const OCCURRENCE_SCREEN_TEXTS = {
-  loading: 'Читаем пункты…',
-  noOccurrence: 'Выбранной даты ещё нет в проекции — она появится после синхронизации.',
-  checklistEmpty: 'В чек-листе нет пунктов',
-  document: 'Отметки этой заметки хранятся в документе.',
-  unsupported: 'Сервер прислал режим вне контракта — пункты недоступны.',
-  readFailed: 'Не удалось прочитать пункты чек-листа',
-  select: 'Пункты',
+  loading: COPY.schedule.occurrence.loading,
+  noOccurrence: COPY.schedule.occurrence.noOccurrence,
+  checklistEmpty: COPY.schedule.occurrence.checklistEmpty,
+  document: COPY.schedule.occurrence.document,
+  unsupported: COPY.schedule.occurrence.unsupported,
+  readFailed: COPY.schedule.occurrence.readFailed,
+  select: COPY.schedule.occurrence.select,
 } as const;
 
 /** Состояния секции выбранной даты. */
@@ -727,7 +728,7 @@ function scheduleSectionState(
     const head =
       version === null
         ? SCHEDULE_SCREEN_TEXTS.conflictWithoutVersion
-        : `Расписание изменилось на сервере (версия ${version}).`;
+        : COPY.schedule.conflictVersion(version);
 
     return {
       ...HIDDEN,
@@ -735,10 +736,10 @@ function scheduleSectionState(
       showSummary: state.confirmed !== null,
       showResolve: state.resolvable,
       statusText: state.resolvable
-        ? `${head} Нужно решение: повторить сохранение поверх текущей версии.`
-        : `${head} ${SCHEDULE_SCREEN_TEXTS.conflictResolutionBlocked}: ${
-            state.blockedReason ?? SCHEDULE_SCREEN_TEXTS.resolutionReasonUnknown
-          }.`,
+        ? `${head}${COPY.schedule.conflictResolveSuffix}`
+        : `${head}${COPY.schedule.conflictBlockedSuffix(
+            state.blockedReason ?? SCHEDULE_SCREEN_TEXTS.resolutionReasonUnknown,
+          )}`,
       unavailableText: state.resolvable ? null : unavailableText,
       conflictVersion: version,
     };

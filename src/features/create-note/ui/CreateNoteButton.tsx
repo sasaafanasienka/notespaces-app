@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
+import { COPY } from '@/shared/config';
 import { Box, Button, Text } from '@/shared/ui';
 
 import {
@@ -72,9 +73,9 @@ export function CreateNoteButton({ workspaceId, onCreated, isDisabled = false }:
         onPress={press}
         isDisabled={isDisabled || busy || workspaceId === null}
         testID={CREATE_NOTE_TEST_IDS.button}
-        accessibilityLabel="Создать заметку"
+        accessibilityLabel={COPY.notes.createNote}
       >
-        {busy ? 'Создаём…' : 'Создать'}
+        {busy ? COPY.notes.creatingNote : COPY.common.create}
       </Button>
       {state.error === null ? null : (
         <Text variant="caption" tone="danger" testID={CREATE_NOTE_TEST_IDS.error}>

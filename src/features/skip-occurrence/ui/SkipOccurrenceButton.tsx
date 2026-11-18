@@ -17,6 +17,7 @@
 
 import { useCallback, useState } from 'react';
 
+import { COPY } from '@/shared/config';
 import { Box, Button, Text } from '@/shared/ui';
 
 import {
@@ -75,7 +76,7 @@ export function SkipOccurrenceButton({
       },
       () => {
         setBusy(false);
-        setError('Не удалось изменить дату');
+        setError(COPY.schedule.skip.changeFailed);
       },
     );
   }, [busy, occurrenceId, onChanged, view.target]);
@@ -121,7 +122,7 @@ export function SkipOccurrenceButton({
             onPress={resolve}
             isDisabled={busy}
             testID={resolveTestID}
-            accessibilityLabel="Повторить изменение поверх текущей версии даты"
+            accessibilityLabel={COPY.schedule.skip.resolveA11y}
           >
             {SKIP_OCCURRENCE_TEXTS.resolve}
           </Button>
@@ -133,9 +134,9 @@ export function SkipOccurrenceButton({
             onPress={press}
             isDisabled={busy || !view.canAct}
             testID={skipTestID}
-            accessibilityLabel="Пропустить дату"
+            accessibilityLabel={COPY.schedule.skip.skipA11y}
           >
-            {busy ? 'Пропускаем…' : view.actionLabel}
+            {busy ? COPY.schedule.skip.skipping : view.actionLabel}
           </Button>
         ) : null}
 
@@ -145,9 +146,9 @@ export function SkipOccurrenceButton({
             onPress={press}
             isDisabled={busy || !view.canAct}
             testID={restoreTestID}
-            accessibilityLabel="Вернуть дату"
+            accessibilityLabel={COPY.schedule.skip.restoreA11y}
           >
-            {busy ? 'Возвращаем…' : view.actionLabel}
+            {busy ? COPY.schedule.skip.restoring : view.actionLabel}
           </Button>
         ) : null}
       </Box>

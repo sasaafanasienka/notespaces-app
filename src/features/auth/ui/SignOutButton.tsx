@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 
 import { sessionActions } from '@/entities/session';
+import { COPY } from '@/shared/config';
 import { Box, Button, Text } from '@/shared/ui';
 
 /**
@@ -42,15 +43,20 @@ export function SignOutButton() {
       },
       () => {
         setBusy(false);
-        setError('Данные не удалось удалить полностью. Повторите выход.');
+        setError(COPY.session.signOutError);
       },
     );
   }, [busy]);
 
   if (!confirming) {
     return (
-      <Button size="sm" onPress={startConfirm} testID="sign-out" accessibilityLabel="Выйти">
-        Выйти
+      <Button
+        size="sm"
+        onPress={startConfirm}
+        testID="sign-out"
+        accessibilityLabel={COPY.session.signOut}
+      >
+        {COPY.session.signOut}
       </Button>
     );
   }
@@ -58,7 +64,7 @@ export function SignOutButton() {
   return (
     <Box gap="sm" testID="sign-out-confirm">
       <Text variant="caption" tone="muted">
-        Выйти и удалить данные с устройства?
+        {COPY.session.confirmSignOutQuestion}
       </Text>
       <Box className="flex-row" gap="sm">
         <Button
@@ -67,18 +73,18 @@ export function SignOutButton() {
           onPress={confirm}
           isDisabled={busy}
           testID="sign-out-confirm-submit"
-          accessibilityLabel="Подтвердить выход"
+          accessibilityLabel={COPY.session.confirmSignOut}
         >
-          {busy ? 'Выходим…' : 'Выйти'}
+          {busy ? COPY.session.signingOut : COPY.session.signOut}
         </Button>
         <Button
           size="sm"
           onPress={cancel}
           isDisabled={busy}
           testID="sign-out-cancel"
-          accessibilityLabel="Отмена"
+          accessibilityLabel={COPY.common.cancel}
         >
-          Отмена
+          {COPY.common.cancel}
         </Button>
       </Box>
       {error === null ? null : (

@@ -7,6 +7,7 @@
  * задаётся здесь, — иначе AC2 проверялся бы в двух местах с разными числами.
  */
 
+import { COPY } from '@/shared/config';
 import { Box, Skeleton, Text } from '@/shared/ui';
 
 export type NoteViewLoadingProps = {
@@ -28,7 +29,7 @@ export function NoteViewLoading({ count }: NoteViewLoadingProps) {
         />
       ))}
       <Text variant="caption" tone="muted">
-        Открываем заметку…
+        {COPY.noteView.loading}
       </Text>
     </Box>
   );

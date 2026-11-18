@@ -8,6 +8,8 @@
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { COPY } from '@/shared/config';
+
 import {
   createCreateNoteController,
   describeCreateNoteFailure,
@@ -77,8 +79,8 @@ describe('createCreateNoteController', () => {
 
 describe('describeCreateNoteFailure', () => {
   it('не отдаёт пустой текст и не притворяется успехом', () => {
-    expect(describeCreateNoteFailure(new Error('  '))).toBe('Не удалось создать заметку');
-    expect(describeCreateNoteFailure('что-то')).toBe('Не удалось создать заметку');
+    expect(describeCreateNoteFailure(new Error('  '))).toBe(COPY.notes.createFailed);
+    expect(describeCreateNoteFailure('что-то')).toBe(COPY.notes.createFailed);
     expect(describeCreateNoteFailure(new Error('база недоступна'))).toBe('база недоступна');
   });
 });

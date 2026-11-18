@@ -45,7 +45,7 @@ const CROCKFORD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const ULID_WORKSPACE_LENGTH = 7;
 const ULID_SEQUENCE_LENGTH = 9;
 
-const TITLE_WORDS = ['План', 'Встреча', 'Идеи', 'Список', 'Черновик', 'Отчёт', 'Поездка', 'Покупки'];
+const TITLE_WORDS = ['Plan', 'Meeting', 'Ideas', 'List', 'Draft', 'Report', 'Trip', 'Shopping'];
 
 const SEED_BASE_MS = Date.parse(SEED_BASE_UPDATED_AT);
 

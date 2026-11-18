@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Экран приёма приглашения (E8-S5, AC2–AC4, AC8; AD-13, AD-38, AD-48, AD-52,
  * AD-53).
  *
@@ -24,6 +24,7 @@ import { ScrollView } from 'react-native';
 
 import { sessionAuth, useSession } from '@/entities/session';
 import { invitationLinkNotice, useAcceptInvitation } from '@/entities/workspace';
+import { COPY } from '@/shared/config';
 import { Box, Button, Input, Screen, Text } from '@/shared/ui';
 
 import {
@@ -122,10 +123,10 @@ export function InvitationAcceptPage({
             onPress={() => {
               router.back();
             }}
-            accessibilityLabel="Назад"
+            accessibilityLabel={COPY.common.back}
             className="self-start"
           >
-            Назад
+            {COPY.common.back}
           </Button>
 
           <Text variant="subtitle">{view.title}</Text>

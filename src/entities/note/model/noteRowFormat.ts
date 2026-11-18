@@ -10,33 +10,31 @@
  * таймзоне устройства (так дата на экране совпадает с локальным «когда»), а
  * тесты передают `timeZone: 'UTC'`, чтобы ожидание не зависело от машины.
  * Если `Intl` недоступен (усечённый Hermes) или дата не парсится —
- * детерминированный fallback `дд.мм.гггг`, без исключений и пустых строк.
+ * детерминированный fallback `MM/DD/YYYY`, без исключений и пустых строк.
  */
 
+import { COPY } from '@/shared/config';
 import type { NoteProjection, NoteTypeValue } from '@/shared/lib/storage';
 import type { EntitySyncState } from '@/shared/lib/sync';
 
 /** Подпись неизвестного типа: значение enum, которого сборка не знает (AD-38). */
-const UNKNOWN_TYPE_LABEL = 'Заметка';
+const UNKNOWN_TYPE_LABEL = COPY.notes.unknownType;
 
 /** Подпись типа в списке и в плейсхолдере (AC2). */
 const TYPE_LABELS: Readonly<Record<string, string>> = {
-  TEXT: 'Текст',
-  CHECKLIST: 'Чек-лист',
+  TEXT: COPY.notes.textType,
+  CHECKLIST: COPY.notes.checklistType,
 };
 
 /** Текст вместо даты, если `updated_at` не разбирается (пустой строки не бывает). */
-const INVALID_DATE_LABEL = 'дата неизвестна';
+const INVALID_DATE_LABEL = COPY.notes.dateUnknown;
 
-/** Формат `Intl`: «1 янв. 2026» для русской локали (AC2). */
-const RU_DATE_OPTIONS: Intl.DateTimeFormatOptions = {
+/** Формат `Intl`: «Jan 1, 2026» для английской локали (AC2). */
+const DATE_OPTIONS: Intl.DateTimeFormatOptions = {
   day: 'numeric',
   month: 'short',
   year: 'numeric',
 };
-
-/** Хвост года, который `ru-RU` дописывает к дате: «2026 г.». */
-const YEAR_SUFFIX = /\s?г\.$/u;
 
 const formatters = new Map<string, Intl.DateTimeFormat | null>();
 
@@ -46,12 +44,12 @@ export function formatNoteType(type: NoteTypeValue): string {
 }
 
 /**
- * Создаёт (и кэширует) форматтер русской даты.
+ * Создаёт (и кэширует) форматтер английской даты.
  *
  * `null` в кэше — «`Intl` в этом runtime нет»: повторные попытки создания на
  * каждую строку были бы дороже самого форматирования.
  */
-function getRuDateFormatter(timeZone?: string): Intl.DateTimeFormat | null {
+function getDateFormatter(timeZone?: string): Intl.DateTimeFormat | null {
   const key = timeZone ?? '';
   const cached = formatters.get(key);
 
@@ -65,7 +63,7 @@ function getRuDateFormatter(timeZone?: string): Intl.DateTimeFormat | null {
     formatter =
       typeof Intl === 'undefined' || typeof Intl.DateTimeFormat !== 'function'
         ? null
-        : new Intl.DateTimeFormat('ru-RU', { ...RU_DATE_OPTIONS, timeZone });
+        : new Intl.DateTimeFormat('en-US', { ...DATE_OPTIONS, timeZone });
   } catch {
     // Неизвестная таймзона или усечённый ICU — уходим в детерминированный fallback.
     formatter = null;
@@ -75,14 +73,14 @@ function getRuDateFormatter(timeZone?: string): Intl.DateTimeFormat | null {
   return formatter;
 }
 
-/** `дд.мм.гггг` по UTC: детерминированный fallback без `Intl` и без локали. */
+/** `MM/DD/YYYY` по UTC: детерминированный fallback без `Intl` и без локали. */
 export function formatNoteDateFallback(instant: number): string {
   const date = new Date(instant);
   const day = String(date.getUTCDate()).padStart(2, '0');
   const month = String(date.getUTCMonth() + 1).padStart(2, '0');
   const year = String(date.getUTCFullYear()).padStart(4, '0');
 
-  return `${day}.${month}.${year}`;
+  return `${month}/${day}/${year}`;
 }
 
 /** Параметры форматирования даты: таймзона нужна только тестам. */
@@ -91,10 +89,10 @@ export interface FormatNoteDateOptions {
 }
 
 /**
- * `updated_at` → дата в локали `ru` (AC2).
+ * `updated_at` → дата в локали `en-US` (AC2).
  *
  * Никогда не бросает и никогда не возвращает пустую строку: непарсящийся
- * инстант даёт «дата неизвестна», отсутствие `Intl` — `дд.мм.гггг`. Пустая
+ * инстант даёт «date unknown», отсутствие `Intl` — `MM/DD/YYYY`. Пустая
  * дата в строке списка была бы дырой в вёрстке.
  */
 export function formatNoteDate(
@@ -107,15 +105,14 @@ export function formatNoteDate(
     return INVALID_DATE_LABEL;
   }
 
-  const formatter = getRuDateFormatter(options.timeZone);
+  const formatter = getDateFormatter(options.timeZone);
 
   if (formatter === null) {
     return formatNoteDateFallback(instant);
   }
 
   try {
-    // `ru-RU` дописывает «г.» к дате; в строке списка этот хвост лишний.
-    return formatter.format(instant).replace(YEAR_SUFFIX, '').trim();
+    return formatter.format(instant);
   } catch {
     return formatNoteDateFallback(instant);
   }
@@ -132,7 +129,10 @@ export function formatNotePlaceholder(
   note: Pick<NoteProjection, 'type' | 'updatedAt'>,
   options: FormatNoteDateOptions = {},
 ): string {
-  return `${formatNoteType(note.type)} от ${formatNoteDate(note.updatedAt, options)}`;
+  return COPY.notes.placeholder(
+    formatNoteType(note.type),
+    formatNoteDate(note.updatedAt, options),
+  );
 }
 
 /**
@@ -182,11 +182,11 @@ export interface NoteRowContentNotice {
 export const NOTE_ROW_CONTENT_NOTICES = {
   missing: {
     testID: 'note-row-content-missing',
-    text: 'контент не загружен',
+    text: COPY.notes.contentNotLoaded,
   },
   unavailable: {
     testID: 'note-row-content-unavailable',
-    text: 'контент не загружен, нужна сеть',
+    text: COPY.notes.contentNotLoadedOffline,
   },
 } as const satisfies Readonly<Record<'missing' | 'unavailable', NoteRowContentNotice>>;
 
@@ -231,8 +231,8 @@ export interface NoteRowSyncNotice {
  * «понятным» словом значит врать о причине (AD-38).
  */
 export const NOTE_ROW_SYNC_NOTICES = {
-  conflict: { testID: 'note-row-conflict', text: 'конфликт', tone: 'accent' },
-  unsaved: { testID: 'note-row-unsaved', text: 'не сохранено', tone: 'danger' },
+  conflict: { testID: 'note-row-conflict', text: COPY.notes.conflict, tone: 'accent' },
+  unsaved: { testID: 'note-row-unsaved', text: COPY.notes.unsaved, tone: 'danger' },
 } as const satisfies Readonly<Record<'conflict' | 'unsaved', NoteRowSyncNotice>>;
 
 /**

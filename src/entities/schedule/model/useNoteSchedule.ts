@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 
 import type { ProblemCodeValue } from '@/shared/api';
+import { COPY } from '@/shared/config';
 import { openAppDatabase, type SqlDriver } from '@/shared/lib/storage';
 import { resolveWithCurrentVersion } from '@/shared/lib/sync';
 
@@ -46,7 +47,7 @@ export const EMPTY_NOTE_SCHEDULE_SNAPSHOT: NoteScheduleSnapshot = {
 };
 
 /** Текст отказа чтения: без значений полей и без payload (AD-39). */
-const READ_FAILURE_TEXT = 'Не удалось прочитать расписание';
+const READ_FAILURE_TEXT = COPY.errors.scheduleRead;
 
 /** Зависимости контроллера: ровно две подменяемые точки. */
 export interface NoteScheduleControllerDeps {

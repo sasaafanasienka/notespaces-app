@@ -13,6 +13,7 @@
 
 import type { ReactNode } from 'react';
 
+import { COPY } from '@/shared/config';
 import { Box, Text } from '@/shared/ui';
 
 import { describeOccurrenceStatus, type OccurrenceCalendarRow } from '../model/occurrenceListState';
@@ -56,7 +57,7 @@ export function OccurrenceRow({
         </Text>
         {row.isToday ? (
           <Text variant="caption" tone="accent" testID={todayTestID}>
-            сегодня
+            {COPY.schedule.occurrence.today}
           </Text>
         ) : null}
       </Box>

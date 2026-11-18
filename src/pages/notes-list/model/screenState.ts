@@ -31,6 +31,7 @@ import type {
 } from '@/entities/note';
 import type { SessionState } from '@/entities/session';
 import type { ActiveWorkspace, ActiveWorkspaceStatus } from '@/entities/workspace';
+import { COPY } from '@/shared/config';
 import type { ConflictSheetConflict } from '@/widgets/conflict-sheet';
 
 /**
@@ -48,7 +49,7 @@ export const NOTES_LIST_MIN_SKELETONS = 8;
  * Имя файла базы новее этой сборки: файл не трогаем и не откатываем, а просим
  * перезапустить процесс — только он начнёт с чистого модуля.
  */
-export const NOTES_LIST_RESTART_TITLE = 'Нужен перезапуск приложения';
+export const NOTES_LIST_RESTART_TITLE = COPY.notes.restartTitle;
 
 /**
  * Текст экрана «нужен перезапуск» (E3H-S4, AC2).
@@ -58,10 +59,7 @@ export const NOTES_LIST_RESTART_TITLE = 'Нужен перезапуск при�
  * в текст не попадают — пользователю они ничего не дают, а диагностику на экран
  * не выносим (AD-39).
  */
-export const NOTES_LIST_RESTART_MESSAGE =
-  'База на устройстве новее этой сборки — открыть её этой версией приложения нельзя. ' +
-  'Нужен перезапуск процесса: закройте приложение полностью и запустите его снова. ' +
-  'Повтор не поможет, данные в базе останутся.';
+export const NOTES_LIST_RESTART_MESSAGE = COPY.notes.restartMessage;
 
 /** Что именно видит пользователь (AC3). */
 export type NotesListScreenKind =
@@ -258,9 +256,9 @@ export function resolveNotesListScreen(input: NotesListScreenInput): NotesListSc
  * в списке, заголовок называет вид, а не выдуманное имя.
  */
 export const NOTES_LIST_ACTIVE_WORKSPACE_TEXTS = {
-  caption: 'Активная область',
-  personal: 'Личная',
-  shared: 'Общая',
+  caption: COPY.notes.activeWorkspaceCaption,
+  personal: COPY.notes.personal,
+  shared: COPY.notes.shared,
 } as const;
 
 /**
@@ -436,9 +434,9 @@ export interface NotesSyncStatusInput {
 export function formatNotesSyncStatus(input: NotesSyncStatusInput): NotesSyncStatusView {
   if (input.running) {
     return {
-      label: 'Синхронизация…',
+      label: COPY.notes.syncRunning,
       tone: 'muted',
-      actionLabel: 'Идёт синхронизация',
+      actionLabel: COPY.notes.syncRunningAction,
       canSync: false,
     };
   }
@@ -447,10 +445,10 @@ export function formatNotesSyncStatus(input: NotesSyncStatusInput): NotesSyncSta
     return {
       label:
         input.lastFailureCode === null
-          ? 'Синхронизация не удалась'
-          : `Синхронизация не удалась · ${input.lastFailureCode}`,
+          ? COPY.notes.syncFailed
+          : COPY.notes.syncFailedWithCode(input.lastFailureCode),
       tone: 'danger',
-      actionLabel: 'Повторить синхронизацию',
+      actionLabel: COPY.notes.syncRetry,
       canSync: true,
     };
   }
@@ -458,41 +456,41 @@ export function formatNotesSyncStatus(input: NotesSyncStatusInput): NotesSyncSta
   if (input.lastOutcome === 'skipped') {
     return input.lastSkip === 'no-principal'
       ? {
-          label: 'Синхронизация недоступна: нет пользователя',
+          label: COPY.notes.syncUnavailableNoUser,
           tone: 'muted',
-          actionLabel: 'Синхронизировать',
+          actionLabel: COPY.notes.sync,
           canSync: false,
         }
       : {
-          label: 'Синхронизация недоступна без сети',
+          label: COPY.notes.syncUnavailableOffline,
           tone: 'muted',
-          actionLabel: 'Синхронизировать',
+          actionLabel: COPY.notes.sync,
           canSync: false,
         };
   }
 
   if (input.lastOutcome === 'discarded') {
     return {
-      label: 'Результат синхронизации отброшен: сессия сменилась',
+      label: COPY.notes.syncDiscarded,
       tone: 'muted',
-      actionLabel: 'Синхронизировать',
+      actionLabel: COPY.notes.sync,
       canSync: true,
     };
   }
 
   if (input.runs > 0) {
     return {
-      label: 'Синхронизировано',
+      label: COPY.notes.synced,
       tone: 'muted',
-      actionLabel: 'Синхронизировать',
+      actionLabel: COPY.notes.sync,
       canSync: true,
     };
   }
 
   return {
-    label: 'Ещё не синхронизировано',
+    label: COPY.notes.notSynced,
     tone: 'muted',
-    actionLabel: 'Синхронизировать',
+    actionLabel: COPY.notes.sync,
     canSync: true,
   };
 }

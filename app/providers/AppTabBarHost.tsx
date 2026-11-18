@@ -12,6 +12,7 @@ import {
   useWorkspaceSelection,
 } from '@/entities/workspace';
 import { createAppCreateNoteController } from '@/features/create-note';
+import { COPY } from '@/shared/config';
 import { Box, Text } from '@/shared/ui';
 import { AppTabBar } from '@/widgets/app-tab-bar';
 
@@ -76,7 +77,7 @@ export function AppTabBarHost() {
       const created = await controller.run();
 
       if (created === null) {
-        setCreateError(controller.getState().error ?? 'Не удалось создать заметку.');
+        setCreateError(controller.getState().error ?? COPY.notes.createFailed);
       }
     } finally {
       controller.dispose();
@@ -106,14 +107,14 @@ export function AppTabBarHost() {
         createOptions={[
           {
             key: 'note',
-            label: 'Новая заметка',
-            hint: 'Текст',
+            label: COPY.notes.newNote,
+            hint: COPY.notes.textHint,
             icon: 'document-text-outline',
           },
           {
             key: 'checklist',
-            label: 'Чек-лист',
-            hint: 'скоро',
+            label: COPY.notes.checklistHint,
+            hint: COPY.notes.soon,
             icon: 'checkbox-outline',
             disabled: true,
           },
@@ -126,7 +127,7 @@ export function AppTabBarHost() {
         menu={[
           {
             key: 'sync',
-            label: 'Синхронизировать',
+            label: COPY.notes.sync,
             icon: 'sync-outline',
             onPress: () => {
               void syncNow();
@@ -134,7 +135,7 @@ export function AppTabBarHost() {
           },
           {
             key: 'settings',
-            label: 'Настройки области',
+            label: COPY.notes.workspaceSettings,
             icon: 'settings-outline',
             disabled: activeWorkspaceId === null,
             onPress: () => {

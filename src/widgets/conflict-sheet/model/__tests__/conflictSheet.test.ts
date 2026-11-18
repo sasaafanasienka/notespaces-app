@@ -86,7 +86,7 @@ describe('buildConflictSheetView (AC6)', () => {
 
     expect(view.retry.enabled).toBe(false);
     expect(view.blockedReason).toBe(CONFLICT_SHEET_TEXTS.blocked.CREATE_NOTE);
-    expect(view.blockedReason).toContain('идентификатор');
+    expect(view.blockedReason).toContain('already exists');
   });
 
   it('explains an unparsable conflict and still shows it instead of hiding it', () => {

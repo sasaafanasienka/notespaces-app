@@ -7,6 +7,7 @@
  * причины).
  */
 
+import { COPY } from '@/shared/config';
 import { Box, Button, Text } from '@/shared/ui';
 
 export type NoteViewErrorProps = {
@@ -21,13 +22,13 @@ export function NoteViewError({ message, onRetry }: NoteViewErrorProps) {
   return (
     <Box padding="lg" gap="sm" align="center" testID="note-view-error">
       <Text variant="subtitle" align="center">
-        Не удалось загрузить заметку
+        {COPY.noteView.errorTitle}
       </Text>
       <Text variant="body" tone="muted" align="center">
         {message}
       </Text>
       <Button onPress={onRetry} testID="note-view-retry">
-        Повторить
+        {COPY.common.retry}
       </Button>
     </Box>
   );

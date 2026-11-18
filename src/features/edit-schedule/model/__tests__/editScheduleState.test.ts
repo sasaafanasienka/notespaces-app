@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ScheduleValue } from '@/shared/api';
+import { COPY } from '@/shared/config';
 import type { Db } from '@/shared/lib/storage';
 import { SCHEDULE_ERROR_CODES, ScheduleError } from '@/shared/lib/sync';
 import { openTestDatabase } from '@/test/database';
@@ -150,7 +151,7 @@ describe('controller: один жест — одна команда', () => {
     const state = controller.getState();
 
     expect(state.status).toBe('error');
-    expect(state.error).toContain('Заметка ещё не сохранена');
+    expect(state.error).toContain(COPY.schedule.noteNotReady);
     expect(state.error).not.toContain('2026-10-07');
     expect(state.error).not.toContain('Europe/Warsaw');
   });
@@ -181,17 +182,17 @@ describe('describeEditScheduleFailure: типизированный отказ (
   it('различает неготовую заметку и значение не по форме', () => {
     expect(
       describeEditScheduleFailure(new ScheduleError(SCHEDULE_ERROR_CODES.noteNotReady, 'x')),
-    ).toContain('Заметка ещё не сохранена');
+    ).toContain(COPY.schedule.noteNotReady);
     expect(
       describeEditScheduleFailure(new ScheduleError(SCHEDULE_ERROR_CODES.invalidValue, 'x')),
-    ).toContain('не по форме');
+    ).toContain(COPY.schedule.invalidValue);
   });
 
   it('неизвестное — честное «не удалось», без выдуманного кода', () => {
     expect(describeEditScheduleFailure(new Error('boom'))).toBe(
-      'Не удалось сохранить расписание',
+      COPY.schedule.saveFailed,
     );
-    expect(describeEditScheduleFailure(null)).toBe('Не удалось сохранить расписание');
+    expect(describeEditScheduleFailure(null)).toBe(COPY.schedule.saveFailed);
   });
 });
 

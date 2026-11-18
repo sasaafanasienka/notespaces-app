@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Recurrence } from '@/shared/api';
+import { COPY } from '@/shared/config';
 
 import {
   describeRecurrence,
   describeSchedule,
   formatCalendarDate,
-  pluralRu,
+  pluralEn,
 } from '../scheduleSummary';
 
 /**
@@ -14,63 +15,61 @@ import {
  *
  * Что доказывается: текст собирается из `frequency`/`interval`/`weekdays`/`end`/
  * `startDate` и не содержит ни одной вычисленной даты; `YYYY-MM-DD` печатается
- * как `дд.мм.гггг` перестановкой частей строки (смена TZ устройства не двигает
+ * как `MM/DD/YYYY` перестановкой частей строки (смена TZ устройства не двигает
  * цифры); неизвестная частота не притворяется `DAILY`.
  */
 
 describe('formatCalendarDate: строка, а не дата (AD-40)', () => {
-  it('печатает день, месяц и год без Date', () => {
-    expect(formatCalendarDate('2026-12-31')).toBe('31.12.2026');
-    expect(formatCalendarDate('2026-10-07')).toBe('07.10.2026');
+  it('печатает месяц, день и год без Date', () => {
+    expect(formatCalendarDate('2026-12-31')).toBe('12/31/2026');
+    expect(formatCalendarDate('2026-10-07')).toBe('10/07/2026');
   });
 
-  it('значение вне формы возвращает как есть, а не «дата неизвестна»', () => {
+  it('значение вне формы возвращает как есть, а не «date unknown»', () => {
     expect(formatCalendarDate('2026-1-1')).toBe('2026-1-1');
     expect(formatCalendarDate('')).toBe('');
   });
 });
 
-describe('pluralRu: одна форма числительного на весь экран', () => {
-  it('выбирает день/дня/дней', () => {
-    const forms: Array<[number, string]> = [
-      [1, 'день'],
-      [2, 'дня'],
-      [4, 'дня'],
-      [5, 'дней'],
-      [11, 'дней'],
-      [12, 'дней'],
-      [21, 'день'],
-      [22, 'дня'],
-      [25, 'дней'],
-      [101, 'день'],
-      [111, 'дней'],
+describe('pluralEn: одна форма числительного на весь экран', () => {
+  it('выбирает единственное или общее число', () => {
+    const cases: Array<[number, string]> = [
+      [1, 'day'],
+      [2, 'days'],
+      [4, 'days'],
+      [5, 'days'],
+      [11, 'days'],
+      [21, 'days'],
+      [101, 'days'],
     ];
 
-    for (const [count, expected] of forms) {
-      expect(pluralRu(count, 'день', 'дня', 'дней'), `count=${count}`).toBe(expected);
+    for (const [count, expected] of cases) {
+      expect(pluralEn(count, 'day', 'days'), `count=${count}`).toBe(expected);
     }
   });
 });
 
 describe('describeRecurrence: правило из полей (AC4)', () => {
   it('одноразовое расписание не называет частоту', () => {
-    expect(describeRecurrence(null)).toBe('без повторения');
+    expect(describeRecurrence(null)).toBe(COPY.schedule.noRecurrence);
   });
 
   it('ежедневное с интервалом и без завершения', () => {
-    expect(describeRecurrence({ frequency: 'DAILY', interval: 1, end: null })).toBe('каждый день');
+    expect(describeRecurrence({ frequency: 'DAILY', interval: 1, end: null })).toBe(
+      COPY.schedule.everyDay,
+    );
     expect(describeRecurrence({ frequency: 'DAILY', interval: 2, end: null })).toBe(
-      'каждые 2 дня',
+      COPY.schedule.everyNDays(2),
     );
     expect(describeRecurrence({ frequency: 'DAILY', interval: 5, end: null })).toBe(
-      'каждые 5 дней',
+      COPY.schedule.everyNDays(5),
     );
   });
 
   it('еженедельное перечисляет дни в порядке значения', () => {
     expect(
       describeRecurrence({ frequency: 'WEEKLY', interval: 2, weekdays: ['MO'], end: null }),
-    ).toBe('каждые 2 недели, пн');
+    ).toBe('every 2 weeks, Mon');
     expect(
       describeRecurrence({
         frequency: 'WEEKLY',
@@ -78,7 +77,7 @@ describe('describeRecurrence: правило из полей (AC4)', () => {
         weekdays: ['MO', 'WE'],
         end: null,
       }),
-    ).toBe('каждую неделю, пн, ср');
+    ).toBe('every week, Mon, Wed');
   });
 
   it('ежемесячное с датой окончания включительно', () => {
@@ -88,22 +87,22 @@ describe('describeRecurrence: правило из полей (AC4)', () => {
         interval: 1,
         end: { untilDate: '2026-12-31' },
       }),
-    ).toBe('ежемесячно, до 31.12.2026');
+    ).toBe('monthly, until 12/31/2026');
   });
 
   it('завершение по числу повторений', () => {
     expect(
       describeRecurrence({ frequency: 'MONTHLY', interval: 3, end: { count: 4 } }),
-    ).toBe('каждые 3 месяца, 4 раза');
+    ).toBe('every 3 months, 4 times');
     expect(describeRecurrence({ frequency: 'DAILY', interval: 1, end: { count: 1 } })).toBe(
-      'каждый день, 1 раз',
+      'every day, 1 time',
     );
   });
 
   it('неизвестная частота не притворяется известной (AD-38)', () => {
     expect(
       describeRecurrence({ frequency: 'YEARLY', interval: 1, end: null } as unknown as Recurrence),
-    ).toBe('повторение (частота не распознана)');
+    ).toBe(COPY.schedule.unknownFrequency);
   });
 
   it('неизвестный день недели печатается кодом, а не выдуманной подписью', () => {
@@ -114,7 +113,7 @@ describe('describeRecurrence: правило из полей (AC4)', () => {
         weekdays: ['XX'],
         end: null,
       } as unknown as Recurrence),
-    ).toBe('каждую неделю, XX');
+    ).toBe('every week, XX');
   });
 
   it('не воспроизводит даты серии: в тексте только поля', () => {
@@ -128,7 +127,7 @@ describe('describeRecurrence: правило из полей (AC4)', () => {
     // Дат, которых нет в полях, в описании быть не может: клиент их не считает.
     expect(text).not.toContain('2026-10-19');
     expect(text).not.toContain('2026-11-02');
-    expect(text).toContain('31.12.2026');
+    expect(text).toContain('12/31/2026');
   });
 });
 
@@ -140,12 +139,12 @@ describe('describeSchedule: дата, зона и правило', () => {
         timezone: 'Europe/Warsaw',
         recurrence: { frequency: 'WEEKLY', interval: 2, weekdays: ['MO'], end: null },
       }),
-    ).toBe('С 07.10.2026 · Europe/Warsaw · каждые 2 недели, пн');
+    ).toBe('From 10/07/2026 · Europe/Warsaw · every 2 weeks, Mon');
   });
 
   it('для одноразового называет отсутствие повторения', () => {
     expect(
       describeSchedule({ startDate: '2026-10-07', timezone: 'UTC', recurrence: null }),
-    ).toBe('С 07.10.2026 · UTC · без повторения');
+    ).toBe('From 10/07/2026 · UTC · no recurrence');
   });
 });

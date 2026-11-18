@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { NoteSyncState, NotesListFailureKind, NotesListStatus } from '@/entities/note';
 import type { SessionState } from '@/entities/session';
 import type { ActiveWorkspaceStatus } from '@/entities/workspace';
+import { COPY } from '@/shared/config';
 import {
   NOTES_LIST_ACTIVE_WORKSPACE_TEXTS,
   NOTES_LIST_MIN_SKELETONS,
@@ -131,9 +132,9 @@ describe('resolveNotesListScreen — ключевые сценарии AC3', () 
     expect(screen.kind).toBe('restart-required');
     expect(screen.canRetry).toBe(false);
     // Текст прямо говорит про перезапуск, а не «не удалось загрузить».
-    expect(NOTES_LIST_RESTART_TITLE.toLowerCase()).toContain('перезапуск');
-    expect(NOTES_LIST_RESTART_MESSAGE.toLowerCase()).toContain('перезапуск');
-    expect(NOTES_LIST_RESTART_MESSAGE.toLowerCase()).not.toContain('повторить');
+    expect(NOTES_LIST_RESTART_TITLE.toLowerCase()).toContain('restart');
+    expect(NOTES_LIST_RESTART_MESSAGE.toLowerCase()).toContain('restart');
+    expect(NOTES_LIST_RESTART_MESSAGE.toLowerCase()).toContain('not help');
   });
 
   it('keeps the retryable error for an explicit retry kind (E3H-S4, AC2)', () => {
@@ -456,7 +457,7 @@ describe('индикатор синхронизации (E6-S7, AC3)', () => {
       lastFailureCode: null,
     });
 
-    expect(view.label).toBe('Синхронизация…');
+    expect(view.label).toBe(COPY.notes.syncRunning);
     expect(view.canSync).toBe(false);
     expect(view.tone).toBe('muted');
   });
@@ -484,7 +485,7 @@ describe('индикатор синхронизации (E6-S7, AC3)', () => {
       lastFailureCode: null,
     });
 
-    expect(view.label).toContain('нет пользователя');
+    expect(view.label).toContain(COPY.notes.syncUnavailableNoUser);
     expect(view.canSync).toBe(false);
   });
 
@@ -497,7 +498,7 @@ describe('индикатор синхронизации (E6-S7, AC3)', () => {
       lastFailureCode: null,
     });
 
-    expect(view.label).toContain('без сети');
+    expect(view.label).toContain(COPY.notes.syncUnavailableOffline);
     expect(view.canSync).toBe(false);
   });
 
@@ -510,7 +511,7 @@ describe('индикатор синхронизации (E6-S7, AC3)', () => {
         lastSkip: null,
         lastFailureCode: null,
       }).label,
-    ).toBe('Синхронизировано');
+    ).toBe(COPY.notes.synced);
 
     expect(
       formatNotesSyncStatus({
@@ -520,7 +521,7 @@ describe('индикатор синхронизации (E6-S7, AC3)', () => {
         lastSkip: null,
         lastFailureCode: null,
       }).label,
-    ).toBe('Ещё не синхронизировано');
+    ).toBe(COPY.notes.notSynced);
   });
 
   it('отброшенный результат называет причину, а не молчит', () => {
@@ -532,7 +533,7 @@ describe('индикатор синхронизации (E6-S7, AC3)', () => {
       lastFailureCode: null,
     });
 
-    expect(view.label).toContain('сессия сменилась');
+    expect(view.label).toContain(COPY.notes.syncDiscarded);
     expect(view.canSync).toBe(true);
   });
 });

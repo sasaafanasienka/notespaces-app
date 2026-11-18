@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Границы приёма приглашения (E8-S5, AC5, AC7, AC8, AC9; AD-13, AD-32, AD-38,
  * AD-39, AD-48, AD-50, AD-51).
  *
@@ -251,6 +251,7 @@ describe('слои и токены (AD-50, AD-52, AD-53)', () => {
         specifier === 'react' ||
         specifier === 'react-native' ||
         specifier.startsWith('@/entities/') ||
+        specifier === '@/shared/config' ||
         specifier.startsWith('@/shared/ui') ||
         specifier.startsWith('../model/');
 

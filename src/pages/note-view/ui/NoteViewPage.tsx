@@ -42,6 +42,7 @@ import {
   checklistCheckAction,
   checklistReorderReason,
 } from '@/features/edit-checklist';
+import { COPY } from '@/shared/config';
 import { Box, Button, Screen, Text } from '@/shared/ui';
 import { EditorHost } from '@/widgets/editor-host';
 
@@ -239,9 +240,9 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
               router.push({ pathname: '/note/[noteId]/schedule', params: { noteId } });
             }}
             testID="note-schedule-open"
-            accessibilityLabel="Открыть расписание заметки"
+            accessibilityLabel={COPY.noteView.openScheduleA11y}
           >
-            Расписание
+            {COPY.noteView.schedule}
           </Button>
           <NoteConnectionBadge
             status={note.connection}
@@ -254,11 +255,14 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
       {view.kind === 'loading' ? <NoteViewLoading count={view.skeletonCount} /> : null}
 
       {view.kind === 'unavailable' ? (
-        <NoteViewUnavailable reason={view.unavailableText ?? 'причина неизвестна'} />
+        <NoteViewUnavailable reason={view.unavailableText ?? COPY.noteView.reasonUnknown} />
       ) : null}
 
       {view.kind === 'error' ? (
-        <NoteViewError message={view.errorText ?? 'Не удалось загрузить контент заметки'} onRetry={note.retry} />
+        <NoteViewError
+          message={view.errorText ?? COPY.errors.noteContentLoad}
+          onRetry={note.retry}
+        />
       ) : null}
 
       {/*
@@ -391,7 +395,7 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
               */}
               {view.showEmptyNote ? (
                 <Text variant="caption" tone="muted" testID="note-view-empty">
-                  Заметка пуста
+                  {COPY.noteView.emptyNote}
                 </Text>
               ) : null}
             </Box>

@@ -12,6 +12,7 @@
  * `entities/session` и переиспользуется списком и экраном входа.
  */
 
+import { COPY } from '@/shared/config';
 import { Box, Text } from '@/shared/ui';
 import { useSession } from '../model/useSession';
 
@@ -31,8 +32,7 @@ export function SessionNotice() {
       testID="session-notice-degraded"
     >
       <Text variant="caption" tone="muted" testID="session-notice-degraded-text">
-        Нет связи — доступно только прочитанное. Показаны сохранённые данные, изменения
-        недоступны до восстановления соединения.
+        {COPY.session.degradedNotice}
       </Text>
     </Box>
   );

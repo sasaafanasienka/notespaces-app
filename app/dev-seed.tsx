@@ -7,6 +7,7 @@ import {
   SEED_WORKSPACE_ID,
   seedDevFixture,
 } from '@/shared/lib/storage/seed';
+import { COPY } from '@/shared/config';
 import { Box, Button, Screen, Text } from '@/shared/ui';
 
 /**
@@ -42,13 +43,18 @@ type SeedState =
 function describeState(state: SeedState): string {
   switch (state.kind) {
     case 'idle':
-      return 'Сид ещё не запускался';
+      return COPY.dev.seedIdle;
     case 'running':
-      return 'Заполняю базу…';
+      return COPY.dev.seedRunning;
     case 'done':
-      return `Готово: ${state.rows} строк за ${state.elapsedMs} мс; в базе A: ${state.primary}, B: ${state.secondary}`;
+      return COPY.dev.seedDone(
+        state.rows,
+        state.elapsedMs,
+        state.primary,
+        state.secondary,
+      );
     case 'error':
-      return `Ошибка: ${state.message}`;
+      return COPY.dev.seedError(state.message);
   }
 }
 
@@ -87,21 +93,17 @@ function DevSeedContent() {
   return (
     <Screen>
       <Box padding="md" gap="md">
-        <Text variant="title">Dev: сид заметок</Text>
-        <Text tone="muted">
-          Офлайн-фикстура: 1000 заметок в workspace A и 10 в workspace B. Повторный запуск не
-          дублирует строки.
-        </Text>
+        <Text variant="title">{COPY.dev.seedTitle}</Text>
+        <Text tone="muted">{COPY.dev.seedCaption}</Text>
         {/* C E2-S3 список показывает личный workspace пользователя из сервера,
             а сид пишет в отдельный синтетический workspace. Это не регрессия, а
             осознанное ограничение: смешивать фикстуру с настоящими данными в
             staging нельзя (AD-24, AD-51). */}
         <Text variant="caption" tone="muted">
-          Сид не участвует в реальном списке заметок: экран показывает личный workspace
-          пользователя с сервера, а эта фикстура остаётся только для замеров и отладки.
+          {COPY.dev.seedNote}
         </Text>
         <Button onPress={runSeed} isDisabled={state.kind === 'running'}>
-          Заполнить 1000 заметок
+          {COPY.dev.seedButton}
         </Button>
         <Text variant="caption" tone={state.kind === 'error' ? 'danger' : 'muted'}>
           {describeState(state)}

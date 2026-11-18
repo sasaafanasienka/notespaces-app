@@ -35,6 +35,7 @@ import {
   useWorkspaceSettings,
   type WorkspaceMembersWorkspace,
 } from '@/entities/workspace';
+import { COPY } from '@/shared/config';
 import { Box, Button, Input, Screen, Skeleton, Text } from '@/shared/ui';
 
 import {
@@ -130,7 +131,7 @@ function WorkspaceMembersSection({
                     }}
                     isDisabled={row.pending || !members.online}
                     testID={IDS.memberRemove}
-                    accessibilityLabel="Убрать участника из рабочей области"
+                    accessibilityLabel={COPY.workspaces.settings.membersRemoveA11y}
                   >
                     {row.removeLabel}
                   </Button>
@@ -187,7 +188,7 @@ function WorkspaceMembersSection({
               size="sm"
               onPress={members.refresh}
               testID={IDS.errorRetry}
-              accessibilityLabel="Перечитать участников"
+              accessibilityLabel={COPY.workspaces.settings.membersRetryA11y}
             >
               {TEXTS.membersRetry}
             </Button>
@@ -311,7 +312,7 @@ function WorkspaceInvitationsSection({
                     }}
                     isDisabled={row.pending || !invitations.online}
                     testID={IDS.invitationRevoke}
-                    accessibilityLabel="Отозвать приглашение"
+                    accessibilityLabel={COPY.workspaces.settings.invitationRevokeA11y}
                   >
                     {row.revokeLabel}
                   </Button>
@@ -363,7 +364,7 @@ function WorkspaceInvitationsSection({
               size="sm"
               onPress={invitations.refresh}
               testID={IDS.errorRetry}
-              accessibilityLabel="Перечитать приглашения"
+              accessibilityLabel={COPY.workspaces.settings.invitationsRetryA11y}
             >
               {TEXTS.invitationsRetry}
             </Button>
@@ -414,7 +415,7 @@ function WorkspaceInvitationsSection({
             keyboardType="email-address"
             editable={view.emailEditable}
             testID={IDS.invitationEmailInput}
-            accessibilityLabel="Email для приглашения"
+            accessibilityLabel={COPY.workspaces.settings.invitationEmailA11y}
           />
           {/* Отказ формы — типизированный код из модели, а не `alert` (AC1). */}
           {view.emailIssueText === null ? null : (
@@ -428,7 +429,7 @@ function WorkspaceInvitationsSection({
               onPress={invitations.submit}
               isDisabled={!view.canSubmit}
               testID={IDS.invitationSubmit}
-              accessibilityLabel="Отправить приглашение"
+              accessibilityLabel={COPY.workspaces.settings.invitationSubmitA11y}
             >
               {view.submitLabel}
             </Button>
@@ -517,7 +518,7 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
                 router.back();
               }}
               testID={IDS.back}
-              accessibilityLabel="Назад к рабочим областям"
+              accessibilityLabel={COPY.workspaces.settings.backA11y}
             >
               {TEXTS.back}
             </Button>
@@ -549,7 +550,7 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
               size="sm"
               onPress={settings.refresh}
               testID={IDS.refresh}
-              accessibilityLabel="Перечитать состояние области"
+              accessibilityLabel={COPY.workspaces.settings.refreshA11y}
             >
               {TEXTS.refresh}
             </Button>
@@ -599,7 +600,7 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
                   size="sm"
                   onPress={settings.refresh}
                   testID={IDS.errorRetry}
-                  accessibilityLabel="Прочитать состояние ещё раз"
+                  accessibilityLabel={COPY.workspaces.settings.errorRetryA11y}
                 >
                   {TEXTS.errorRetry}
                 </Button>
@@ -630,7 +631,7 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
                   size="sm"
                   onPress={settings.refresh}
                   testID={IDS.errorRetry}
-                  accessibilityLabel="Перечитать состояние области"
+                  accessibilityLabel={COPY.workspaces.settings.refreshA11y}
                 >
                   {TEXTS.errorRetry}
                 </Button>
@@ -683,7 +684,7 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
                   autoCorrect={false}
                   editable={view.rename.editable}
                   testID={IDS.renameName}
-                  accessibilityLabel="Новое имя рабочей области"
+                  accessibilityLabel={COPY.workspaces.settings.renameNameA11y}
                 />
                 <Box className="flex-row" gap="sm" justify="end">
                   <Button
@@ -692,7 +693,7 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
                       setRenameOpen(false);
                     }}
                     testID={IDS.renameClose}
-                    accessibilityLabel="Свернуть форму переименования"
+                    accessibilityLabel={COPY.workspaces.settings.renameCloseA11y}
                   >
                     {TEXTS.renameClose}
                   </Button>
@@ -701,7 +702,7 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
                     onPress={submitRename}
                     isDisabled={!view.rename.canSubmit}
                     testID={IDS.renameSubmit}
-                    accessibilityLabel="Сохранить новое имя"
+                    accessibilityLabel={COPY.workspaces.settings.renameSaveA11y}
                   >
                     {view.rename.submitLabel}
                   </Button>
@@ -720,7 +721,7 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
                   size="sm"
                   onPress={openRename}
                   testID={IDS.renameOpen}
-                  accessibilityLabel="Переименовать рабочую область"
+                  accessibilityLabel={COPY.workspaces.settings.renameOpenA11y}
                 >
                   {TEXTS.renameOpen}
                 </Button>
@@ -747,7 +748,7 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
                       setDeleteOpen(false);
                     }}
                     testID={IDS.deleteClose}
-                    accessibilityLabel="Свернуть подтверждение удаления"
+                    accessibilityLabel={COPY.workspaces.settings.deleteCloseA11y}
                   >
                     {TEXTS.deleteClose}
                   </Button>
@@ -757,7 +758,7 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
                     onPress={confirmDelete}
                     isDisabled={!view.remove.canConfirm}
                     testID={IDS.deleteConfirm}
-                    accessibilityLabel="Подтвердить удаление области"
+                    accessibilityLabel={COPY.workspaces.settings.deleteConfirmA11y}
                   >
                     {view.remove.confirmLabel}
                   </Button>
@@ -775,7 +776,7 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
                   variant="danger"
                   onPress={openDelete}
                   testID={IDS.deleteOpen}
-                  accessibilityLabel="Удалить рабочую область"
+                  accessibilityLabel={COPY.workspaces.settings.deleteOpenA11y}
                 >
                   {TEXTS.deleteOpen}
                 </Button>
@@ -792,7 +793,7 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
                 onPress={runRestore}
                 isDisabled={!view.restore.canPress}
                 testID={IDS.restore}
-                accessibilityLabel="Восстановить рабочую область"
+                accessibilityLabel={COPY.workspaces.settings.restoreA11y}
               >
                 {view.restore.label}
               </Button>

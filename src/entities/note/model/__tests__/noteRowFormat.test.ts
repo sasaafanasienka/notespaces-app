@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { COPY } from '@/shared/config';
 import type { NoteProjection } from '@/shared/lib/storage';
 import type { NoteSyncState } from '../useNoteSyncState';
 import {
@@ -45,19 +46,19 @@ function makeNote(overrides: Partial<NoteProjection> = {}): NoteProjection {
 
 describe('formatNoteType', () => {
   it('labels the two contract types for humans', () => {
-    expect(formatNoteType('TEXT')).toBe('Текст');
-    expect(formatNoteType('CHECKLIST')).toBe('Чек-лист');
+    expect(formatNoteType('TEXT')).toBe(COPY.notes.textType);
+    expect(formatNoteType('CHECKLIST')).toBe(COPY.notes.checklistType);
   });
 
   it('does not disguise an unknown type as a known one', () => {
-    expect(formatNoteType('UNSUPPORTED')).toBe('Заметка');
+    expect(formatNoteType('UNSUPPORTED')).toBe(COPY.notes.unknownType);
   });
 });
 
 describe('formatNoteDate', () => {
-  it('formats the instant in the Russian locale', () => {
-    expect(formatNoteDate('2026-01-01T00:00:00.000Z', UTC)).toBe('1 янв. 2026');
-    expect(formatNoteDate('2025-12-31T23:00:00.000Z', UTC)).toBe('31 дек. 2025');
+  it('formats the instant in the English locale', () => {
+    expect(formatNoteDate('2026-01-01T00:00:00.000Z', UTC)).toBe('Jan 1, 2026');
+    expect(formatNoteDate('2025-12-31T23:00:00.000Z', UTC)).toBe('Dec 31, 2025');
   });
 
   it('is deterministic for the same instant', () => {
@@ -67,28 +68,30 @@ describe('formatNoteDate', () => {
   });
 
   it('never returns an empty string for a broken timestamp', () => {
-    expect(formatNoteDate('', UTC)).toBe('дата неизвестна');
-    expect(formatNoteDate('not-a-date', UTC)).toBe('дата неизвестна');
+    expect(formatNoteDate('', UTC)).toBe(COPY.notes.dateUnknown);
+    expect(formatNoteDate('not-a-date', UTC)).toBe(COPY.notes.dateUnknown);
   });
 
   it('has a deterministic fallback without Intl', () => {
-    expect(formatNoteDateFallback(Date.parse('2026-01-01T00:00:00.000Z'))).toBe('01.01.2026');
-    expect(formatNoteDateFallback(Date.parse('2025-12-31T23:59:59.000Z'))).toBe('31.12.2025');
+    expect(formatNoteDateFallback(Date.parse('2026-01-01T00:00:00.000Z'))).toBe('01/01/2026');
+    expect(formatNoteDateFallback(Date.parse('2025-12-31T23:59:59.000Z'))).toBe('12/31/2025');
   });
 });
 
 describe('formatNotePlaceholder', () => {
   it('is built from the type and the date', () => {
-    expect(formatNotePlaceholder(makeNote({ type: 'TEXT' }), UTC)).toBe('Текст от 1 янв. 2026');
+    expect(formatNotePlaceholder(makeNote({ type: 'TEXT' }), UTC)).toBe(
+      COPY.notes.placeholder(COPY.notes.textType, 'Jan 1, 2026'),
+    );
     expect(formatNotePlaceholder(makeNote({ type: 'CHECKLIST' }), UTC)).toBe(
-      'Чек-лист от 1 янв. 2026',
+      COPY.notes.placeholder(COPY.notes.checklistType, 'Jan 1, 2026'),
     );
   });
 
   it('is never empty, even for an unknown type or a broken date', () => {
     expect(formatNotePlaceholder(makeNote({ type: 'UNSUPPORTED' }), UTC)).not.toBe('');
     expect(formatNotePlaceholder(makeNote({ updatedAt: '' }), UTC)).toBe(
-      'Текст от дата неизвестна',
+      COPY.notes.placeholder(COPY.notes.textType, COPY.notes.dateUnknown),
     );
   });
 
@@ -111,7 +114,7 @@ describe('formatNoteTitle', () => {
   });
 
   it('falls back to the placeholder when the title is missing or blank', () => {
-    const placeholder = 'Текст от 1 янв. 2026';
+    const placeholder = COPY.notes.placeholder(COPY.notes.textType, 'Jan 1, 2026');
 
     expect(formatNoteTitle(makeNote({ title: null }), UTC)).toBe(placeholder);
     expect(formatNoteTitle(makeNote({ title: '' }), UTC)).toBe(placeholder);
@@ -145,17 +148,17 @@ describe('formatNoteContentNotice', () => {
     expect(formatNoteContentNotice('loaded')).toBeNull();
   });
 
-  it('distinguishes "ещё не скачано" from "нужна сеть"', () => {
+  it('distinguishes "not downloaded yet" from "network required"', () => {
     const missing = formatNoteContentNotice('missing');
     const unavailable = formatNoteContentNotice('unavailable');
 
     expect(missing).toEqual({
       testID: 'note-row-content-missing',
-      text: 'контент не загружен',
+      text: COPY.notes.contentNotLoaded,
     });
     expect(unavailable).toEqual({
       testID: 'note-row-content-unavailable',
-      text: 'контент не загружен, нужна сеть',
+      text: COPY.notes.contentNotLoadedOffline,
     });
     expect(missing?.testID).not.toBe(unavailable?.testID);
     expect(missing?.text).not.toBe(unavailable?.text);
@@ -192,14 +195,14 @@ describe('formatNoteRow', () => {
   it('shows the placeholder and the notice when the content is missing', () => {
     const view = formatNoteRow(makeNote({ title: null }), 'missing', UTC);
 
-    expect(view.title).toBe('Текст от 1 янв. 2026');
+    expect(view.title).toBe(COPY.notes.placeholder(COPY.notes.textType, 'Jan 1, 2026'));
     expect(view.notice?.testID).toBe('note-row-content-missing');
   });
 
   it('shows the placeholder and the network notice when the content is unavailable', () => {
     const view = formatNoteRow(makeNote({ title: null }), 'unavailable', UTC);
 
-    expect(view.title).toBe('Текст от 1 янв. 2026');
+    expect(view.title).toBe(COPY.notes.placeholder(COPY.notes.textType, 'Jan 1, 2026'));
     expect(view.notice?.testID).toBe('note-row-content-unavailable');
   });
 
@@ -246,7 +249,7 @@ describe('resolveNoteRowContentState', () => {
 
       expect(view.notice).toBeNull();
       expect(view.title).toBe(formatNotePlaceholder(note, UTC));
-      expect(view.title).toBe('Текст от 1 янв. 2026');
+      expect(view.title).toBe(COPY.notes.placeholder(COPY.notes.textType, 'Jan 1, 2026'));
     }
   });
 
@@ -265,7 +268,7 @@ describe('resolveNoteRowContentState', () => {
 
     expect(state).toBe('missing');
     expect(view.notice?.testID).toBe('note-row-content-missing');
-    expect(view.title).toBe('Текст от 1 янв. 2026');
+    expect(view.title).toBe(COPY.notes.placeholder(COPY.notes.textType, 'Jan 1, 2026'));
   });
 
   it('agrees with the notice table: every state has a defined notice or none', () => {
@@ -388,14 +391,14 @@ describe('formatNoteSyncNotice (E6-S6, AC7)', () => {
     resolution: { resolvable: true },
   };
 
-  it('shows "конфликт" for a parked note and keeps a stable testID', () => {
+  it('shows "conflict" for a parked note and keeps a stable testID', () => {
     const notice = formatNoteSyncNotice(conflictState);
 
     expect(notice?.testID).toBe('note-row-conflict');
-    expect(notice?.text).toBe('конфликт');
+    expect(notice?.text).toBe(COPY.notes.conflict);
   });
 
-  it('shows "не сохранено" together with the typed code', () => {
+  it('shows "not saved" together with the typed code', () => {
     const notice = formatNoteSyncNotice({
       kind: 'unsaved',
       entityId: 'note-1',
@@ -405,11 +408,11 @@ describe('formatNoteSyncNotice (E6-S6, AC7)', () => {
     });
 
     expect(notice?.testID).toBe('note-row-unsaved');
-    expect(notice?.text).toContain('не сохранено');
+    expect(notice?.text).toContain(COPY.notes.unsaved);
     expect(notice?.text).toContain('FORBIDDEN');
   });
 
-  it('shows "не сохранено" without inventing a code when the run did not say', () => {
+  it('shows "not saved" without inventing a code when the run did not say', () => {
     const notice = formatNoteSyncNotice({
       kind: 'unsaved',
       entityId: 'note-1',
@@ -418,7 +421,7 @@ describe('formatNoteSyncNotice (E6-S6, AC7)', () => {
       code: null,
     });
 
-    expect(notice?.text).toBe('не сохранено');
+    expect(notice?.text).toBe(COPY.notes.unsaved);
   });
 
   it('shows nothing for a queued command, for no state and for an unknown kind', () => {

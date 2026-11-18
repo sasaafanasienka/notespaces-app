@@ -1,6 +1,7 @@
 import { useCallback, useReducer } from 'react';
 
 import { sessionActions } from '@/entities/session';
+import { COPY } from '@/shared/config';
 import { Box, Button, Field, InlineLink, Input, Text } from '@/shared/ui';
 import {
   EMPTY_SIGN_IN_STATE,
@@ -35,16 +36,16 @@ const PASSWORD_AUTOCOMPLETE = 'current-password';
 /** Тексты режима: одна кнопка, один вопрос и одна ссылка на состояние. */
 const MODE_COPY = {
   'sign-in': {
-    submit: 'Войти',
-    busy: 'Входим…',
-    question: 'Нет аккаунта?',
-    switch: 'Зарегистрироваться',
+    submit: COPY.auth.signIn,
+    busy: COPY.auth.signingIn,
+    question: COPY.auth.noAccount,
+    switch: COPY.auth.register,
   },
   register: {
-    submit: 'Зарегистрироваться',
-    busy: 'Создаём аккаунт…',
-    question: 'Уже есть аккаунт?',
-    switch: 'Войти',
+    submit: COPY.auth.register,
+    busy: COPY.auth.registering,
+    question: COPY.auth.alreadyHaveAccount,
+    switch: COPY.auth.signIn,
   },
 } as const;
 
@@ -105,7 +106,7 @@ export function SignInForm({ mode, onModeChange }: SignInFormProps) {
   return (
     <Box gap="md" testID="sign-in-form">
       <Field
-        label="Email"
+        label={COPY.auth.email}
         error={state.fieldErrors.email}
         errorTestID="sign-in-email-error"
         testID="sign-in-email-field"
@@ -121,12 +122,12 @@ export function SignInForm({ mode, onModeChange }: SignInFormProps) {
           editable={!busy}
           invalid={state.fieldErrors.email !== undefined}
           testID="sign-in-email"
-          accessibilityLabel="Email"
+          accessibilityLabel={COPY.auth.email}
         />
       </Field>
 
       <Field
-        label="Пароль"
+        label={COPY.auth.password}
         error={state.fieldErrors.password}
         errorTestID="sign-in-password-error"
         testID="sign-in-password-field"
@@ -134,7 +135,7 @@ export function SignInForm({ mode, onModeChange }: SignInFormProps) {
         <Input
           value={state.password}
           onChangeText={(value) => dispatch({ type: 'password-changed', value })}
-          placeholder="Пароль"
+          placeholder={COPY.auth.passwordPlaceholder}
           secureTextEntry
           autoCapitalize="none"
           autoComplete={PASSWORD_AUTOCOMPLETE}
@@ -144,7 +145,7 @@ export function SignInForm({ mode, onModeChange }: SignInFormProps) {
           returnKeyType="go"
           onSubmitEditing={primary}
           testID="sign-in-password"
-          accessibilityLabel="Пароль"
+          accessibilityLabel={COPY.auth.password}
         />
       </Field>
 

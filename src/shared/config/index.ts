@@ -1,4 +1,5 @@
 export { APP_NAME, APP_SLUG, APP_VERSION } from './app';
+export { COPY, type Copy } from './copy';
 export {
   CONTENT_BUDGET_BYTES,
   CONTENT_BUDGET_MAX_WITHOUT_MEASUREMENT_BYTES,

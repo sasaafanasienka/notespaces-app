@@ -12,6 +12,7 @@ import {
   type TailCountersView,
 } from '@/shared/lib/content';
 import { openAppDatabase } from '@/shared/lib/storage';
+import { COPY } from '@/shared/config';
 import { Box, Button, Screen, Text } from '@/shared/ui';
 
 /**
@@ -58,30 +59,26 @@ const DEV_CONTENT_ROUTE_ENABLED =
 
 function formatSnapshot(snapshot: PrefetchDiagnosticsSnapshot): readonly string[] {
   return [
-    `Запросов: ${snapshot.requests}`,
+    COPY.dev.requests(snapshot.requests),
     `304: ${snapshot.notModified}`,
-    `Применено (200): ${snapshot.applied}`,
-    `Недоступно: ${snapshot.unavailable}`,
-    `Отвергнуто: ${snapshot.rejected}`,
-    `Отказов: ${snapshot.failed}`,
-    `Прервано: ${snapshot.aborted}`,
-    `Байт скачано: ${snapshot.downloadedBytes}`,
-    `Окно: ${snapshot.windowSize}`,
-    `В полёте: ${snapshot.inFlight} (максимум ${snapshot.maxInFlight})`,
-    `Бюджет сессии: ${snapshot.sessionBytes} / ${snapshot.sessionBudgetBytes}`,
-    `Пауза: ${snapshot.paused ? 'да' : 'нет'}`,
-    `Остановка: ${snapshot.stoppedReason ?? '—'}`,
+    COPY.dev.applied(snapshot.applied),
+    COPY.dev.unavailable(snapshot.unavailable),
+    COPY.dev.rejected(snapshot.rejected),
+    COPY.dev.failed(snapshot.failed),
+    COPY.dev.aborted(snapshot.aborted),
+    COPY.dev.downloaded(snapshot.downloadedBytes),
+    COPY.dev.window(snapshot.windowSize),
+    COPY.dev.inFlight(snapshot.inFlight, snapshot.maxInFlight),
+    COPY.dev.sessionBudget(snapshot.sessionBytes, snapshot.sessionBudgetBytes),
+    COPY.dev.paused(snapshot.paused),
+    COPY.dev.stopped(snapshot.stoppedReason),
     // Панель бюджета устройства (E2-S6, AC9): те же числа, что попадают в
     // `measurements.md`, только с устройства.
-    `Занято контентом: ${snapshot.contentBytes} байт`,
-    `Снапшотов: ${snapshot.snapshotRows}`,
-    `Бюджет устройства: ${snapshot.contentBudgetBytes} байт`,
-    `Последнее вытеснение: ${
-      snapshot.lastEvictedNotes === null
-        ? 'не выполнялось'
-        : `${snapshot.lastEvictedNotes} заметок`
-    }`,
-    `Бюджет исчерпан: ${snapshot.budgetExhausted ? 'да (prefetch стоит)' : 'нет'}`,
+    COPY.dev.contentBytes(snapshot.contentBytes),
+    COPY.dev.snapshots(snapshot.snapshotRows),
+    COPY.dev.deviceBudget(snapshot.contentBudgetBytes),
+    COPY.dev.lastEviction(snapshot.lastEvictedNotes),
+    COPY.dev.exhausted(snapshot.budgetExhausted),
   ];
 }
 
@@ -134,23 +131,19 @@ function TailCountersPanel() {
 
   return (
     <Box gap="sm" testID="dev-content-tail">
-      <Text variant="subtitle">Хвост открытой заметки</Text>
+      <Text variant="subtitle">{COPY.dev.tailTitle}</Text>
       {tail.kind === 'no-open-note' ? (
         <Text variant="caption" tone="muted" testID="dev-content-tail-empty">
-          Открытой заметки нет — считать нечего.
+          {COPY.dev.tailEmpty}
         </Text>
       ) : tail.kind === 'error' ? (
         <Text variant="caption" tone="danger" testID="dev-content-tail-error">
-          Не удалось прочитать счётчики хвоста.
+          {COPY.dev.tailError}
         </Text>
       ) : (
         <Box gap="sm">
-          <Text testID="dev-content-tail-rows">
-            {`Строк в хвосте открытой заметки: ${tail.rowsText}`}
-          </Text>
-          <Text testID="dev-content-tail-bytes">
-            {`Байт в хвосте открытой заметки: ${tail.bytesText}`}
-          </Text>
+          <Text testID="dev-content-tail-rows">{COPY.dev.tailRows(tail.rowsText)}</Text>
+          <Text testID="dev-content-tail-bytes">{COPY.dev.tailBytes(tail.bytesText)}</Text>
         </Box>
       )}
     </Box>
@@ -179,10 +172,9 @@ function DevContentContent() {
     <Screen>
       <ScrollView className="flex-1">
         <Box padding="md" gap="sm">
-          <Text variant="title">Dev: prefetch и бюджет контента</Text>
+          <Text variant="title">{COPY.dev.title}</Text>
           <Text variant="caption" tone="muted">
-            Счётчики окна, очереди и бюджета устройства. Обновляются раз в секунду; ни контента, ни
-            id заметок здесь нет.
+            {COPY.dev.caption}
           </Text>
           {/* Числа хвоста — первыми: это то, за чем открывают маршрут на release,
               и они не должны уезжать за нижний край экрана. */}
@@ -191,7 +183,7 @@ function DevContentContent() {
             <Text key={line}>{line}</Text>
           ))}
           <Button size="sm" onPress={reset} testID="dev-content-reset">
-            Сбросить счётчики
+            {COPY.dev.reset}
           </Button>
         </Box>
       </ScrollView>

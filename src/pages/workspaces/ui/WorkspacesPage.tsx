@@ -46,6 +46,7 @@ import {
   workspaceCandidates,
   type WorkspaceSelection,
 } from '@/entities/workspace';
+import { COPY } from '@/shared/config';
 import { Box, Button, Input, Screen, Skeleton, Text } from '@/shared/ui';
 
 import {
@@ -162,9 +163,9 @@ export function WorkspacesPage() {
                 router.back();
               }}
               testID={IDS.back}
-              accessibilityLabel="Назад к заметкам"
+              accessibilityLabel={COPY.workspaces.backA11y}
             >
-              Назад
+              {COPY.common.back}
             </Button>
             <Text variant="subtitle">{view.title}</Text>
           </Box>
@@ -187,7 +188,7 @@ export function WorkspacesPage() {
                   // Поле доступно и в `DEGRADED`: недоступна кнопка, а не ввод.
                   editable={view.create.editable}
                   testID={IDS.createName}
-                  accessibilityLabel="Название рабочей области"
+                  accessibilityLabel={COPY.workspaces.nameA11y}
                 />
                 <Box className="flex-row" gap="sm" justify="end">
                   {/* Свернуть форму — единственный способ отказаться от
@@ -196,7 +197,7 @@ export function WorkspacesPage() {
                     size="sm"
                     onPress={closeCreate}
                     testID={IDS.createCancel}
-                    accessibilityLabel="Свернуть форму создания"
+                    accessibilityLabel={COPY.workspaces.collapseCreateA11y}
                   >
                     {TEXTS.createCancel}
                   </Button>
@@ -205,7 +206,7 @@ export function WorkspacesPage() {
                     onPress={submit}
                     isDisabled={!view.create.canSubmit}
                     testID={IDS.createSubmit}
-                    accessibilityLabel="Создать рабочую область"
+                    accessibilityLabel={COPY.workspaces.createA11y}
                   >
                     {view.create.submitLabel}
                   </Button>
@@ -229,7 +230,7 @@ export function WorkspacesPage() {
                         size="sm"
                         onPress={retryCreate}
                         testID={IDS.createRetry}
-                        accessibilityLabel="Повторить создание"
+                        accessibilityLabel={COPY.workspaces.retryCreateA11y}
                       >
                         {TEXTS.createRetry}
                       </Button>
@@ -243,7 +244,7 @@ export function WorkspacesPage() {
                   size="sm"
                   onPress={openCreate}
                   testID={IDS.createOpen}
-                  accessibilityLabel="Новая рабочая область"
+                  accessibilityLabel={COPY.workspaces.newA11y}
                 >
                   {TEXTS.createOpen}
                 </Button>
@@ -284,7 +285,7 @@ export function WorkspacesPage() {
                   size="sm"
                   onPress={list.reload}
                   testID={IDS.errorRetry}
-                  accessibilityLabel="Прочитать список ещё раз"
+                  accessibilityLabel={COPY.workspaces.readListA11y}
                 >
                   {TEXTS.listErrorRetry}
                 </Button>
@@ -303,7 +304,9 @@ export function WorkspacesPage() {
               {/* Счётчики, а не «сколько всего на сервере»: их считает модель
                   строк, поэтому личная область не теряется среди общих (AC8). */}
               <Text variant="caption" tone="muted">
-                {`${TEXTS.personalCountLabel}: ${view.personalCount} · ${TEXTS.sharedCountLabel}: ${view.sharedCount}`}
+                {`${TEXTS.personalCount(view.personalCount)} · ${TEXTS.sharedCount(
+                  view.sharedCount,
+                )}`}
               </Text>
               {view.rows.map((row) => {
                 // Локальная константа, а не свойство в замыкании: разметка не
@@ -355,7 +358,7 @@ export function WorkspacesPage() {
                             activate(target);
                           }}
                           testID={row.activateTestID ?? undefined}
-                          accessibilityLabel="Сделать область активной"
+                          accessibilityLabel={COPY.workspaces.activateA11y}
                         >
                           {row.activateLabel ?? TEXTS.activate}
                         </Button>
@@ -373,7 +376,7 @@ export function WorkspacesPage() {
                             router.push(`/workspace/${row.id}`);
                           }}
                           testID={row.settingsTestID}
-                          accessibilityLabel="Настройки рабочей области"
+                          accessibilityLabel={COPY.workspaces.settingsA11y}
                         >
                           {row.settingsLabel}
                         </Button>

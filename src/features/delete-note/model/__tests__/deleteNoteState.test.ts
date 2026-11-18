@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Ядро удаления и корзины (E6-S8, AC3–AC6; AD-31, AD-38, AD-46).
  *
  * Проверяются чистые решения: срок очистки берётся из `raw_json` и только
@@ -9,6 +9,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { NoteProjection } from '@/entities/note';
+import { COPY } from '@/shared/config';
 
 import {
   describeLifecycleFailure,
@@ -43,7 +44,9 @@ describe('purgeAfter: показывается, а не вычисляется (
   });
 
   it('форматирует дату без своей константы окна', () => {
-    expect(formatPurgeAfter(PURGE_AFTER, () => '14 дек. 2026')).toBe('до 14 дек. 2026');
+    expect(formatPurgeAfter(PURGE_AFTER, () => '14 дек. 2026')).toBe(
+      COPY.notes.purgeUntil('14 дек. 2026'),
+    );
     expect(formatPurgeAfter(null, () => 'дата')).toBeNull();
     expect(formatPurgeAfter('вчера', () => 'дата')).toBeNull();
   });
@@ -51,7 +54,7 @@ describe('purgeAfter: показывается, а не вычисляется (
   it('не решает формат сама: дата приходит от страницы (AD-47)', () => {
     const formatDate = vi.fn(() => 'дата');
 
-    expect(formatPurgeAfter(PURGE_AFTER, formatDate)).toBe('до дата');
+    expect(formatPurgeAfter(PURGE_AFTER, formatDate)).toBe(COPY.notes.purgeUntil('дата'));
     expect(formatDate).toHaveBeenCalledWith(PURGE_AFTER);
   });
 });
@@ -62,10 +65,10 @@ describe('trashItemView (AC3, AC5, AC6)', () => {
 
     expect(view).toEqual({
       noteId: projection().id,
-      purgeAfterLabel: 'до 14 дек. 2026',
+      purgeAfterLabel: COPY.notes.purgeUntil('14 дек. 2026'),
       canRestore: true,
       canPurge: true,
-      actionLabel: 'Восстановить',
+      actionLabel: COPY.notes.restoreAction,
     });
   });
 
@@ -82,7 +85,7 @@ describe('trashItemView (AC3, AC5, AC6)', () => {
 
     expect(purging.canRestore).toBe(false);
     expect(purging.canPurge).toBe(false);
-    expect(purging.actionLabel).toBe('Удаляется');
+    expect(purging.actionLabel).toBe(COPY.notes.purgingAction);
     expect(purged.canRestore).toBe(false);
     expect(purged.canPurge).toBe(false);
     expect(purged.actionLabel).toBe('');
@@ -110,7 +113,7 @@ describe('describeLifecycleFailure (AC4; AD-31, AD-38)', () => {
       kind: 'unsupported',
       refreshVersion: false,
     });
-    expect(describeLifecycleFailure(null).text).toBe('Действие не выполнено.');
+    expect(describeLifecycleFailure(null).text).toBe(COPY.notes.actionFailed);
     expect(describeLifecycleFailure('VALIDATION_FAILED').text).toContain('VALIDATION_FAILED');
   });
 });

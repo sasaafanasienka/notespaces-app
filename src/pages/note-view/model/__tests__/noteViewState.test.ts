@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import type { NoteSessionPhase, NoteSessionUnavailableReason } from '@/entities/note';
 import type { SessionState } from '@/entities/session';
 import type { RealtimeConnectionStatus } from '@/entities/note';
+import { COPY } from '@/shared/config';
 
 import { PROTOCOL_LIMITS } from '../../../../protocol/limits';
 
@@ -384,10 +385,10 @@ describe('resolveNoteView: подписи и testID (AC5)', () => {
     expect(Object.keys(NOTE_CONNECTION_TEST_IDS)).toHaveLength(4);
 
     expect(NOTE_CONNECTION_LABELS).toEqual({
-      connected: 'Подключено',
-      reconnecting: 'Переподключение…',
-      offline: 'Нет связи',
-      'read-only': 'Только чтение',
+      connected: COPY.noteView.connection.connected,
+      reconnecting: COPY.noteView.connection.reconnecting,
+      offline: COPY.noteView.connection.offline,
+      'read-only': COPY.noteView.connection.readOnly,
     });
     expect(NOTE_CONNECTION_TEST_IDS).toEqual({
       connected: 'note-connection-connected',
@@ -440,12 +441,12 @@ describe('resolveNoteView: предел документа (E3H-S3, AC2)', () =>
     const view = resolveNoteView(input({ documentLimit: limit }));
 
     expect(view.documentLimitText).toContain(formatByteCount(PROTOCOL_LIMITS.maxEncodedDocumentBytes));
-    expect(view.documentLimitText).toContain('байт');
+    expect(view.documentLimitText).toContain('byte');
     // КиБ — производное от того же числа, а не отдельная константа.
     expect(view.documentLimitText).toContain(
-      `${String(Math.round(PROTOCOL_LIMITS.maxEncodedDocumentBytes / 1024))} КиБ`,
+      `${String(Math.round(PROTOCOL_LIMITS.maxEncodedDocumentBytes / 1024))} KiB`,
     );
-    expect(view.documentLimitText).toContain('Правка не принята');
+    expect(view.documentLimitText).toContain('Edit not applied');
   });
 
   it('пустое форматирование разрядов: 524288 → «524 288»', () => {
@@ -499,7 +500,7 @@ describe('resolveNoteView: read-only по схеме (E4-S4, AC1; UX-DR3)', () =
   it('текст берётся из существующего словаря причин, а не пишется заново', () => {
     const view = resolveNoteView(input({ readOnlyReason: 'SCHEMA_UNSUPPORTED' }));
 
-    expect(view.readOnlyText).toBe('схема документа не поддерживается этой сборкой');
+    expect(view.readOnlyText).toBe(COPY.noteView.unavailable.schemaUnsupported);
     // Тот же словарь, что и у `unavailable`: второй текст не появился.
     expect(describeUnavailableReason('SCHEMA_UNSUPPORTED')).toBe(view.readOnlyText);
   });

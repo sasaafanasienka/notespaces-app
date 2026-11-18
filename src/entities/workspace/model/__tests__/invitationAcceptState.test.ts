@@ -10,6 +10,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ApiError, type Workspace } from '@/shared/api';
+import { COPY } from '@/shared/config';
 
 import {
   blockedAcceptFailure,
@@ -88,7 +89,7 @@ describe('фазы экрана (AC2–AC4)', () => {
       workspaceId: WORKSPACE_ID,
       name: 'Дача',
       role: 'MEMBER',
-      roleLabel: 'Участник',
+      roleLabel: COPY.workspaces.member,
       roleSupported: true,
     });
     expect(state.canSubmit).toBe(false);
@@ -239,8 +240,8 @@ describe('классификация отказов (AC4; AD-38)', () => {
 
 describe('роль как UX (AC3; AD-11, AD-38)', () => {
   it('знакомые роли подписаны, значение не переписано', () => {
-    expect(invitationRoleLabel('OWNER')).toBe('Владелец');
-    expect(invitationRoleLabel('MEMBER')).toBe('Участник');
+    expect(invitationRoleLabel('OWNER')).toBe(COPY.workspaces.owner);
+    expect(invitationRoleLabel('MEMBER')).toBe(COPY.workspaces.member);
     expect(isKnownInvitationRole('OWNER')).toBe(true);
     expect(isKnownInvitationRole('MEMBER')).toBe(true);
   });

@@ -12,6 +12,7 @@
  * сам движок идемпотентен по `noteId`.
  */
 
+import { COPY } from '@/shared/config';
 import { openAppDatabase, type SqlDriver } from '@/shared/lib/storage';
 import { createNote, type CreateNoteResult } from '@/shared/lib/sync';
 
@@ -166,7 +167,7 @@ export function describeCreateNoteFailure(error: unknown): string {
     return error.message;
   }
 
-  return 'Не удалось создать заметку';
+  return COPY.notes.createFailed;
 }
 
 /**

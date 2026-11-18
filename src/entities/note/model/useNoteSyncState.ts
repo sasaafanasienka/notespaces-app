@@ -20,6 +20,7 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 
 import type { ProblemCodeValue } from '@/shared/api';
+import { COPY } from '@/shared/config';
 import { openAppDatabase } from '@/shared/lib/storage';
 import {
   readEntitySyncStates,
@@ -82,7 +83,7 @@ export interface NoteSyncController {
 function toErrorMessage(error: unknown): string {
   return error instanceof Error && error.message.length > 0
     ? error.message
-    : 'Не удалось прочитать состояние синхронизации';
+    : COPY.errors.notesSyncRead;
 }
 
 /**

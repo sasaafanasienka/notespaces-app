@@ -9,6 +9,7 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { COPY } from '@/shared/config';
 import type { OccurrenceRecord } from '@/shared/lib/storage';
 import type { EntitySyncState, OccurrenceIntent } from '@/shared/lib/sync';
 
@@ -152,8 +153,8 @@ describe('состояния календаря (AC6)', () => {
 
 describe('describeOccurrenceStatus: известное переводится, неизвестное — нет (AD-38)', () => {
   it('знает ACTIVE и SKIPPED', () => {
-    expect(describeOccurrenceStatus('ACTIVE')).toBe('Активна');
-    expect(describeOccurrenceStatus('SKIPPED')).toBe('Пропущена');
+    expect(describeOccurrenceStatus('ACTIVE')).toBe(COPY.schedule.occurrence.status.active);
+    expect(describeOccurrenceStatus('SKIPPED')).toBe(COPY.schedule.occurrence.status.skipped);
   });
 
   it('неизвестное значение показывает как есть', () => {

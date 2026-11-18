@@ -108,7 +108,7 @@ describe('app/dev-content.tsx: включение только флагом сб
 
   it('says there is nothing to count when no note is open (AC3)', () => {
     expect(source).toContain('testID="dev-content-tail-empty"');
-    expect(source.toLowerCase()).toContain('считать нечего');
+    expect(source).toContain('COPY.dev.tailEmpty');
     expect(source).toContain('getContentBudgetState().openNoteId');
   });
 

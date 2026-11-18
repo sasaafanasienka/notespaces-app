@@ -31,6 +31,7 @@ import {
   type NoteMetadata,
   type Workspace,
 } from '../../api';
+import { COPY } from '../../config';
 import { upsertMany, type Db, type NoteInput, type SqlDriver } from '../storage';
 
 /**
@@ -213,7 +214,7 @@ export const INITIAL_PROJECTION_SNAPSHOT: ProjectionSnapshot = {
 };
 
 /** Текст отказа по умолчанию: пустая строка в состоянии ошибки запрещена. */
-const UNKNOWN_ERROR = 'Не удалось обновить заметки';
+const UNKNOWN_ERROR = COPY.errors.notesRefresh;
 
 /**
  * Выбирает личный workspace из страницы `GET /workspaces` (AC1).

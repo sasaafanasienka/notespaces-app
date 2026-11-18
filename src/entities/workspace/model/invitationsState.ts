@@ -38,6 +38,7 @@ import {
   isRetryableStatus,
   type Invitation,
 } from '@/shared/api';
+import { COPY } from '@/shared/config';
 import { createUlid } from '@/shared/lib/core';
 
 import {
@@ -110,23 +111,20 @@ export interface WorkspaceInvitationsFailure {
  */
 export const WORKSPACE_INVITATIONS_REASONS = {
   /** AC1: форма не прошла проверку контракта — запрос не отправлялся. */
-  emptyEmail: 'Введите email, на который нужно отправить приглашение.',
-  tooLongEmail: `Email длиннее ${INVITATION_EMAIL_MAX_LENGTH} символов — сократите его.`,
-  notAsciiEmail:
-    'Email должен состоять из печатных ASCII-символов без пробелов и не-латинских букв.',
-  atCountEmail: 'В email должен быть ровно один символ @.',
+  emptyEmail: COPY.workspaces.invitations.emptyEmail,
+  tooLongEmail: COPY.workspaces.invitations.tooLongEmail(INVITATION_EMAIL_MAX_LENGTH),
+  notAsciiEmail: COPY.workspaces.invitations.notAsciiEmail,
+  atCountEmail: COPY.workspaces.invitations.atCountEmail,
   /** AD-48: сессия не позволяет онлайн-мутацию. */
-  needsNetwork: 'Нужно соединение с сервером — действие не отправлено.',
+  needsNetwork: COPY.workspaces.invitations.needsNetwork,
   /** AC4: сага уже идёт, сервер отвечает `409`. */
-  deletionInProgress:
-    'Рабочая область удаляется — приглашения изменить нельзя (409 WORKSPACE_DELETION_IN_PROGRESS).',
+  deletionInProgress: COPY.workspaces.invitations.deletionInProgress,
   /** AC5: `403` на чтении — это не «приглашений нет» (AD-11). */
-  forbidden:
-    'Сервер отказал в доступе к приглашениям: список приглашений доступен только владельцу рабочей области.',
+  forbidden: COPY.workspaces.invitations.forbidden,
   /** AC6: у принятого, отозванного и истёкшего приглашения отзывать нечего. */
-  notPending: 'Отозвать можно только ожидающее приглашение.',
+  notPending: COPY.workspaces.invitations.notPending,
   /** AC5: `items: []` — «нет приглашений», а не отказ. */
-  empty: 'Ожидающих приглашений нет.',
+  empty: COPY.workspaces.invitations.empty,
 } as const;
 
 /**
@@ -136,17 +134,16 @@ export const WORKSPACE_INVITATIONS_REASONS = {
  * отдельной строкой, иначе один и тот же код печатался бы дважды.
  */
 const FAILURE_TEXTS = {
-  network: 'Нужно соединение с сервером — приглашения не прочитаны.',
-  forbidden: 'Сервер отказал в доступе к приглашениям.',
-  notFound: 'Рабочей области или приглашения больше нет — список перечитан.',
-  conflict: 'Список приглашений изменился — обновите его и повторите действие.',
-  deletionInProgress: 'Идёт удаление рабочей области — приглашения изменить нельзя.',
-  idempotencyReused:
-    'Сервер уже видел этот ключ идемпотентности с другим телом — повтор с тем же ключом не поможет.',
-  validation: 'Сервер не принял email: он не соответствует правилам контракта.',
-  invalidResponse: 'Ответ сервера не соответствует контракту.',
-  aborted: 'Запрос отменён.',
-  unknown: 'Не удалось выполнить операцию с приглашениями.',
+  network: COPY.workspaces.invitations.network,
+  forbidden: COPY.workspaces.invitations.forbidden,
+  notFound: COPY.workspaces.invitations.notFound,
+  conflict: COPY.workspaces.invitations.conflict,
+  deletionInProgress: COPY.workspaces.invitations.deletionInProgress,
+  idempotencyReused: COPY.workspaces.invitations.idempotencyReused,
+  validation: COPY.workspaces.invitations.validation,
+  invalidResponse: COPY.workspaces.invitations.invalidResponse,
+  aborted: COPY.workspaces.invitations.aborted,
+  unknown: COPY.workspaces.invitations.unknown,
 } as const;
 
 /** Готовый отказ по строке — чтобы тексты не собирались в разметке. */
@@ -302,16 +299,16 @@ function isKnownStatus(status: string): status is WorkspaceInvitationStatus {
 }
 
 /**
- * Подпись статуса: знакомые значения — по-русски, незнакомое — как есть (AC5).
+ * Подпись статуса: знакомые значения — по-английски, незнакомое — как есть (AC5).
  *
  * Значение не переписывается: `status` остаётся строкой контракта, а подпись —
  * только человекочитаемое представление того же значения (AD-38).
  */
 export function invitationStatusLabel(status: string): string {
-  if (status === 'PENDING') return 'Ожидает';
-  if (status === 'ACCEPTED') return 'Принято';
-  if (status === 'REVOKED') return 'Отозвано';
-  if (status === 'EXPIRED') return 'Истекло';
+  if (status === 'PENDING') return COPY.workspaces.invitations.status.pending;
+  if (status === 'ACCEPTED') return COPY.workspaces.invitations.status.accepted;
+  if (status === 'REVOKED') return COPY.workspaces.invitations.status.revoked;
+  if (status === 'EXPIRED') return COPY.workspaces.invitations.status.expired;
 
   return status;
 }

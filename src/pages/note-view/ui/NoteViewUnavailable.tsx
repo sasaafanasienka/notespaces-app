@@ -8,6 +8,7 @@
  * (AD-55).
  */
 
+import { COPY } from '@/shared/config';
 import { Box, Text } from '@/shared/ui';
 
 export type NoteViewUnavailableProps = {
@@ -20,7 +21,7 @@ export function NoteViewUnavailable({ reason }: NoteViewUnavailableProps) {
   return (
     <Box padding="lg" gap="sm" align="center" testID="note-view-unavailable">
       <Text variant="subtitle" align="center">
-        Контент не загружен
+        {COPY.noteView.unavailableTitle}
       </Text>
       <Text variant="body" tone="muted" align="center" testID="note-view-unavailable-reason">
         {reason}

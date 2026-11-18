@@ -26,6 +26,8 @@
  * `SHARED` с ролью `MEMBER` — там, где в области можно работать (AC6).
  */
 
+import { COPY } from '@/shared/config';
+
 import type {
   ActiveWorkspace,
   WorkspaceCreateView,
@@ -119,54 +121,46 @@ export const WORKSPACES_SCREEN_REQUIRED_TEST_IDS = [
  * текстах нет (AD-39).
  */
 export const WORKSPACES_SCREEN_TEXTS = {
-  title: 'Рабочие области',
-  personalLabel: 'Личная',
-  sharedLabel: 'Общая',
-  ownerLabel: 'Владелец',
-  memberLabel: 'Участник',
-  createOpen: 'Новая область',
-  createSubmit: 'Создать',
-  createPending: 'Создаём…',
-  createRetry: 'Повторить',
-  createCancel: 'Свернуть',
-  createNameLabel: 'Название',
-  createNamePlaceholder: 'Дача',
-  listErrorTitle: 'Не удалось прочитать рабочие области',
-  listErrorCodeLabel: 'Код',
-  listErrorRetry: 'Повторить',
-  personalCountLabel: 'Личных',
-  sharedCountLabel: 'Общих',
-  emptyTitle: 'Рабочих областей нет',
-  emptyText:
-    'Доступных рабочих областей нет. Это состояние, а не ошибка: список появится, ' +
-    'когда сервер вернёт хотя бы одну область.',
-  unsupportedTitle: 'Ответ сервера не поддерживается',
-  unsupportedKind:
-    'Сервер вернул вид рабочей области, которого эта сборка не знает. ' +
-    'Обновление приложения добавит его — угадывать права нельзя.',
-  unsupportedRole:
-    'Сервер вернул роль, которой эта сборка не знает. ' +
-    'Показать действия по догадке значило бы выдать чужие права за свои.',
-  unsupportedLifecycle:
-    'Сервер вернул состояние рабочей области, которого эта сборка не знает. ' +
-    'Удаление и восстановление в таком состоянии не показываются.',
-  needsNetwork: 'Нужно соединение с сервером — создание недоступно.',
+  title: COPY.workspaces.title,
+  personalLabel: COPY.workspaces.personal,
+  sharedLabel: COPY.workspaces.shared,
+  ownerLabel: COPY.workspaces.owner,
+  memberLabel: COPY.workspaces.member,
+  createOpen: COPY.workspaces.createOpen,
+  createSubmit: COPY.workspaces.create,
+  createPending: COPY.workspaces.creating,
+  createRetry: COPY.workspaces.createRetry,
+  createCancel: COPY.workspaces.createCancel,
+  createNameLabel: COPY.workspaces.nameLabel,
+  createNamePlaceholder: COPY.workspaces.namePlaceholder,
+  listErrorTitle: COPY.workspaces.listErrorTitle,
+  listErrorCodeLabel: COPY.workspaces.settings.errorCodeLabel,
+  listErrorRetry: COPY.common.retry,
+  personalCount: COPY.workspaces.personalCount,
+  sharedCount: COPY.workspaces.sharedCount,
+  emptyTitle: COPY.workspaces.emptyTitle,
+  emptyText: COPY.workspaces.emptyText,
+  unsupportedTitle: COPY.workspaces.unsupportedTitle,
+  unsupportedKind: COPY.workspaces.unsupportedKind,
+  unsupportedRole: COPY.workspaces.unsupportedRole,
+  unsupportedLifecycle: COPY.workspaces.unsupportedLifecycle,
+  needsNetwork: COPY.workspaces.needsNetwork,
   /**
    * Подпись входа в настройки (E8-S2).
    *
    * Только для общей области: у личной нет ни удаления, ни восстановления, и
    * экран с одними пустыми действиями был бы обещанием, которого нет (AD-10).
    */
-  settingsOpen: 'Настройки',
+  settingsOpen: COPY.workspaces.settingsOpen,
   /**
    * Пометка активной области (E8-S6, AC1, AC7).
    *
    * Слово, а не цвет и не галочка: активность — состояние чтения, и оно обязано
    * читаться без визуального сравнения оттенков.
    */
-  activeBadge: 'Активная',
+  activeBadge: COPY.workspaces.activeBadge,
   /** Подпись действия «сделать активным» (E8-S6, AC7). */
-  activate: 'Сделать активной',
+  activate: COPY.workspaces.activate,
 } as const;
 
 /** Что именно показывает экран. */

@@ -24,6 +24,8 @@
  * заново: срез `widgets` не импортирует движки (AD-50), а расхождение поймает
  * `tsc` на странице, которая передаёт снимок.
  */
+import { COPY } from '@/shared/config';
+
 export type ConflictSheetBlockedReason =
   | 'CREATE_NOTE'
   | 'NOT_PARKED'
@@ -85,19 +87,16 @@ export function conflictFieldTestId(index: number): string {
  * — машинный код контракта (AD-38).
  */
 export const CONFLICT_SHEET_TEXTS = {
-  title: 'Изменение не сохранено',
-  subtitle:
-    'Заметку изменили на другом устройстве. Своё намерение можно повторить поверх актуальной версии — чужое изменение при этом не затирается молча.',
-  currentVersion: (version: number): string => `Версия на сервере: ${version}`,
-  currentVersionUnknown: 'Версия на сервере неизвестна',
-  retry: 'Повторить на текущей версии',
-  close: 'Закрыть',
+  title: COPY.notes.conflictSheet.title,
+  subtitle: COPY.notes.conflictSheet.subtitle,
+  currentVersion: COPY.notes.conflictSheet.currentVersion,
+  currentVersionUnknown: COPY.notes.conflictSheet.currentVersionUnknown,
+  retry: COPY.notes.conflictSheet.retry,
+  close: COPY.notes.conflictSheet.close,
   blocked: {
-    CREATE_NOTE:
-      'Создать заметку с этим идентификатором заново нельзя: он уже существует на сервере. Изменение останется не отправленным.',
-    NOT_PARKED: 'Конфликт уже неактуален: команда не ждёт решения.',
-    INVALID_CONFLICT:
-      'Сохранённый ответ сервера о конфликте не разобран, поэтому повторять нечего. Изменение останется не отправленным.',
+    CREATE_NOTE: COPY.notes.conflictSheet.blocked.createNote,
+    NOT_PARKED: COPY.notes.conflictSheet.blocked.notParked,
+    INVALID_CONFLICT: COPY.notes.conflictSheet.blocked.invalidConflict,
   } as const satisfies Readonly<Record<ConflictSheetBlockedReason, string>>,
 } as const;
 

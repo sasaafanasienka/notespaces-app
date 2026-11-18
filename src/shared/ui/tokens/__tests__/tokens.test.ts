@@ -1,4 +1,4 @@
-﻿import { readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
@@ -140,7 +140,7 @@ describe('tokens/tokens.json', () => {
   });
 
   it('фиксирует временность палитры и маппинга в _meta.todo (AC1, UX-DR1)', () => {
-    expect(tokensFile._meta.todo).toMatch(/временн/i);
+    expect(tokensFile._meta.todo).toMatch(/temporary/i);
     expect(tokensFile._meta.todo).toMatch(/Figma/);
   });
 });

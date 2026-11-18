@@ -27,6 +27,7 @@
  */
 
 import type { ProblemCodeValue } from '@/shared/api';
+import { COPY } from '@/shared/config';
 import { openAppDatabase, type SqlDriver } from '@/shared/lib/storage';
 import { OCCURRENCE_ERROR_CODES, toggleOccurrenceItem } from '@/shared/lib/sync';
 
@@ -54,12 +55,12 @@ export type ChecklistToggleMode = (typeof CHECKLIST_TOGGLE_MODES)[number];
 
 /** Тексты переключателя: один словарь, а не литералы в JSX (AD-38). */
 export const TOGGLE_CHECKLIST_ITEM_TEXTS = {
-  toggleOn: 'Отметить',
-  toggleOff: 'Снять отметку',
-  document: 'Отметки заметки живут в документе — здесь они не правятся.',
-  noSchedule: 'У заметки нет расписания — отметки хранятся в документе.',
-  unknownItem: 'Пункт не найден в документе — отметка не сохранена.',
-  unsupportedMode: 'Сервер прислал режим вне контракта — отметка недоступна.',
+  toggleOn: COPY.checklist.toggleOn,
+  toggleOff: COPY.checklist.toggleOff,
+  document: COPY.checklist.document,
+  noSchedule: COPY.checklist.noSchedule,
+  unknownItem: COPY.checklist.unknownItem,
+  unsupportedMode: COPY.checklist.unsupportedMode,
 } as const;
 
 /** Вход решения. */

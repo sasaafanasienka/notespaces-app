@@ -7,6 +7,8 @@ import { InputGroup } from 'heroui-native/input-group';
 import { tv, type VariantProps } from 'tailwind-variants';
 import { withUniwind } from 'uniwind';
 
+import { COPY } from '@/shared/config';
+
 /**
  * Input — поле ввода слоя `shared/ui` поверх `heroui-native/input` (AD-52).
  *
@@ -231,7 +233,9 @@ export function Input({
           disabled={disabled}
           hitSlop={12}
           accessibilityRole="button"
-          accessibilityLabel={revealed ? 'Скрыть пароль' : 'Показать пароль'}
+          accessibilityLabel={
+            revealed ? COPY.common.hidePassword : COPY.common.showPassword
+          }
           testID={testID === undefined ? undefined : `${testID}-reveal`}
         >
           <StyledIonicons

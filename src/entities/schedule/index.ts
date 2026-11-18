@@ -74,7 +74,7 @@ export {
   describeRecurrence,
   describeSchedule,
   formatCalendarDate,
-  pluralRu,
+  pluralEn,
   type ScheduleDescriptionInput,
 } from './model/scheduleSummary';
 

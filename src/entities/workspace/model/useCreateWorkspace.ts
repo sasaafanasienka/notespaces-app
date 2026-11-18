@@ -27,6 +27,7 @@ import {
   type CreateWorkspaceResult,
   type HttpTransport,
 } from '@/shared/api';
+import { COPY } from '@/shared/config';
 import { createUlid } from '@/shared/lib/core';
 
 import { createWorkspaceOperations, type WorkspaceSessionAuth } from './workspaceApi';
@@ -165,8 +166,7 @@ interface CreateFailure {
 }
 
 /** Текст отказа по умолчанию: пустая строка в состоянии отказа запрещена. */
-const UNKNOWN_CREATE_FAILURE_TEXT =
-  'Не удалось создать рабочую область — повторите попытку.';
+const UNKNOWN_CREATE_FAILURE_TEXT = COPY.workspaces.createFailure.unknown;
 
 /**
  * Превращает отказ в типизированное состояние (AC3, AC4, AD-38).
@@ -178,13 +178,17 @@ const UNKNOWN_CREATE_FAILURE_TEXT =
 function describeCreateFailure(error: unknown): CreateFailure {
   if (error instanceof ApiError) {
     if (error.kind === 'aborted') {
-      return { code: 'INVALID_REQUEST', text: 'Создание отменено.', repeatable: false };
+      return {
+        code: 'INVALID_REQUEST',
+        text: COPY.workspaces.createFailure.aborted,
+        repeatable: false,
+      };
     }
 
     if (error.kind === 'network') {
       return {
         code: 'NETWORK',
-        text: 'Нужно соединение с сервером — рабочая область не создана.',
+        text: COPY.workspaces.createFailure.network,
         repeatable: true,
       };
     }
@@ -195,26 +199,39 @@ function describeCreateFailure(error: unknown): CreateFailure {
       case 'IDEMPOTENCY_KEY_REUSED':
         return {
           code,
-          text:
-            'Сервер уже видел этот ключ идемпотентности с другим телом. ' +
-            'Повтор с тем же ключом не поможет — начните создание заново.',
+          text: COPY.workspaces.createFailure.idempotencyReused,
           repeatable: false,
         };
       case 'VALIDATION_FAILED':
         return {
           code,
-          text: `Имя не принято сервером: нужно от ${WORKSPACE_NAME_MIN_LENGTH} до ${WORKSPACE_NAME_MAX_LENGTH} символов.`,
+          text: COPY.workspaces.createFailure.validation(
+            WORKSPACE_NAME_MIN_LENGTH,
+            WORKSPACE_NAME_MAX_LENGTH,
+          ),
           repeatable: false,
         };
       case 'FORBIDDEN':
-        return { code, text: 'Недостаточно прав для создания рабочей области.', repeatable: false };
+        return {
+          code,
+          text: COPY.workspaces.createFailure.forbidden,
+          repeatable: false,
+        };
       case 'RATE_LIMITED':
       case 'SERVICE_UNAVAILABLE':
-        return { code, text: `Сервер перегружен (${code}) — повторите.`, repeatable: true };
+        return {
+          code,
+          text: COPY.workspaces.createFailure.overloaded(code),
+          repeatable: true,
+        };
       default:
         // Неизвестный код не повторяем: `AD-38` требует не маппить незнакомое в
         // «повторим», а показать его как есть.
-        return { code, text: `Сервер отказал: ${code}.`, repeatable: false };
+        return {
+          code,
+          text: COPY.workspaces.createFailure.serverRejected(code),
+          repeatable: false,
+        };
     }
   }
 
@@ -355,8 +372,8 @@ export function createWorkspaceCreateController(
           code: issue === 'empty' ? 'NAME_EMPTY' : 'NAME_TOO_LONG',
           text:
             issue === 'empty'
-              ? 'Введите имя рабочей области.'
-              : `Имя длиннее ${WORKSPACE_NAME_MAX_LENGTH} символов — сократите его.`,
+              ? COPY.workspaces.nameIssue.empty
+              : COPY.workspaces.nameIssue.tooLong(WORKSPACE_NAME_MAX_LENGTH),
           repeatable: false,
         });
 

@@ -460,7 +460,7 @@ describe('токена и ссылки нет (AC7)', () => {
     const view = invitationsSectionState({ invitations: invitationsState(), online: true });
 
     expect(view.noLinkNote).toBe(TEXTS.invitationNoLinkNote);
-    expect(view.noLinkNote).toContain('не возвращает');
+    expect(view.noLinkNote).toContain('does not return');
   });
 
   it('обязательный минимум словаря вырос на двенадцать идентификаторов E8-S4', () => {

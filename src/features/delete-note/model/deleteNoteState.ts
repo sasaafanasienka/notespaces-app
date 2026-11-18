@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Чистое ядро удаления, восстановления и очистки (E6-S8, AC3–AC6; AD-46).
  *
  * Рендерера в стеке нет, поэтому все решения корзины — «показывать ли
@@ -9,6 +9,7 @@
  */
 
 import type { NoteProjection } from '@/entities/note';
+import { COPY } from '@/shared/config';
 import { openAppDatabase } from '@/shared/lib/storage';
 import {
   classifyNoteCommandFailure,
@@ -25,16 +26,16 @@ import {
  * второй набор идентификаторов в срезе разошёлся бы с тем, что проверяет
  * статический страж (AC6).
  */
-export const PURGE_ACTION_LABEL = 'Удалить навсегда';
+export const PURGE_ACTION_LABEL = COPY.notes.purgeAction;
 
 /** Подпись «восстановить» для строки корзины. */
-export const RESTORE_ACTION_LABEL = 'Восстановить';
+export const RESTORE_ACTION_LABEL = COPY.notes.restoreAction;
 
 /** Текст «уже удаляется»: у `PURGING` действий нет (AC5). */
-export const PURGING_ACTION_LABEL = 'Удаляется';
+export const PURGING_ACTION_LABEL = COPY.notes.purgingAction;
 
 /**
- * `purgeAfter` → дата в локали `ru` (AC3, AC6).
+ * `purgeAfter` → дата в локали `en-US` (AC3, AC6).
  *
  * `null` — поля нет или он не разбирается: показывать «дата неизвестна» в
  * корзине значит обещать срок, которого сервер не называл. Пустой строки не
@@ -52,7 +53,7 @@ export function formatPurgeAfter(
 
   // Форматтер приходит от страницы: `entities/note` — владелец формата даты
   // строки списка (AD-47), и второе форматирование разошлось бы с плейсхолдером.
-  return `до ${formatDate(purgeAfter)}`;
+  return COPY.notes.purgeUntil(formatDate(purgeAfter));
 }
 
 /**
@@ -144,20 +145,22 @@ export function describeLifecycleFailure(code: string | null): NoteLifecycleFail
     case 'conflict':
       return {
         kind: 'conflict',
-        text: 'Заметка изменилась на сервере — повторите действие.',
+        text: COPY.notes.noteChangedOnServer,
         refreshVersion: true,
       };
     case 'gone':
       return {
         kind: 'gone',
-        text: 'Заметка удалена на сервере — локальные данные очищены.',
+        text: COPY.notes.noteDeletedOnServer,
         refreshVersion: false,
       };
     case 'unsupported':
       return {
         kind: 'unsupported',
         text:
-          code === null ? 'Действие не выполнено.' : `Действие не выполнено · ${code}`,
+          code === null
+            ? COPY.notes.actionFailed
+            : COPY.notes.actionFailedWithCode(code),
         refreshVersion: false,
       };
   }

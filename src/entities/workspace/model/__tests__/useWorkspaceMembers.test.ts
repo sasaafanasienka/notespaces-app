@@ -14,6 +14,8 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { COPY } from '@/shared/config';
+
 import {
   createWorkspaceMemberOperations,
   type WorkspaceSessionAuth,
@@ -296,7 +298,7 @@ describe('удаление участника (AC3, AC4)', () => {
 
     expect(transport.requests).toHaveLength(1);
     expect(controller.getView().failure?.kind).toBe('blocked');
-    expect(controller.getView().failure?.text).toContain('не может убрать себя');
+    expect(controller.getView().failure?.text).toContain(COPY.workspaces.members.self);
   });
 
   it('чужой строки в подтверждённом списке нет — запроса нет (AC3)', async () => {
@@ -392,7 +394,9 @@ describe('удаление участника (AC3, AC4)', () => {
     expect(
       transport.requests.filter((request) => request.method === 'DELETE'),
     ).toHaveLength(1);
-    expect(controller.getView().failure?.text).toContain('удаляется');
+    expect(controller.getView().failure?.text).toContain(
+      COPY.workspaces.members.deletionInProgress,
+    );
   });
 
   it('503: отказ с ручным повтором и без автоматического повтора (AC4)', async () => {

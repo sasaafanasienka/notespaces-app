@@ -18,6 +18,7 @@
  *   была: список не начинает врать про наличие контента.
  */
 
+import { COPY } from '@/shared/config';
 import type {
   NoteContentLoadResult,
   NoteContentState,
@@ -76,7 +77,7 @@ export interface NoteContentController {
 function toErrorMessage(error: unknown): string {
   return error instanceof Error && error.message.length > 0
     ? error.message
-    : 'Не удалось загрузить контент заметки';
+    : COPY.errors.noteContentLoad;
 }
 
 /**

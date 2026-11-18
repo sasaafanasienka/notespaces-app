@@ -20,6 +20,7 @@
 
 import type { ReactNode } from 'react';
 
+import { COPY } from '@/shared/config';
 import { Box, Text } from '@/shared/ui';
 
 import type { ChecklistEditorRow, ChecklistEditorState } from '../model/checklistEditorState';
@@ -46,9 +47,9 @@ export const CHECKLIST_EDITOR_TEST_IDS = {
 
 /** Тексты списка: один словарь, а не литералы в разметке (AD-38). */
 export const CHECKLIST_EDITOR_TEXTS = {
-  empty: 'Пунктов пока нет',
-  unavailable: 'Пункты ещё не загружены',
-  refused: 'Документ не прошёл проверку схемы',
+  empty: COPY.checklist.empty,
+  unavailable: COPY.checklist.unavailable,
+  refused: COPY.checklist.refused,
   /**
    * Состояние «не сохранено» как факт, а не потеря (E9-S5, AC1; AD-5, AD-47).
    *
@@ -56,7 +57,7 @@ export const CHECKLIST_EDITOR_TEXTS = {
    * устройстве, но сервер её ещё не получил, и переотправка произойдёт сама на
    * ближайшем `connected`. Ни «ошибка», ни обещания кнопки здесь нет.
    */
-  pendingSend: 'Изменения сохранены на устройстве и ждут отправки',
+  pendingSend: COPY.checklist.pendingSend,
 } as const;
 
 export type ChecklistEditorProps = {

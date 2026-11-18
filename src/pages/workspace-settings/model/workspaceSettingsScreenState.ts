@@ -26,6 +26,7 @@ import type {
   WorkspaceMembersState,
   WorkspaceSettingsState,
 } from '@/entities/workspace';
+import { COPY } from '@/shared/config';
 
 /**
  * `testID`-контракт разметки (AC9).
@@ -197,20 +198,16 @@ export const WORKSPACE_SETTINGS_SCREEN_REQUIRED_TEST_IDS = [
  * только коды, объяснения и счётчики.
  */
 export const WORKSPACE_SETTINGS_SCREEN_TEXTS = {
-  title: 'Настройки области',
-  back: 'Назад',
-  refresh: 'Обновить',
-  loading: 'Читаем состояние рабочей области…',
-  metaVersionLabel: 'версия',
-  tombstonedTitle: 'Область ждёт восстановления',
-  tombstonedText:
-    'Рабочая область удалена и находится в окне восстановления. Данные на устройстве ' +
-    'не удаляются: их очищает только серверный сигнал отзыва доступа.',
-  goneTitle: 'Срок восстановления истёк',
-  goneText:
-    'Восстановление больше не доступно: сервер ответил 410 GONE. Срок хранения ' +
-    'принадлежит серверу, и клиент его не вычисляет.',
-  deletingTitle: 'Идёт удаление',
+  title: COPY.workspaces.settings.title,
+  back: COPY.workspaces.settings.back,
+  refresh: COPY.workspaces.settings.refresh,
+  loading: COPY.workspaces.settings.loading,
+  metaVersionLabel: COPY.workspaces.settings.metaVersionLabel,
+  tombstonedTitle: COPY.workspaces.settings.tombstonedTitle,
+  tombstonedText: COPY.workspaces.settings.tombstonedText,
+  goneTitle: COPY.workspaces.settings.goneTitle,
+  goneText: COPY.workspaces.settings.goneText,
+  deletingTitle: COPY.workspaces.settings.deletingTitle,
   /**
    * Запасной текст состояния `deleting`.
    *
@@ -218,83 +215,76 @@ export const WORKSPACE_SETTINGS_SCREEN_TEXTS = {
    * принадлежит правилу, а не разметке. Здесь он повторён только как fallback,
    * чтобы строка состояния не оказалась пустой при рассинхроне модели.
    */
-  deletingText: 'Идёт удаление — восстановление недоступно до TOMBSTONED.',
-  forbiddenTitle: 'Доступ запрещён',
-  forbiddenText: 'Сервер отказал в доступе к рабочей области (403 FORBIDDEN).',
-  errorTitle: 'Не удалось прочитать рабочую область',
-  errorCodeLabel: 'Код',
-  errorRetry: 'Повторить',
-  conflictText: 'Рабочая область изменена — обновите состояние и повторите действие.',
-  renameOpen: 'Переименовать',
-  renameNameLabel: 'Новое имя',
-  renameNamePlaceholder: 'Дача 2',
-  renameSubmit: 'Сохранить',
-  renamePending: 'Сохраняем…',
-  renameClose: 'Свернуть',
-  deleteOpen: 'Удалить область',
-  deleteConfirm: 'Удалить',
-  deleteClose: 'Свернуть',
-  deletePending: 'Удаляем…',
-  deleteQuestion:
-    'Удаление запускает сагу: область перестанет быть доступной сразу, а данные будут ' +
-    'удалены сервером. Отменить её нельзя.',
-  restoreLabel: 'Восстановить',
-  restorePending: 'Восстанавливаем…',
-  needsNetwork: 'Нужно соединение с сервером — действия недоступны.',
+  deletingText: COPY.workspaces.settings.deletingText,
+  forbiddenTitle: COPY.workspaces.settings.forbiddenTitle,
+  forbiddenText: COPY.workspaces.settings.forbiddenText,
+  errorTitle: COPY.workspaces.settings.errorTitle,
+  errorCodeLabel: COPY.workspaces.settings.errorCodeLabel,
+  errorRetry: COPY.workspaces.settings.errorRetry,
+  conflictText: COPY.workspaces.settings.conflictText,
+  renameOpen: COPY.workspaces.settings.renameOpen,
+  renameNameLabel: COPY.workspaces.settings.renameNameLabel,
+  renameNamePlaceholder: COPY.workspaces.settings.renameNamePlaceholder,
+  renameSubmit: COPY.workspaces.settings.renameSubmit,
+  renamePending: COPY.workspaces.settings.renamePending,
+  renameClose: COPY.workspaces.settings.renameClose,
+  deleteOpen: COPY.workspaces.settings.deleteOpen,
+  deleteConfirm: COPY.workspaces.settings.deleteConfirm,
+  deleteClose: COPY.workspaces.settings.deleteClose,
+  deletePending: COPY.workspaces.settings.deletePending,
+  deleteQuestion: COPY.workspaces.settings.deleteQuestion,
+  restoreLabel: COPY.workspaces.settings.restoreLabel,
+  restorePending: COPY.workspaces.settings.restorePending,
+  needsNetwork: COPY.workspaces.settings.needsNetwork,
   /** Заголовок секции участников (E8-S3, AC1). */
-  membersTitle: 'Участники',
-  membersLoading: 'Читаем участников…',
+  membersTitle: COPY.workspaces.settings.membersTitle,
+  membersLoading: COPY.workspaces.settings.membersLoading,
   /** AC1: `items: []` — это «никого нет», а не отказ. */
-  membersEmpty: 'В этой рабочей области пока нет участников.',
+  membersEmpty: COPY.workspaces.settings.membersEmpty,
   /** AC2: `403` показывается, а не превращается в пустой список. */
-  membersForbidden: 'Сервер отказал в доступе к участникам (403 FORBIDDEN).',
-  membersErrorTitle: 'Не удалось прочитать участников',
+  membersForbidden: COPY.workspaces.settings.membersForbidden,
+  membersErrorTitle: COPY.workspaces.settings.membersErrorTitle,
   /** Отказ действия: заголовок про удаление, а не про чтение (E8-S3, AC4). */
-  memberRemoveErrorTitle: 'Не удалось убрать участника',
-  membersRetry: 'Повторить',
+  memberRemoveErrorTitle: COPY.workspaces.settings.memberRemoveErrorTitle,
+  membersRetry: COPY.workspaces.settings.membersRetry,
   /** AC3: подпись действия удаления участника. */
-  memberRemove: 'Убрать',
-  memberRemovePending: 'Убираем…',
+  memberRemove: COPY.workspaces.settings.memberRemove,
+  memberRemovePending: COPY.workspaces.settings.memberRemovePending,
   /** AC1: `joinedAt` подписан, но не переформатирован. */
-  memberJoinedLabel: 'в области с',
+  memberJoinedLabel: COPY.workspaces.settings.memberJoinedLabel,
   /** AC2: роль без права действия объяснена словами, а не пустотой. */
-  membersRoleNote:
-    'Убирать участников может только владелец рабочей области — остальным доступен только список.',
+  membersRoleNote: COPY.workspaces.settings.membersRoleNote,
   /** AD-38: незнакомая роль названа, а не спрятана. */
-  membersUnsupportedRole:
-    'Роль одного из участников не распознана этой сборкой — действие для него недоступно.',
+  membersUnsupportedRole: COPY.workspaces.settings.membersUnsupportedRole,
   /** Заголовок секции приглашений (E8-S4, AC5). */
-  invitationsTitle: 'Приглашения',
-  invitationsLoading: 'Читаем приглашения…',
+  invitationsTitle: COPY.workspaces.settings.invitationsTitle,
+  invitationsLoading: COPY.workspaces.settings.invitationsLoading,
   /** AC5: `items: []` — «нет ожидающих приглашений», а не отказ. */
-  invitationsEmpty: 'Ожидающих приглашений нет.',
+  invitationsEmpty: COPY.workspaces.settings.invitationsEmpty,
   /** AC5: `403` показывается, а не превращается в пустой список (AD-11). */
-  invitationsForbidden:
-    'Сервер отказал в доступе к приглашениям: список доступен только владельцу рабочей области.',
-  invitationsErrorTitle: 'Не удалось прочитать приглашения',
+  invitationsForbidden: COPY.workspaces.settings.invitationsForbidden,
+  invitationsErrorTitle: COPY.workspaces.settings.invitationsErrorTitle,
   /** AC2: отказ создания показывается под формой, а не вместо списка. */
-  invitationCreateErrorTitle: 'Не удалось создать приглашение',
+  invitationCreateErrorTitle: COPY.workspaces.settings.invitationCreateErrorTitle,
   /** AC6: отказ отзыва — своя строка, чтобы не путать с созданием. */
-  invitationRevokeErrorTitle: 'Не удалось отозвать приглашение',
-  invitationsRetry: 'Повторить',
+  invitationRevokeErrorTitle: COPY.workspaces.settings.invitationRevokeErrorTitle,
+  invitationsRetry: COPY.workspaces.settings.invitationsRetry,
   /** AC1: подпись поля email. */
-  invitationEmailLabel: 'Email для приглашения',
-  invitationEmailPlaceholder: 'friend@example.com',
+  invitationEmailLabel: COPY.workspaces.settings.invitationEmailLabel,
+  invitationEmailPlaceholder: COPY.workspaces.settings.invitationEmailPlaceholder,
   /** AC2: единственный жест, который отправляет приглашение. */
-  invitationCreate: 'Пригласить',
-  invitationCreatePending: 'Приглашаем…',
+  invitationCreate: COPY.workspaces.settings.invitationCreate,
+  invitationCreatePending: COPY.workspaces.settings.invitationCreatePending,
   /** AC6: подпись действия отзыва. */
-  invitationRevoke: 'Отозвать',
-  invitationRevokePending: 'Отзываем…',
+  invitationRevoke: COPY.workspaces.settings.invitationRevoke,
+  invitationRevokePending: COPY.workspaces.settings.invitationRevokePending,
   /** AC5: даты показываются строкой контракта, с подписью и без пересчёта. */
-  invitationExpiresLabel: 'действует до',
-  invitationCreatedLabel: 'создано',
+  invitationExpiresLabel: COPY.workspaces.settings.invitationExpiresLabel,
+  invitationCreatedLabel: COPY.workspaces.settings.invitationCreatedLabel,
   /** AC7: подписи не содержат ни ссылки, ни токена — их у клиента нет. */
-  invitationNoLinkNote:
-    'Ссылка-приглашение формируется вне приложения: сервер не возвращает её клиенту, поэтому скопировать её здесь нельзя.',
+  invitationNoLinkNote: COPY.workspaces.settings.invitationNoLinkNote,
   /** AD-38: незнакомый статус назван, а не спрятан. */
-  invitationsUnsupportedStatus:
-    'Статус одного из приглашений не распознан этой сборкой — действие для него недоступно, а значение показано как есть.',
+  invitationsUnsupportedStatus: COPY.workspaces.settings.invitationsUnsupportedStatus,
 } as const;
 
 /** Что именно показывает экран: ровно семь фаз AC9. */
@@ -421,12 +411,12 @@ export interface WorkspaceSettingsScreenInput {
 
 /** Подпись вида области: «Личная» или «Общая». */
 function kindLabel(kind: string): string {
-  return kind === 'PERSONAL' ? 'Личная' : 'Общая';
+  return kind === 'PERSONAL' ? COPY.workspaces.personal : COPY.workspaces.shared;
 }
 
-/** Подпись роли: «Владелец» или «Участник» (AD-11). */
+/** Подпись роли: «Owner» или «Member» (AD-11). */
 function roleLabel(role: string): string {
-  return role === 'OWNER' ? 'Владелец' : 'Участник';
+  return role === 'OWNER' ? COPY.workspaces.owner : COPY.workspaces.member;
 }
 
 /**

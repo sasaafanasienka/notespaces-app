@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { COPY } from '@/shared/config';
+
 import type { Schedule } from '@/shared/api';
 import type { ScheduleState } from '@/entities/schedule';
 import type { ScheduleAvailability } from '@/entities/schedule';
@@ -91,14 +93,14 @@ describe('scheduleScreenState: loading и error', () => {
   it('отказ чтения важнее состояния и не стирает объяснение доступности', () => {
     const view = scheduleScreenState(
       input({
-        error: 'Не удалось прочитать расписание',
+        error: COPY.errors.scheduleRead,
         availability: { canEdit: false, reason: 'note-tombstoned' },
       }),
     );
 
     expect(view.kind).toBe('error');
-    expect(view.errorText).toBe('Не удалось прочитать расписание');
-    expect(view.unavailableText).toContain('корзине');
+    expect(view.errorText).toBe(COPY.errors.scheduleRead);
+    expect(view.unavailableText).toContain(COPY.schedule.deleted);
     expect(view.showEdit).toBe(false);
     expect(view.showSave).toBe(false);
   });
@@ -112,7 +114,7 @@ describe('scheduleScreenState: empty', () => {
     expect(view.showCreate).toBe(true);
     expect(view.showForm).toBe(false);
     expect(view.showSummary).toBe(false);
-    expect(view.statusText).toBe('Расписания нет');
+    expect(view.statusText).toBe(COPY.schedule.noSchedule);
     expect(view.canRemove).toBe(false);
   });
 
@@ -263,7 +265,7 @@ describe('scheduleScreenState: rejected (AD-38)', () => {
 
     expect(view.kind).toBe('rejected');
     expect(view.problemCode).toBe('VALIDATION_FAILED');
-    expect(view.statusText).toBe('Сервер отклонил расписание: проверьте поля.');
+    expect(view.statusText).toBe(COPY.schedule.rejectedValidation);
   });
 
   it('неизвестный код не маппится в известный', () => {
@@ -273,7 +275,7 @@ describe('scheduleScreenState: rejected (AD-38)', () => {
 
     expect(view.statusText).toContain('SOMETHING_NEW');
     expect(describeScheduleProblemCode('SOMETHING_NEW')).toContain('SOMETHING_NEW');
-    expect(describeScheduleProblemCode(null)).toBe('Изменение не сохранено на сервере.');
+    expect(describeScheduleProblemCode(null)).toBe(COPY.schedule.rejectedWithoutCode);
   });
 
   it('после отказа новое намерение возможно: форма доступна', () => {
@@ -306,10 +308,10 @@ describe('scheduleScreenState: rejected (AD-38)', () => {
 
 describe('scheduleScreenState: неготовая заметка (AC3)', () => {
   const blocked: Array<[ScheduleAvailability['reason'], string]> = [
-    ['note-not-in-projection', 'ещё не сохранена'],
-    ['note-tombstoned', 'корзине'],
-    ['note-purging', 'очищается'],
-    ['note-state-unknown', 'неизвестно'],
+    ['note-not-in-projection', COPY.schedule.draft],
+    ['note-tombstoned', COPY.schedule.deleted],
+    ['note-purging', COPY.schedule.purging],
+    ['note-state-unknown', COPY.schedule.unknown],
   ];
 
   it('объясняет состояние и не предлагает ни одного действия', () => {

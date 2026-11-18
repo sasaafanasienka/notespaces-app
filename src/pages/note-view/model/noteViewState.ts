@@ -38,6 +38,7 @@ import type {
   RealtimeConnectionStatus,
 } from '@/entities/note';
 import type { SessionState } from '@/entities/session';
+import { COPY } from '@/shared/config';
 
 /**
  * Минимум скелетонов на первой загрузке (AC2).
@@ -54,10 +55,10 @@ export const NOTE_VIEW_MIN_SKELETONS = 8;
  * «связь восстанавливается», «связи нет», «писать нельзя».
  */
 export const NOTE_CONNECTION_LABELS = {
-  connected: 'Подключено',
-  reconnecting: 'Переподключение…',
-  offline: 'Нет связи',
-  'read-only': 'Только чтение',
+  connected: COPY.noteView.connection.connected,
+  reconnecting: COPY.noteView.connection.reconnecting,
+  offline: COPY.noteView.connection.offline,
+  'read-only': COPY.noteView.connection.readOnly,
 } as const satisfies Readonly<Record<RealtimeConnectionStatus, string>>;
 
 /**
@@ -223,16 +224,16 @@ export interface NoteView {
 
 /** Подписи причин «контент не загружен» (AC2, UX-DR2). */
 const UNAVAILABLE_REASON_TEXT: Readonly<Record<NoteSessionUnavailableReason, string>> = {
-  NOT_FOUND: 'заметка не найдена на сервере',
-  CONFLICT: 'конфликт версии заметки',
-  SCHEMA_UNSUPPORTED: 'схема документа не поддерживается этой сборкой',
-  DOCUMENT_SCHEMA_INVALID: 'документ не прошёл проверку схемы',
-  TYPE_MISMATCH: 'тип заметки не совпадает с документом',
-  GENERATION_MISMATCH: 'поколение заметки устарело',
-  CONTENT_TOO_LARGE: 'заметка больше допустимого размера',
-  INVALID_CONTENT_BODY: 'сервер вернул некорректный контент',
-  EVICTED: 'контент вытеснен с устройства по бюджету',
-  NOTE_DELETED: 'заметка удалена на сервере',
+  NOT_FOUND: COPY.noteView.unavailable.notFound,
+  CONFLICT: COPY.noteView.unavailable.conflict,
+  SCHEMA_UNSUPPORTED: COPY.noteView.unavailable.schemaUnsupported,
+  DOCUMENT_SCHEMA_INVALID: COPY.noteView.unavailable.documentSchemaInvalid,
+  TYPE_MISMATCH: COPY.noteView.unavailable.typeMismatch,
+  GENERATION_MISMATCH: COPY.noteView.unavailable.generationMismatch,
+  CONTENT_TOO_LARGE: COPY.noteView.unavailable.contentTooLarge,
+  INVALID_CONTENT_BODY: COPY.noteView.unavailable.invalidContentBody,
+  EVICTED: COPY.noteView.unavailable.evicted,
+  NOTE_DELETED: COPY.noteView.unavailable.noteDeleted,
 };
 
 /**
@@ -244,9 +245,8 @@ const UNAVAILABLE_REASON_TEXT: Readonly<Record<NoteSessionUnavailableReason, str
  * состоянии экрана, а литерал в JSX — третьим.
  */
 export const CHECKLIST_COLLISION_TEXTS = {
-  duplicate:
-    'Правка не принята: в документе повторяется идентификатор пункта — пока только чтение',
-  fallback: 'Правка не принята: документ не прошёл проверку формы — пока только чтение',
+  duplicate: COPY.noteView.collisionDuplicate,
+  fallback: COPY.noteView.collisionFallback,
 } as const;
 
 /**
@@ -287,11 +287,11 @@ export function formatByteCount(bytes: number): string {
 export function describeDocumentLimit(limit: NoteSessionDocumentLimit): string {
   const kib = Math.round(limit.limitBytes / 1024);
 
-  return `Правка не принята: документ превысил бы предел ${formatByteCount(limit.limitBytes)} байт (${String(kib)} КиБ)`;
+  return COPY.noteView.documentLimit(formatByteCount(limit.limitBytes), kib);
 }
 
 /** Текст отказа по умолчанию: пустая строка в ошибке была бы дырой в вёрстке. */
-const DEFAULT_ERROR_TEXT = 'Не удалось загрузить контент заметки';
+const DEFAULT_ERROR_TEXT = COPY.errors.noteContentLoad;
 
 /** Сессия, в которой приложение показывает данные (AD-36). */
 function isSessionUsable(state: SessionState): boolean {
@@ -340,7 +340,7 @@ export function resolveNoteView(input: NoteViewInput): NoteView {
       // «контент не загружен» остаётся честным и без неё.
       unavailableText:
         input.unavailableReason === null
-          ? 'причина неизвестна'
+          ? COPY.noteView.reasonUnknown
           : describeUnavailableReason(input.unavailableReason),
     };
   }

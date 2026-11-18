@@ -19,6 +19,7 @@
  */
 
 import type { ScheduleValue } from '@/shared/api';
+import { COPY } from '@/shared/config';
 import { openAppDatabase, type SqlDriver } from '@/shared/lib/storage';
 import { deleteSchedule, putSchedule, SCHEDULE_ERROR_CODES, ScheduleError } from '@/shared/lib/sync';
 
@@ -207,13 +208,13 @@ export function describeEditScheduleFailure(error: unknown): string {
   if (error instanceof ScheduleError) {
     switch (error.code) {
       case SCHEDULE_ERROR_CODES.noteNotReady:
-        return 'Заметка ещё не сохранена на сервере — расписание назначить нельзя.';
+        return COPY.schedule.noteNotReady;
       case SCHEDULE_ERROR_CODES.invalidValue:
-        return 'Расписание не по форме — проверьте дату, зону и повторение.';
+        return COPY.schedule.invalidValue;
     }
   }
 
-  return 'Не удалось сохранить расписание';
+  return COPY.schedule.saveFailed;
 }
 
 /** Сборка находящегося в базе действия: одна дверь к движку на два жеста. */

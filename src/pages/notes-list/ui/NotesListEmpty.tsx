@@ -1,3 +1,4 @@
+import { COPY } from '@/shared/config';
 import { Box, Text } from '@/shared/ui';
 
 /**
@@ -12,10 +13,9 @@ import { Box, Text } from '@/shared/ui';
 export function NotesListEmpty() {
   return (
     <Box padding="lg" gap="sm" align="center" testID="notes-list-empty">
-      <Text variant="subtitle">В этом workspace пока нет заметок</Text>
+      <Text variant="subtitle">{COPY.notes.emptyTitle}</Text>
       <Text tone="muted" align="center">
-        Список читается из локальной базы и работает без сети. Заметки появятся здесь, как только
-        сервер отдаст их в личный workspace аккаунта.
+        {COPY.notes.emptyText}
       </Text>
     </Box>
   );

@@ -1,3 +1,4 @@
+import { COPY } from '@/shared/config';
 import { Box, Button, Text } from '@/shared/ui';
 
 /**
@@ -32,7 +33,7 @@ export function NotesListError({
   message,
   onRetry,
   retryTestID,
-  retryLabel = 'Повторить',
+  retryLabel = COPY.common.retry,
 }: NotesListErrorProps) {
   return (
     <Box padding="lg" gap="md" align="center" testID={testID}>

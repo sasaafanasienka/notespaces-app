@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Действие «пропустить/вернуть дату» (E7-S7, AC1, AC2; AD-14, AD-24, AD-31,
  * AD-38, AD-46, AD-49).
  *
@@ -17,6 +17,7 @@
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { COPY } from '@/shared/config';
 import type { OccurrenceRecord } from '@/shared/lib/storage';
 import type { EntitySyncState } from '@/shared/lib/sync';
 import type { Db } from '@/shared/lib/storage';
@@ -187,7 +188,7 @@ describe('типизированные отказы (AC2; AD-31, AD-38, AD-46)',
 
     expect(view.status).toBe('rejected');
     expect(view.problemCode).toBe('VALIDATION_FAILED');
-    expect(view.statusText).toContain('Сервер отклонил');
+    expect(view.statusText).toContain(COPY.schedule.rejectedValidation);
     // Новый жест после терминального отказа — новое намерение, а не ретрай.
     expect(view.canAct).toBe(true);
     expect(view.showSkip).toBe(true);
@@ -216,7 +217,9 @@ describe('типизированные отказы (AC2; AD-31, AD-38, AD-46)',
   it('describeSkipProblemCode переводит известные коды и не трогает неизвестные', () => {
     expect(describeSkipProblemCode(null)).toBe(SKIP_OCCURRENCE_TEXTS.rejectedWithoutCode);
     expect(describeSkipProblemCode('GONE')).toBe(SKIP_OCCURRENCE_TEXTS.gone);
-    expect(describeSkipProblemCode('VALIDATION_FAILED')).toContain('Сервер отклонил');
+    expect(describeSkipProblemCode('VALIDATION_FAILED')).toContain(
+      COPY.schedule.rejectedValidation,
+    );
     expect(describeSkipProblemCode('SERVICE_UNAVAILABLE')).toContain('SERVICE_UNAVAILABLE');
   });
 

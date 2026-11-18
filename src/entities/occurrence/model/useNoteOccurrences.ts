@@ -27,6 +27,7 @@ import {
   createFetchTransport,
   type HttpTransport,
 } from '@/shared/api';
+import { COPY } from '@/shared/config';
 import { openAppDatabase, type OccurrenceRecord, type SqlDriver } from '@/shared/lib/storage';
 import {
   readEntitySyncStates,
@@ -79,7 +80,7 @@ export interface NoteOccurrencesView {
 }
 
 /** Текст отказа чтения: без значений полей и без контента (AD-39). */
-const READ_FAILURE_TEXT = 'Не удалось прочитать даты';
+const READ_FAILURE_TEXT = COPY.errors.occurrenceRead;
 
 /** Зависимости контроллера: ровно те точки, которые подменяет тест. */
 export interface NoteOccurrencesControllerDeps {

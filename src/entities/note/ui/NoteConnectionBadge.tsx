@@ -11,6 +11,7 @@
  * `danger` у отсутствия связи, `muted` у промежуточного и read-only.
  */
 
+import { COPY } from '@/shared/config';
 import { Box, Text } from '@/shared/ui';
 
 import type { RealtimeConnectionStatus } from '@/shared/lib/realtime';
@@ -43,7 +44,7 @@ export type NoteConnectionBadgeProps = {
  */
 export function NoteConnectionBadge({ status, label, testID }: NoteConnectionBadgeProps) {
   return (
-    <Box testID={testID} accessibilityLabel={`Соединение: ${label}`}>
+    <Box testID={testID} accessibilityLabel={COPY.common.connection(label)}>
       <Text variant="caption" tone={TONE[status]}>
         {label}
       </Text>

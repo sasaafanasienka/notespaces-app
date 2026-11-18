@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { Modal, Pressable, View } from 'react-native';
 
+import { COPY } from '@/shared/config';
 import { Box, Icon, Text, type IconName } from '@/shared/ui';
 
 /**
@@ -159,14 +160,14 @@ export function AppTabBar({
       >
         <TabButton
           icon="arrow-back"
-          label="Назад"
+          label={COPY.common.back}
           disabled={!canGoBack}
           onPress={onBack}
           testID={testIDs?.back}
         />
         <TabButton
           icon="albums-outline"
-          label="Области"
+          label={COPY.workspaces.title}
           onPress={onWorkspaces}
           testID={testIDs?.workspaces}
         />
@@ -176,21 +177,21 @@ export function AppTabBar({
           className="-mt-6 h-14 w-14 items-center justify-center rounded-full border-4 border-bg bg-accent"
           testID={testIDs?.create ?? 'app-tab-bar-create'}
           accessibilityRole="button"
-          accessibilityLabel="Создать"
+          accessibilityLabel={COPY.common.create}
         >
           <Icon name="add" size={28} tone="on-accent" />
         </Pressable>
 
         <TabButton
           icon="trash-outline"
-          label="Корзина"
+          label={COPY.notes.trashTitle}
           active={trashActive}
           onPress={onTrash}
           testID={testIDs?.trash}
         />
         <TabButton
           icon="menu"
-          label="Меню"
+          label={COPY.common.menu}
           onPress={() => setOpen('burger')}
           testID={testIDs?.menu ?? 'app-tab-bar-menu'}
         />
@@ -204,7 +205,7 @@ export function AppTabBar({
         statusBarTranslucent
       >
         <View className="flex-1 justify-end">
-          <Pressable className="absolute inset-0" onPress={close} accessibilityLabel="Закрыть" />
+          <Pressable className="absolute inset-0" onPress={close} accessibilityLabel={COPY.common.close} />
 
           <Box
             className="mx-4 mb-24 gap-1 rounded-2xl border border-border bg-surface p-2"

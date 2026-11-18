@@ -1,5 +1,6 @@
-﻿import { useCallback, useState } from 'react';
+import { useCallback, useState } from 'react';
 
+import { COPY } from '@/shared/config';
 import { Box, Button, Text } from '@/shared/ui';
 
 import { deleteNoteAction } from '../model/deleteNoteState';
@@ -45,7 +46,7 @@ export function DeleteNoteButton({
       },
       () => {
         setBusy(false);
-        setError('Не удалось удалить заметку');
+        setError(COPY.notes.deleteFailed);
       },
     );
   }, [baseVersion, busy, noteId, onChanged]);
@@ -63,9 +64,9 @@ export function DeleteNoteButton({
         onPress={press}
         isDisabled={busy}
         testID={testID}
-        accessibilityLabel="Удалить заметку"
+        accessibilityLabel={COPY.notes.deleteNoteA11y}
       >
-        {busy ? 'Удаляем…' : 'Удалить'}
+        {busy ? COPY.notes.deletingNote : COPY.common.delete}
       </Button>
     </Box>
   );

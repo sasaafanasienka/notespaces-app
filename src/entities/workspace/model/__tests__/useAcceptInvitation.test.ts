@@ -19,6 +19,8 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { COPY } from '@/shared/config';
+
 import { ApiError, type AcceptInvitationInput, type Workspace } from '@/shared/api';
 
 import {
@@ -160,7 +162,7 @@ describe('успех и повтор (AC3, AC5)', () => {
       workspaceId: WORKSPACE_ID,
       name: 'Дача',
       role: 'MEMBER',
-      roleLabel: 'Участник',
+      roleLabel: COPY.workspaces.member,
       roleSupported: true,
     });
     expect(view.token).toBe('');

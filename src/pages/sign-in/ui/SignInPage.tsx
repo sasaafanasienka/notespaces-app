@@ -14,18 +14,17 @@ import { useState } from "react";
 
 import { SessionNotice } from "@/entities/session";
 import { SignInForm, type AuthAction } from "@/features/auth";
+import { COPY } from "@/shared/config";
 import { Box, Screen, Text } from "@/shared/ui";
 
 const PAGE_COPY = {
 	"sign-in": {
-		title: "Вход в NoteSpaces",
-		caption:
-			"Войдите в аккаунт. После входа данные хранятся на устройстве и доступны без сети.",
+		title: COPY.auth.signInTitle,
+		caption: COPY.auth.signInCaption,
 	},
 	register: {
-		title: "Регистрация в NoteSpaces",
-		caption:
-			"Создайте аккаунт. После регистрации данные хранятся на устройстве и доступны без сети.",
+		title: COPY.auth.registerTitle,
+		caption: COPY.auth.registerCaption,
 	},
 } as const;
 

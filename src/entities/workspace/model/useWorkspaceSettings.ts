@@ -37,6 +37,7 @@ import type {
   WorkspaceUpdateInput,
 } from '@/shared/api';
 import type { AppStateLike } from '@/shared/lib/sync';
+import { COPY } from '@/shared/config';
 import { createUlid } from '@/shared/lib/core';
 
 import {
@@ -60,8 +61,7 @@ import {
 } from './workspaceSettingsState';
 
 /** Текст запрета, когда онлайн-мутация в этом состоянии сессии не начинается. */
-const NEEDS_NETWORK_TEXT =
-  'Нужно соединение с сервером — действие не отправлено.';
+const NEEDS_NETWORK_TEXT = COPY.workspaces.settings.needsNetwork;
 
 /**
  * Намерение восстановления (AC5, AD-48).
@@ -302,8 +302,11 @@ export function createWorkspaceSettingsController(
         failure = blockedFailure(
           issue === 'empty' ? 'NAME_EMPTY' : 'NAME_TOO_LONG',
           issue === 'empty'
-            ? 'Введите имя рабочей области.'
-            : `Имя длиннее ${WORKSPACE_NAME_MAX_LENGTH} символов (нужно от ${WORKSPACE_NAME_MIN_LENGTH}) — сократите его.`,
+            ? COPY.workspaces.nameIssue.empty
+            : COPY.workspaces.nameIssue.tooLongWithMin(
+                WORKSPACE_NAME_MAX_LENGTH,
+                WORKSPACE_NAME_MIN_LENGTH,
+              ),
         );
         emit();
 

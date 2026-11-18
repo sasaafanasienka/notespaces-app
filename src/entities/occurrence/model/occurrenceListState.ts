@@ -29,6 +29,7 @@
  */
 
 import type { ProblemCodeValue } from '@/shared/api';
+import { COPY } from '@/shared/config';
 import type { OccurrenceRecord } from '@/shared/lib/storage';
 import type { EntitySyncState, OccurrenceIntent } from '@/shared/lib/sync';
 
@@ -102,8 +103,8 @@ export type OccurrenceCalendarKind =
  * (AD-38).
  */
 export const OCCURRENCE_STATUS_LABELS: Readonly<Record<string, string>> = {
-  ACTIVE: 'Активна',
-  SKIPPED: 'Пропущена',
+  ACTIVE: COPY.schedule.occurrence.status.active,
+  SKIPPED: COPY.schedule.occurrence.status.skipped,
 };
 
 /** Текст статуса строки: известный — по словарю, иначе значение как есть. */

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Чистое ядро экрана приёма приглашения (E8-S5, AC2–AC6; AD-13, AD-36, AD-38,
  * AD-39, AD-48).
  *
@@ -29,6 +29,7 @@
  */
 
 import { ApiError, isRetryableStatus, type Workspace } from '@/shared/api';
+import { COPY } from '@/shared/config';
 
 import {
   invitationTokenIssue,
@@ -90,19 +91,17 @@ export interface InvitationAcceptFailure {
  * отдельной строкой, иначе один и тот же код печатался бы дважды.
  */
 const FAILURE_TEXTS = {
-  forbidden:
-    'Приглашение выдано на другой email или ваш email не подтверждён.',
-  conflict: 'Рабочая область удаляется или приглашение уже использовано.',
-  expired: 'Срок приглашения истёк или оно уже использовано.',
-  network: 'Нужно соединение с сервером — приглашение не отправлено.',
-  invalidResponse: 'Ответ сервера не соответствует контракту.',
-  aborted: 'Запрос отменён.',
-  unknown: 'Не удалось принять приглашение.',
+  forbidden: COPY.workspaces.invitations.failure.forbidden,
+  conflict: COPY.workspaces.invitations.failure.conflict,
+  expired: COPY.workspaces.invitations.failure.expired,
+  network: COPY.workspaces.invitations.failure.network,
+  invalidResponse: COPY.workspaces.invitations.failure.invalidResponse,
+  aborted: COPY.workspaces.invitations.failure.aborted,
+  unknown: COPY.workspaces.invitations.failure.unknown,
 } as const;
 
 /** Текст причины локального запрета: сессия не позволяет онлайн-мутацию. */
-export const INVITATION_ACCEPT_NEEDS_NETWORK =
-  'Нужно соединение с сервером — приглашение не отправлено.';
+export const INVITATION_ACCEPT_NEEDS_NETWORK = COPY.workspaces.invitations.offlineHint;
 
 /** Готовый отказ по строке — чтобы тексты не собирались в разметке. */
 function failure(
@@ -207,14 +206,14 @@ export function isKnownInvitationRole(role: string): role is InvitationAcceptRol
 }
 
 /**
- * Подпись роли: знакомые значения — по-русски, незнакомое — как есть (AD-38).
+ * Подпись роли: знакомые значения — по-английски, незнакомое — как есть (AD-38).
  *
  * Значение не переписывается: `role` остаётся строкой контракта, а подпись —
  * только человекочитаемое представление того же значения.
  */
 export function invitationRoleLabel(role: string): string {
-  if (role === 'OWNER') return 'Владелец';
-  if (role === 'MEMBER') return 'Участник';
+  if (role === 'OWNER') return COPY.workspaces.owner;
+  if (role === 'MEMBER') return COPY.workspaces.member;
 
   return role;
 }

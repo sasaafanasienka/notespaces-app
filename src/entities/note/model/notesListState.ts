@@ -32,6 +32,8 @@ import {
   type NoteProjection,
 } from '@/shared/lib/storage';
 import { listDrafts, listPendingDeleteIds, type NoteDraft } from '@/shared/lib/sync';
+import { COPY } from '@/shared/config';
+
 import {
   NOTES_PAGE_SIZE,
   type NotesListFailureKind,
@@ -46,7 +48,7 @@ import {
  * Сообщение об отказе по умолчанию: у произвольного значения без `message`
  * (не-`Error`) нет текста, а пустая строка в состоянии ошибки запрещена.
  */
-const UNKNOWN_ERROR = 'Не удалось прочитать заметки';
+const UNKNOWN_ERROR = COPY.errors.notesRead;
 
 /** Начальное состояние: первая страница ещё не прочитана (AC6 — скелетоны). */
 export function createInitialNotesListState(): NotesListState {

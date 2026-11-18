@@ -16,6 +16,7 @@
 import { useCallback, useState } from 'react';
 
 import type { OccurrenceChecklistRow } from '@/entities/occurrence';
+import { COPY } from '@/shared/config';
 import { Box, Button, Text } from '@/shared/ui';
 
 import {
@@ -62,7 +63,7 @@ export function ChecklistItemRow({
       },
       () => {
         setBusy(false);
-        setError('Не удалось изменить отметку');
+        setError(COPY.checklist.toggleFailed);
       },
     );
   }, [busy, itemIds, occurrenceId, onChanged, plan.canToggle, plan.nextChecked, row.id]);
@@ -94,9 +95,15 @@ export function ChecklistItemRow({
         size="sm"
         onPress={press}
         isDisabled={busy || !plan.canToggle}
-        accessibilityLabel={plan.canToggle ? plan.actionLabel : (plan.reason ?? 'Отметка недоступна')}
+        accessibilityLabel={
+          plan.canToggle ? plan.actionLabel : (plan.reason ?? COPY.checklist.checkUnavailable)
+        }
       >
-        {row.checked ? 'Выполнено' : plan.canToggle ? plan.actionLabel : 'Не выполнено'}
+        {row.checked
+          ? COPY.checklist.done
+          : plan.canToggle
+            ? plan.actionLabel
+            : COPY.checklist.notDone}
       </Button>
     </Box>
   );

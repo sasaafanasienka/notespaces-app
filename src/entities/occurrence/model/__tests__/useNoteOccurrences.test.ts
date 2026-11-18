@@ -15,6 +15,7 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { COPY } from '@/shared/config';
 import type { OccurrenceRecord } from '@/shared/lib/storage';
 import type { EntitySyncState, OccurrenceIntent } from '@/shared/lib/sync';
 
@@ -258,7 +259,7 @@ describe('окно не блокирует экран (AC3)', () => {
 
     const view = controller.getView();
 
-    expect(view.error).toBe('Не удалось прочитать даты');
+    expect(view.error).toBe(COPY.errors.occurrenceRead);
     expect(view.calendar.rows.map((row) => row.localDate)).toEqual(['2026-10-07']);
   });
 

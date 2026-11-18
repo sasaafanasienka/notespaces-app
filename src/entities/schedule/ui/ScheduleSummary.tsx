@@ -11,6 +11,7 @@
  */
 
 import type { Schedule } from '@/shared/api';
+import { COPY } from '@/shared/config';
 import { Box, Text } from '@/shared/ui';
 
 import { describeRecurrence, formatCalendarDate } from '../model/scheduleSummary';
@@ -34,9 +35,11 @@ export function ScheduleSummary({ schedule, testID }: ScheduleSummaryProps) {
   return (
     <Box gap="sm" padding="sm" radius="md" border="subtle" background="surface" testID={testID}>
       <Text variant="label" tone="muted">
-        Подтверждённое расписание
+        {COPY.schedule.summaryTitle}
       </Text>
-      <Text variant="body">{`С ${formatCalendarDate(schedule.startDate)}`}</Text>
+      <Text variant="body">
+        {COPY.schedule.summaryFrom(formatCalendarDate(schedule.startDate))}
+      </Text>
       <Text variant="caption" tone="muted">
         {schedule.timezone}
       </Text>

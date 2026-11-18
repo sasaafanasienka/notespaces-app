@@ -19,6 +19,7 @@
  */
 
 import { ApiError } from '@/shared/api';
+import { COPY } from '@/shared/config';
 
 /** Какое действие отправляет форму. */
 export type AuthAction = 'sign-in' | 'register';
@@ -61,15 +62,15 @@ export const EMPTY_SIGN_IN_STATE: SignInState = {
 
 /** Тексты, которые не содержат ни деталей сервера, ни тела ошибки (AC7). */
 export const AUTH_MESSAGES = {
-  invalidCredentials: 'Неверный email или пароль.',
-  accountExists: 'Аккаунт с таким email уже существует.',
-  network: 'Нет сети. Проверьте подключение и повторите.',
-  genericSignIn: 'Не удалось войти. Повторите позже.',
-  genericRegister: 'Не удалось зарегистрироваться. Повторите позже.',
-  emailRequired: 'Введите email.',
-  emailInvalid: 'Email должен содержать ровно один символ @ и не содержать пробелов.',
-  passwordRequired: 'Введите пароль.',
-  invalidFieldsPrefix: 'Проверьте поля:',
+  invalidCredentials: COPY.auth.invalidCredentials,
+  accountExists: COPY.auth.accountExists,
+  network: COPY.auth.network,
+  genericSignIn: COPY.auth.genericSignIn,
+  genericRegister: COPY.auth.genericRegister,
+  emailRequired: COPY.auth.emailRequired,
+  emailInvalid: COPY.auth.emailInvalid,
+  passwordRequired: COPY.auth.passwordRequired,
+  invalidFieldsPrefix: COPY.auth.invalidFieldsPrefix,
 } as const;
 
 /**

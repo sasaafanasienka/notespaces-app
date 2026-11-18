@@ -11,40 +11,41 @@
  */
 
 import { SCHEDULE_FORM_ISSUE_CODES, type ScheduleFormIssue } from '@/entities/schedule';
+import { COPY } from '@/shared/config';
 
 /** Подписи полей по пути контракта: путь и подпись не расходятся. */
 export const SCHEDULE_FORM_PATH_LABELS: Readonly<Record<string, string>> = {
-  startDate: 'Дата начала',
-  timezone: 'Часовой пояс',
-  'recurrence.frequency': 'Частота',
-  'recurrence.interval': 'Интервал',
-  'recurrence.weekdays': 'Дни недели',
-  'recurrence.end': 'Завершение',
-  'recurrence.end.untilDate': 'Дата окончания',
-  'recurrence.end.count': 'Число повторений',
-  recurrence: 'Повторение',
+  startDate: COPY.schedule.path.startDate,
+  timezone: COPY.schedule.path.timezone,
+  'recurrence.frequency': COPY.schedule.path.frequency,
+  'recurrence.interval': COPY.schedule.path.interval,
+  'recurrence.weekdays': COPY.schedule.path.weekdays,
+  'recurrence.end': COPY.schedule.path.end,
+  'recurrence.end.untilDate': COPY.schedule.path.untilDate,
+  'recurrence.end.count': COPY.schedule.path.count,
+  recurrence: COPY.schedule.path.recurrence,
 };
 
 /** Подписи отказов по коду. */
 export const SCHEDULE_FORM_ISSUE_LABELS: Readonly<Record<string, string>> = {
-  [SCHEDULE_FORM_ISSUE_CODES.invalidStartDate]: 'дата в форме ГГГГ-ММ-ДД и существует в календаре',
-  [SCHEDULE_FORM_ISSUE_CODES.invalidTimezone]: 'зона IANA, 1…64 символа (например Europe/Warsaw)',
-  [SCHEDULE_FORM_ISSUE_CODES.invalidFrequency]: 'одна из DAILY, WEEKLY, MONTHLY',
-  [SCHEDULE_FORM_ISSUE_CODES.invalidInterval]: 'целое от 1 до 365',
-  [SCHEDULE_FORM_ISSUE_CODES.weekdaysRequired]: 'для еженедельного нужен хотя бы один день',
-  [SCHEDULE_FORM_ISSUE_CODES.weekdaysForbidden]: 'для DAILY и MONTHLY дни недели не задаются',
-  [SCHEDULE_FORM_ISSUE_CODES.invalidWeekday]: 'день недели из MO, TU, WE, TH, FR, SA, SU',
-  [SCHEDULE_FORM_ISSUE_CODES.duplicateWeekday]: 'каждый день недели — один раз',
-  [SCHEDULE_FORM_ISSUE_CODES.invalidEnd]: 'либо дата окончания, либо число повторений',
-  [SCHEDULE_FORM_ISSUE_CODES.invalidUntilDate]: 'дата в форме ГГГГ-ММ-ДД и существует в календаре',
-  [SCHEDULE_FORM_ISSUE_CODES.invalidCount]: 'целое от 1 до 10000',
-  [SCHEDULE_FORM_ISSUE_CODES.invalidRecurrence]: 'правило повторения задано неверно',
+  [SCHEDULE_FORM_ISSUE_CODES.invalidStartDate]: COPY.schedule.issue.invalidStartDate,
+  [SCHEDULE_FORM_ISSUE_CODES.invalidTimezone]: COPY.schedule.issue.invalidTimezone,
+  [SCHEDULE_FORM_ISSUE_CODES.invalidFrequency]: COPY.schedule.issue.invalidFrequency,
+  [SCHEDULE_FORM_ISSUE_CODES.invalidInterval]: COPY.schedule.issue.invalidInterval,
+  [SCHEDULE_FORM_ISSUE_CODES.weekdaysRequired]: COPY.schedule.issue.weekdaysRequired,
+  [SCHEDULE_FORM_ISSUE_CODES.weekdaysForbidden]: COPY.schedule.issue.weekdaysForbidden,
+  [SCHEDULE_FORM_ISSUE_CODES.invalidWeekday]: COPY.schedule.issue.invalidWeekday,
+  [SCHEDULE_FORM_ISSUE_CODES.duplicateWeekday]: COPY.schedule.issue.duplicateWeekday,
+  [SCHEDULE_FORM_ISSUE_CODES.invalidEnd]: COPY.schedule.issue.invalidEnd,
+  [SCHEDULE_FORM_ISSUE_CODES.invalidUntilDate]: COPY.schedule.issue.invalidUntilDate,
+  [SCHEDULE_FORM_ISSUE_CODES.invalidCount]: COPY.schedule.issue.invalidCount,
+  [SCHEDULE_FORM_ISSUE_CODES.invalidRecurrence]: COPY.schedule.issue.invalidRecurrence,
 };
 
-/** Текст одного отказа формы: «Дата начала: …». */
+/** Текст одного отказа формы: «Start date: …». */
 export function describeScheduleFormIssue(issue: ScheduleFormIssue): string {
   const path = SCHEDULE_FORM_PATH_LABELS[issue.path] ?? issue.path;
-  const label = SCHEDULE_FORM_ISSUE_LABELS[issue.code] ?? 'проверьте значение';
+  const label = SCHEDULE_FORM_ISSUE_LABELS[issue.code] ?? COPY.schedule.issue.fallback;
 
   return `${path}: ${label}`;
 }

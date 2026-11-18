@@ -22,6 +22,7 @@
  */
 
 import { ApiError, WorkspacePageLimitError, type Workspace } from '@/shared/api';
+import { COPY } from '@/shared/config';
 
 import {
   isSupportedWorkspace,
@@ -107,7 +108,7 @@ export interface WorkspaceListInput {
  * Ни `Problem.detail`, ни имени сервера в текст не попадает: `detail` — это
  * серверная строка, а `AD-39` требует в UI только коды и счётчики.
  */
-const NETWORK_FAILURE_TEXT = 'Нужно соединение с сервером — список рабочих областей не прочитан.';
+const NETWORK_FAILURE_TEXT = COPY.workspaces.listFailure.network;
 
 /** Сеть недоступна: повтор осмыслен, когда соединение вернётся. */
 function networkFailure(): WorkspaceListFailure {
@@ -145,15 +146,18 @@ export function describeWorkspaceListFailure(error: unknown): WorkspaceListFailu
       kind: 'page-limit',
       code: error.code,
       repeatable: false,
-      text:
-        `Проход по списку остановлен на ${error.pages} страницах: сервер вернул тот же курсор. ` +
-        'Повтор не поможет — нужен ответ сервера с другим курсором.',
+      text: COPY.workspaces.listFailure.pageLimit(error.pages),
     };
   }
 
   if (error instanceof ApiError) {
     if (error.kind === 'aborted') {
-      return { kind: 'aborted', code: 'INVALID_REQUEST', repeatable: false, text: 'Запрос отменён.' };
+      return {
+        kind: 'aborted',
+        code: 'INVALID_REQUEST',
+        repeatable: false,
+        text: COPY.workspaces.listFailure.aborted,
+      };
     }
 
     if (error.kind === 'network') {
@@ -165,7 +169,7 @@ export function describeWorkspaceListFailure(error: unknown): WorkspaceListFailu
         kind: 'invalid-response',
         code: error.code ?? 'INVALID_REQUEST',
         repeatable: false,
-        text: 'Ответ сервера не соответствует контракту — список не прочитан.',
+        text: COPY.workspaces.listFailure.invalidResponse,
       };
     }
 
@@ -175,7 +179,7 @@ export function describeWorkspaceListFailure(error: unknown): WorkspaceListFailu
       kind: 'problem',
       code,
       repeatable: isRepeatableStatus(error.status),
-      text: `Сервер отказал: ${code}.`,
+      text: COPY.workspaces.listFailure.rejected(code),
     };
   }
 
@@ -186,7 +190,7 @@ export function describeWorkspaceListFailure(error: unknown): WorkspaceListFailu
     kind: 'invalid-response',
     code: 'UNSUPPORTED',
     repeatable: false,
-    text: 'Не удалось прочитать список рабочих областей.',
+    text: COPY.workspaces.listFailure.unknown,
   };
 }
 

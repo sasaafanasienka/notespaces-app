@@ -16,6 +16,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ApiError } from '@/shared/api';
 import type { WorkspaceMember } from '@/shared/api';
+import { COPY } from '@/shared/config';
 
 import {
   buildWorkspaceMembersState,
@@ -84,7 +85,7 @@ describe('фазы секции (AC1, AC2)', () => {
       userId: MEMBER_ID,
       email: 'member@example.test',
       role: 'MEMBER',
-      roleLabel: 'Участник',
+      roleLabel: COPY.workspaces.member,
       joinedAt: '2026-11-16T09:00:00Z',
     });
   });
