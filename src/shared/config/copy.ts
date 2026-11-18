@@ -111,9 +111,6 @@ export const COPY = {
       'The database on this device is newer than this build, so this version cannot open it. ' +
       'Restart the process: close the app completely and launch it again. ' +
       'Retrying will not help; the data stays in the database.',
-    localDatabase: 'Local database',
-    total: (count: number): string => `Total: ${count}`,
-    trashTotal: (count: number): string => `In trash: ${count}`,
     selected: (count: number): string => `${count} selected`,
     purgeUntil: (date: string): string => `until ${date}`,
     trashPurge: (label: string): string => `In trash ${label}`,

@@ -1,0 +1,46 @@
+import type { ReactNode } from 'react';
+
+import { Box } from '../box';
+import { Text } from '../text';
+
+/**
+ * Badge — короткая метка-пилюля (AD-52).
+ *
+ * Зачем компонент. Метка workspace в шапке списка, роли в настройках области и
+ * «активная» в списке областей — один и тот же визуальный элемент. Собранный на
+ * месте, он разъезжается по отступам и радиусам; здесь одна форма и две роли
+ * цвета: нейтральная поверхность и акцент.
+ *
+ * Почему `numberOfLines={1}`. Название workspace приходит с сервера и может
+ * быть длинным; метка не должна ломать строку шапки на две.
+ */
+export type BadgeTone = 'neutral' | 'accent';
+
+const CONTAINER: Record<BadgeTone, string> = {
+  neutral: 'border border-border bg-surface',
+  accent: 'bg-accent',
+};
+
+const TEXT_TONE: Record<BadgeTone, 'default' | 'on-accent'> = {
+  neutral: 'default',
+  accent: 'on-accent',
+};
+
+export type BadgeProps = {
+  readonly children: ReactNode;
+  readonly tone?: BadgeTone;
+  readonly testID?: string;
+};
+
+export function Badge({ children, tone = 'neutral', testID }: BadgeProps) {
+  return (
+    <Box
+      className={`self-start rounded-full px-3 py-1 ${CONTAINER[tone]}`}
+      testID={testID}
+    >
+      <Text variant="caption" tone={TEXT_TONE[tone]} numberOfLines={1}>
+        {children}
+      </Text>
+    </Box>
+  );
+}

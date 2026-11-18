@@ -6,7 +6,7 @@
  * СГЕНЕРИРОВАНО scripts/gen-tokens.mjs из tokens/tokens.json — не редактировать вручную — do not edit.
  * Пересобрать: npm run tokens:gen
  *
- * Палитра из Figma GPX: шесть цветов (light, gray, blue, orange, brown, dark) в HSLA. Шкала шагов и семантический маппинг — временные (провизорные): базовый оттенок каждого цвета помечен 400, фон дневной темы — light-100. Красный и зелёный появятся позже для error/success; до этого danger = brown, success = blue.
+ * Figma GPX palette: light, gray, blue, orange, brown, dark plus green in HSLA. The step scale and semantic mapping are temporary (provisional): the base shade of each color is marked 400, and the light theme background is light-100. Green was added for success; danger remains brown until a red is sampled from the mock.
  */
 
 @theme {
@@ -15,6 +15,8 @@
   --color-dark-400: hsla(212.7, 28.2%, 15.3%, 1);
   --color-dark-500: hsla(212.7, 28.2%, 11%, 1);
   --color-gray-400: hsla(37.1, 18.3%, 77.5%, 1);
+  --color-green-300: hsla(145, 42%, 58%, 1);
+  --color-green-400: hsla(145, 40%, 36%, 1);
   --color-light-50: hsla(40, 29%, 97%, 1);
   --color-light-100: hsla(40, 29%, 94%, 1);
   --color-light-400: hsla(44, 29.4%, 90%, 1);
@@ -34,7 +36,7 @@
       --color-danger: var(--color-brown-400);
       --color-field: var(--color-dark-500);
       --color-on-accent: var(--color-dark-400);
-      --color-success: var(--color-blue-400);
+      --color-success: var(--color-green-300);
       --color-surface: var(--color-blue-400);
       --color-surface-raised: hsla(37.1, 18.3%, 77.5%, 0.2);
       --color-text: var(--color-light-400);
@@ -56,7 +58,7 @@
       --color-danger: var(--color-brown-400);
       --color-field: var(--color-light-50);
       --color-on-accent: var(--color-dark-400);
-      --color-success: var(--color-blue-400);
+      --color-success: var(--color-green-400);
       --color-surface: var(--color-light-400);
       --color-surface-raised: hsla(37.1, 18.3%, 77.5%, 0.4);
       --color-text: var(--color-dark-400);

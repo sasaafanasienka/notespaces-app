@@ -2,7 +2,7 @@
  * СГЕНЕРИРОВАНО scripts/gen-tokens.mjs из tokens/tokens.json — не редактировать вручную — do not edit.
  * Пересобрать: npm run tokens:gen
  *
- * Палитра из Figma GPX: шесть цветов (light, gray, blue, orange, brown, dark) в HSLA. Шкала шагов и семантический маппинг — временные (провизорные): базовый оттенок каждого цвета помечен 400, фон дневной темы — light-100. Красный и зелёный появятся позже для error/success; до этого danger = brown, success = blue.
+ * Figma GPX palette: light, gray, blue, orange, brown, dark plus green in HSLA. The step scale and semantic mapping are temporary (provisional): the base shade of each color is marked 400, and the light theme background is light-100. Green was added for success; danger remains brown until a red is sampled from the mock.
  */
 
 export const themes = ['dark', 'light'] as const;
@@ -23,10 +23,10 @@ export const semanticKeys = [
 ] as const;
 export type SemanticKey = (typeof semanticKeys)[number];
 
-export const primitiveHues = ['blue', 'brown', 'dark', 'gray', 'light', 'orange'] as const;
+export const primitiveHues = ['blue', 'brown', 'dark', 'gray', 'green', 'light', 'orange'] as const;
 export type PrimitiveHue = (typeof primitiveHues)[number];
 
-export const primitiveSteps = ['50', '100', '400', '500'] as const;
+export const primitiveSteps = ['50', '100', '300', '400', '500'] as const;
 export type PrimitiveStep = (typeof primitiveSteps)[number];
 
 /**
@@ -45,6 +45,10 @@ export const palette = {
   },
   gray: {
     '400': 'hsla(37.1, 18.3%, 77.5%, 1)',
+  },
+  green: {
+    '300': 'hsla(145, 42%, 58%, 1)',
+    '400': 'hsla(145, 40%, 36%, 1)',
   },
   light: {
     '50': 'hsla(40, 29%, 97%, 1)',
@@ -67,7 +71,7 @@ export const tokens = {
     'danger': 'hsla(13.6, 48.2%, 43.1%, 1)',
     'field': 'hsla(212.7, 28.2%, 11%, 1)',
     'on-accent': 'hsla(212.7, 28.2%, 15.3%, 1)',
-    'success': 'hsla(213.1, 17%, 33.5%, 1)',
+    'success': 'hsla(145, 42%, 58%, 1)',
     'surface': 'hsla(213.1, 17%, 33.5%, 1)',
     'surface-raised': 'hsla(37.1, 18.3%, 77.5%, 0.2)',
     'text': 'hsla(44, 29.4%, 90%, 1)',
@@ -80,7 +84,7 @@ export const tokens = {
     'danger': 'hsla(13.6, 48.2%, 43.1%, 1)',
     'field': 'hsla(40, 29%, 97%, 1)',
     'on-accent': 'hsla(212.7, 28.2%, 15.3%, 1)',
-    'success': 'hsla(213.1, 17%, 33.5%, 1)',
+    'success': 'hsla(145, 40%, 36%, 1)',
     'surface': 'hsla(44, 29.4%, 90%, 1)',
     'surface-raised': 'hsla(37.1, 18.3%, 77.5%, 0.4)',
     'text': 'hsla(212.7, 28.2%, 15.3%, 1)',
@@ -102,5 +106,5 @@ export const heroUIMap = {
 export const tokensMeta = {
   source: 'tokens/tokens.json',
   paletteIsTemporary: true,
-  todo: "Figma GPX palette: six colors (light, gray, blue, orange, brown, dark) in HSLA. The step scale and semantic mapping are temporary (provisional): the base shade of each color is marked 400, and the light theme background is light-100. Red and green will be added later for error/success; until then danger = brown, success = blue.",
+  todo: "Figma GPX palette: light, gray, blue, orange, brown, dark plus green in HSLA. The step scale and semantic mapping are temporary (provisional): the base shade of each color is marked 400, and the light theme background is light-100. Green was added for success; danger remains brown until a red is sampled from the mock.",
 } as const;

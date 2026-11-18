@@ -37,8 +37,8 @@ const REQUIRED_SEMANTICS = [
   'text-muted',
 ];
 
-/** Шесть цветов Figma GPX (E10-дизайн); шкала шагов пока неполная. */
-const REQUIRED_HUES = ['blue', 'brown', 'dark', 'gray', 'light', 'orange'];
+/** Семь цветов: шесть из Figma GPX и зелёный для success; шкала шагов пока неполная. */
+const REQUIRED_HUES = ['blue', 'brown', 'dark', 'gray', 'green', 'light', 'orange'];
 
 const REQUIRED_HEROUI = ['--background', '--foreground', '--accent', '--accent-foreground'];
 

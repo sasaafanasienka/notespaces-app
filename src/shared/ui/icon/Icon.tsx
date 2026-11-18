@@ -15,7 +15,7 @@ const StyledIonicons = withUniwind(Ionicons);
 export type IconName = keyof typeof Ionicons.glyphMap;
 
 /** Семантические роли цвета иконки. */
-export type IconTone = 'default' | 'muted' | 'accent' | 'on-accent' | 'danger';
+export type IconTone = 'default' | 'muted' | 'accent' | 'on-accent' | 'danger' | 'success';
 
 const TONE_CLASS: Record<IconTone, string> = {
   default: 'accent-text',
@@ -23,6 +23,7 @@ const TONE_CLASS: Record<IconTone, string> = {
   accent: 'accent-accent',
   'on-accent': 'accent-on-accent',
   danger: 'accent-danger',
+  success: 'accent-success',
 };
 
 export type IconProps = {

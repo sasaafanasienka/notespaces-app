@@ -5,6 +5,7 @@
  * импортирует `heroui-native` и не создаёт `StyleSheet`. Замена кита —
  * изменение этого среза, а не экранов.
  */
+export * from './badge';
 export * from './box';
 export * from './button';
 export * from './empty-state';
@@ -15,5 +16,6 @@ export * from './link';
 export * from './provider';
 export * from './screen';
 export * from './skeleton';
+export * from './spinner';
 export * from './tokens';
 export * from './text';

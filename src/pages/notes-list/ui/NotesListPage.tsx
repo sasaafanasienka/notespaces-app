@@ -22,7 +22,7 @@ import {
 } from '@/entities/workspace';
 import { DeleteNoteButton, RestoreNoteButton, trashItemView } from '@/features/delete-note';
 import { COPY } from '@/shared/config';
-import { Box, Button, EmptyState, Screen, Text } from '@/shared/ui';
+import { Badge, Box, Button, EmptyState, Icon, Screen, Spinner, Text } from '@/shared/ui';
 import { ConflictSheet } from '@/widgets/conflict-sheet';
 
 import {
@@ -232,7 +232,7 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
     setLocalRevision((value) => value + 1);
   }, []);
 
-  const { rows, drafts, status, hasMore, loadingMore, error, failureKind, total, loadMore, retry } =
+  const { rows, drafts, status, hasMore, loadingMore, error, failureKind, loadMore, retry } =
     useNotesList({
       workspaceId: activeWorkspaceId,
       mode,
@@ -504,56 +504,60 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
   }
 
   const inTrash = mode === 'trash';
-  const totalLabel =
-    total === null
-      ? COPY.notes.localDatabase
-      : inTrash
-        ? COPY.notes.trashTotal(total)
-        : COPY.notes.total(total);
 
   return (
     <Screen testID="notes-list-screen">
       <Box padding="md" gap="sm">
-        <Box className="flex-row" justify="between" align="center">
-          <Text variant="title">
-            {inTrash ? COPY.notes.trashTitle : COPY.notes.title}
-          </Text>
-          <Text variant="caption" tone="muted" testID="notes-list-total">
-            {totalLabel}
-          </Text>
-        </Box>
+        <Text variant="title">
+          {inTrash ? COPY.notes.trashTitle : COPY.notes.title}
+        </Text>
         {/* Активный workspace (E8-S6, AC1, AC7): видно, чьи строки читает
             список. Подпись и её наличие решает `resolveNotesActiveWorkspace`;
             когда workspace не определён, строки нет — экран покажет своё
             существующее состояние `notes-list-workspace-missing`. */}
-        {activeHeader.visible ? (
+        <Box className="flex-row items-center justify-between">
+          {activeHeader.visible ? (
+            <Box testID={NOTES_ACTIVE_WORKSPACE_TEST_ID}>
+              <Badge testID={NOTES_ACTIVE_WORKSPACE_LABEL_TEST_ID}>
+                {activeHeader.label}
+              </Badge>
+            </Box>
+          ) : (
+            <Box />
+          )}
+
           <Box
             className="flex-row items-center"
-            gap="sm"
-            testID={NOTES_ACTIVE_WORKSPACE_TEST_ID}
+            testID="notes-sync-status"
+            accessibilityLabel={syncView.label}
           >
-            <Text variant="caption" tone="muted">
-              {activeHeader.caption}
-            </Text>
-            <Text variant="label" testID={NOTES_ACTIVE_WORKSPACE_LABEL_TEST_ID}>
-              {activeHeader.label}
-            </Text>
+            {syncStatus.running ? (
+              <Spinner size="sm" testID="notes-sync-spinner" />
+            ) : (
+              <Icon
+                name={
+                  syncView.tone === 'danger'
+                    ? 'alert-circle'
+                    : syncStatus.runs > 0
+                      ? 'checkmark-circle'
+                      : 'cloud-offline-outline'
+                }
+                size={22}
+                tone={
+                  syncView.tone === 'danger'
+                    ? 'danger'
+                    : syncStatus.runs > 0
+                      ? 'success'
+                      : 'muted'
+                }
+              />
+            )}
           </Box>
-        ) : null}
-        {/* Явный выход живёт в `features/auth` (AC4): только `AUTHENTICATED`/
-            `DEGRADED`, потому что в `REJECTED`/`LOGGED_OUT` экран уже на входе.
-            Отдельная строка — чтобы подтверждение не сжимало заголовок. */}
-
+        </Box>
         {/* `DEGRADED` не выкидывает из приложения (AC3), но объясняет, почему
             изменения недоступны: баннер приходит из `entities/session`. */}
         {screen.showDegradedBanner ? <SessionNotice /> : null}
         {refreshBanner}
-        {/* Действия экрана переехали в нижний бар: создание — меню «+», корзина —
-            отдельный пункт, области и бургер — рядом. Здесь остаётся только
-            состояние синхронизации и отказ создания. */}
-        <Text variant="caption" tone={syncView.tone} testID="notes-sync-status">
-          {syncView.label}
-        </Text>
       </Box>
 
       <Box fill>
