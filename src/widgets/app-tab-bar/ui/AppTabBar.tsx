@@ -76,16 +76,13 @@ function TabButton({
     <Pressable
       onPress={onPress}
       disabled={disabled}
-      className="items-center gap-1 px-2 py-1"
+      className="items-center justify-center px-3 py-3"
       testID={testID}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ disabled, selected: active }}
     >
-      <Icon name={icon} size={22} tone={disabled ? 'muted' : active ? 'accent' : 'default'} />
-      <Text variant="hint" tone={disabled ? 'muted' : active ? 'accent' : 'muted'}>
-        {label}
-      </Text>
+      <Icon name={icon} size={24} tone={disabled ? 'muted' : active ? 'accent' : 'default'} />
     </Pressable>
   );
 }
@@ -157,7 +154,7 @@ export function AppTabBar({
   return (
     <>
       <Box
-        className="mx-4 flex-row items-end justify-between rounded-2xl border border-border bg-surface px-2 pb-1 pt-2"
+        className="mx-4 flex-row items-center justify-between rounded-2xl border border-border bg-surface px-2 py-1"
         testID={testIDs?.bar ?? 'app-tab-bar'}
       >
         <TabButton
@@ -176,7 +173,7 @@ export function AppTabBar({
 
         <Pressable
           onPress={() => setOpen('create')}
-          className="-mt-7 h-14 w-14 items-center justify-center rounded-full border-4 border-bg bg-accent"
+          className="-mt-6 h-14 w-14 items-center justify-center rounded-full border-4 border-bg bg-accent"
           testID={testIDs?.create ?? 'app-tab-bar-create'}
           accessibilityRole="button"
           accessibilityLabel="Создать"
