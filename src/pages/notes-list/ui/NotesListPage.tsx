@@ -1,5 +1,5 @@
-import { FlashList, type ListRenderItem, type ViewToken } from '@shopify/flash-list';
-import { useRouter } from 'expo-router';
+﻿import { FlashList, type ListRenderItem, type ViewToken } from '@shopify/flash-list';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
 import {
@@ -231,6 +231,14 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
   const bumpLocalRevision = useCallback(() => {
     setLocalRevision((value) => value + 1);
   }, []);
+
+  // Возврат с экрана заметки (в том числе сразу после создания): перечитываем
+  // список, иначе новая заметка появится только после синхронизации.
+  useFocusEffect(
+    useCallback(() => {
+      bumpLocalRevision();
+    }, [bumpLocalRevision]),
+  );
 
   const { rows, drafts, status, hasMore, loadingMore, error, failureKind, loadMore, retry } =
     useNotesList({

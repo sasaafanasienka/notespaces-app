@@ -79,11 +79,15 @@ export function AppTabBarHost() {
 
       if (created === null) {
         setCreateError(controller.getState().error ?? COPY.notes.createFailed);
+      } else {
+        // Сразу в редактор: заметка создана для того, чтобы в ней писать, а не
+        // чтобы найти её в списке. Список обновится при возврате (фокус).
+        router.push({ pathname: '/note/[noteId]', params: { noteId: created } });
       }
     } finally {
       controller.dispose();
     }
-  }, [activeWorkspaceId]);
+  }, [activeWorkspaceId, router]);
 
   if (session.restoring || session.needsSignIn) return null;
 
