@@ -91,7 +91,9 @@ export function WorkspaceRowItem({
 
         {items.length === 0 ? null : (
           <ActionIcon
-            icon="ellipsis-horizontal"
+            icon="ellipsis-vertical"
+            size="sm"
+            tone="muted"
             label={COPY.workspaces.menuA11y}
             onPress={() => {
               setMenuOpen(true);
