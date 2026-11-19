@@ -7,6 +7,7 @@
  */
 
 export {
+  daysUntilPurge,
   deleteNoteAction,
   describeLifecycleFailure,
   formatPurgeAfter,

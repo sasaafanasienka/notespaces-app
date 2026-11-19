@@ -8,9 +8,14 @@ import { Box, ListRow, Skeleton } from '@/shared/ui';
  * двигает вёрстку. Оболочка — тот же `ListRow`, что у живой строки: inset и
  * дивайдер не у края экрана.
  */
-export function NoteListRowSkeleton() {
+export type NoteListRowSkeletonProps = {
+  /** У последнего скелетона в пачке дивайдер не рисуем. */
+  readonly bordered?: boolean;
+};
+
+export function NoteListRowSkeleton({ bordered = true }: NoteListRowSkeletonProps) {
   return (
-    <ListRow testID="note-row-skeleton">
+    <ListRow bordered={bordered} testID="note-row-skeleton">
       <Box gap="xs">
         <Skeleton className="h-5 w-3/5" />
         <Skeleton className="h-4 w-4/5" />

@@ -176,7 +176,7 @@ export function AppTabBar({
           }}
           className="border border-border"
         >
-          <Box className="flex-row items-center justify-between bg-surface-raised px-2 py-1">
+          <Box className="flex-row items-center justify-between bg-surface-glass px-2 py-1">
             <TabButton
               icon="arrow-back"
               label={COPY.common.back}
@@ -227,23 +227,35 @@ export function AppTabBar({
         <View className="flex-1 justify-end">
           <Pressable className="absolute inset-0" onPress={close} accessibilityLabel={COPY.common.close} />
 
-          <Box
-            className="mx-4 mb-24 gap-1 rounded-2xl border border-border bg-surface p-2"
+          <BlurView
+            intensity={55}
+            tint="systemUltraThinMaterialLight"
+            blurMethod="dimezisBlurViewSdk31Plus"
+            blurTarget={blurTarget}
+            style={{
+              marginHorizontal: 16,
+              marginBottom: 96,
+              overflow: 'hidden',
+              borderRadius: 16,
+            }}
+            className="border border-border"
             testID={open === 'create' ? testIDs?.createMenu : testIDs?.burgerMenu}
           >
-            {items.map((item) => (
-              <MenuRow
-                key={item.key}
-                item={item}
-                onPress={() => choose(item)}
-                testID={item.key}
-              />
-            ))}
+            <Box className="gap-1 bg-surface-glass p-2">
+              {items.map((item) => (
+                <MenuRow
+                  key={item.key}
+                  item={item}
+                  onPress={() => choose(item)}
+                  testID={item.key}
+                />
+              ))}
 
-            {open === 'burger' && menuFooter !== undefined ? (
-              <Box className="mt-1 gap-1 border-t border-border pt-2">{menuFooter}</Box>
-            ) : null}
-          </Box>
+              {open === 'burger' && menuFooter !== undefined ? (
+                <Box className="mt-1 gap-1 border-t border-border pt-2">{menuFooter}</Box>
+              ) : null}
+            </Box>
+          </BlurView>
         </View>
       </Modal>
     </>

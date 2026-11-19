@@ -48,6 +48,8 @@ export type WorkspaceRowItemProps = {
 		target: NonNullable<WorkspacesScreenRow["activate"]>,
 	) => void;
 	readonly onOpenSettings: (workspaceId: string) => void;
+	/** У последнего элемента списка дивайдер не рисуем. */
+	readonly bordered?: boolean;
 };
 
 type MenuItem = {
@@ -64,6 +66,7 @@ export function WorkspaceRowItem({
 	onOpen,
 	onActivate,
 	onOpenSettings,
+	bordered = true,
 }: WorkspaceRowItemProps) {
 	const [menuOpen, setMenuOpen] = useState(false);
 	const menuAnchor = useRef<ComponentRef<typeof View>>(null);
@@ -105,7 +108,7 @@ export function WorkspaceRowItem({
 	}
 
 	return (
-		<ListRow testID={row.testID}>
+		<ListRow bordered={bordered} testID={row.testID}>
 			<Box
 				className="flex-row items-start justify-between"
 				gap="sm"

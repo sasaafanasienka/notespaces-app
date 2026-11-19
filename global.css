@@ -38,6 +38,7 @@
       --color-on-accent: var(--color-dark-400);
       --color-success: var(--color-green-300);
       --color-surface: var(--color-blue-400);
+      --color-surface-glass: hsla(37.1, 18.3%, 77.5%, 0.16);
       --color-surface-raised: hsla(37.1, 18.3%, 77.5%, 0.2);
       --color-text: var(--color-light-400);
       --color-text-muted: var(--color-gray-400);
@@ -60,6 +61,7 @@
       --color-on-accent: var(--color-dark-400);
       --color-success: var(--color-green-400);
       --color-surface: var(--color-light-400);
+      --color-surface-glass: hsla(37.1, 18.3%, 77.5%, 0.32);
       --color-surface-raised: hsla(37.1, 18.3%, 77.5%, 0.4);
       --color-text: var(--color-dark-400);
       --color-text-muted: var(--color-blue-400);

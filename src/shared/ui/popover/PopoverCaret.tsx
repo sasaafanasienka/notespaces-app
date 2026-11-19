@@ -51,7 +51,7 @@ export function PopoverBubble({
     >
       <Path
         d={d}
-        fill={tokens[scheme].surface}
+        fill={tokens[scheme]['surface-glass']}
         stroke={tokens[scheme].border}
         strokeWidth={1}
         strokeLinejoin="round"

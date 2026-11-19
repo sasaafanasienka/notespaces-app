@@ -113,6 +113,13 @@ export const COPY = {
     selected: (count: number): string => `${count} selected`,
     purgeUntil: (date: string): string => `until ${date}`,
     trashPurge: (label: string): string => `In trash ${label}`,
+    /** Срок до безвозвратного удаления: рядом с бейджами в строке корзины. */
+    trashDaysLeft: (days: number): string =>
+      days <= 0
+        ? 'deletes today'
+        : `${days} ${pluralEn(days, 'day', 'days')} until permanent deletion`,
+    restoreNoteA11y: 'Restore note',
+    purgeNoteA11y: 'Delete note forever',
     readErrorTrash: 'Could not read the trash',
     readErrorNotes: 'Could not read notes',
     readErrorDefault: 'The database did not respond.',

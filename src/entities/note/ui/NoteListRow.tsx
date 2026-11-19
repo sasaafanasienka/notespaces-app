@@ -51,10 +51,13 @@ import type { NoteSyncState } from '../model/useNoteSyncState';
  * его потомок (вложенный `Pressable` на Android отдаёт нажатие внешнему).
  *
  * Почему содержимое меню приходит снаружи. Строка — `entities`, она не имеет
- * права знать про `features/delete-note`. Страница собирает пункт удаления и
- * передаёт его как `menu`; без `menu` кнопки нет вовсе (черновик, корзина).
- * `onDismiss` в меню инжектится здесь: закрыть поповер обязан владелец
- * `menuOpen`, а не страница.
+ * права знать про `features/delete-note`. Страница собирает пункты (удаление,
+ * восстановление, purge) и передаёт их как `menu`; без `menu` кнопки нет
+ * (черновик). `onDismiss` в меню инжектится здесь: закрыть поповер обязан
+ * владелец `menuOpen`, а не страница.
+ *
+ * В корзине страница даёт `workspaceLabel` + `metaCaption` (срок purge) в ряду
+ * с бейджем типа; sync там не показывают.
  *
  * `exiting` — optimistic delete: сначала opacity → 0, затем height → 0, потом
  * `onExitComplete` (перечитать список). Без этого FlashList просто выкинул бы
@@ -78,6 +81,14 @@ export type NoteListRowProps = {
   readonly sync?: NoteSyncState;
   /** Содержимое меню трёх точек (действия строки); без него меню нет. */
   readonly menu?: ReactNode;
+  /** Второй бейдж — имя workspace (корзина). */
+  readonly workspaceLabel?: string | null;
+  /** Подпись после бейджей в том же ряду (срок до purge). */
+  readonly metaCaption?: string | null;
+  /** Скрыть sync-notice (корзина). */
+  readonly hideSync?: boolean;
+  /** Нижний дивайдер; у последнего элемента списка — `false`. */
+  readonly bordered?: boolean;
   /** Строка уходит: fade → collapse. */
   readonly exiting?: boolean;
   /** Анимация закончилась — страница может убрать строку из данных. */
@@ -107,6 +118,10 @@ export const NoteListRow = memo(function NoteListRow({
   onPress,
   sync,
   menu,
+  workspaceLabel = null,
+  metaCaption = null,
+  hideSync = false,
+  bordered = true,
   exiting = false,
   onExitComplete,
 }: NoteListRowProps) {
@@ -191,7 +206,7 @@ export const NoteListRow = memo(function NoteListRow({
       }}
       testID={`note-row-${note.id}`}
     >
-      <ListRow>
+      <ListRow bordered={bordered}>
         <Box className="flex-row items-start justify-between" gap="sm">
           <Pressable
             onPress={onPress === undefined ? undefined : () => onPress(note.id)}
@@ -216,11 +231,19 @@ export const NoteListRow = memo(function NoteListRow({
                 </Text>
               )}
 
-              <Box className="flex-row">
+              <Box className="flex-row flex-wrap items-center" gap="sm">
                 <Badge testID="note-row-type">{formatNoteType(note.type)}</Badge>
+                {workspaceLabel === null || workspaceLabel === '' ? null : (
+                  <Badge testID="note-row-workspace">{workspaceLabel}</Badge>
+                )}
+                {metaCaption === null || metaCaption === '' ? null : (
+                  <Text variant="hint" tone="muted" testID="note-row-meta">
+                    {metaCaption}
+                  </Text>
+                )}
               </Box>
 
-              {view.syncNotice === null ? null : (
+              {hideSync || view.syncNotice === null ? null : (
                 <Text
                   variant="caption"
                   tone={view.syncNotice.tone}

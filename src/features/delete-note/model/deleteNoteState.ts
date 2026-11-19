@@ -57,6 +57,29 @@ export function formatPurgeAfter(
 }
 
 /**
+ * Сколько полных суток осталось до `purgeAfter` (ceiling).
+ *
+ * `null` — срока нет или он битый. `0` — срок уже наступил или сегодня.
+ * Счётчик, а не дата: в строке корзины рядом с бейджами читается быстрее.
+ */
+export function daysUntilPurge(
+  purgeAfter: string | null,
+  nowMs: number = Date.now(),
+): number | null {
+  if (purgeAfter === null || purgeAfter.trim() === '') return null;
+
+  const instant = Date.parse(purgeAfter);
+
+  if (!Number.isFinite(instant)) return null;
+
+  const remainingMs = instant - nowMs;
+
+  if (remainingMs <= 0) return 0;
+
+  return Math.ceil(remainingMs / (24 * 60 * 60 * 1000));
+}
+
+/**
  * `purgeAfter` из `raw_json` строки (AC3).
  *
  * `TOMBSTONE` сливает `deletedAt`/`purgeAfter` в `raw_json`, не заводя колонок
@@ -85,6 +108,8 @@ export interface TrashItemView {
   readonly noteId: string;
   /** Подпись срока очистки; `null` — сервер его не называл. */
   readonly purgeAfterLabel: string | null;
+  /** Суток до безвозвратного удаления; `null` — срока нет. */
+  readonly purgeDaysLeft: number | null;
   /** Восстановление доступно только у `TOMBSTONED` (AC4, AC5). */
   readonly canRestore: boolean;
   /** Явное «удалить навсегда» — только у `TOMBSTONED` (AD-46). */
@@ -108,15 +133,19 @@ export function trashItemView(
     return {
       noteId: note.id,
       purgeAfterLabel: null,
+      purgeDaysLeft: null,
       canRestore: false,
       canPurge: false,
       actionLabel: note.lifecycle === 'PURGING' ? PURGING_ACTION_LABEL : '',
     };
   }
 
+  const purgeAfter = readPurgeAfter(note.rawJson);
+
   return {
     noteId: note.id,
-    purgeAfterLabel: formatPurgeAfter(readPurgeAfter(note.rawJson), formatDate),
+    purgeAfterLabel: formatPurgeAfter(purgeAfter, formatDate),
+    purgeDaysLeft: daysUntilPurge(purgeAfter),
     canRestore: true,
     canPurge: true,
     actionLabel: RESTORE_ACTION_LABEL,

@@ -332,12 +332,13 @@ export function WorkspacesPage() {
             </Box>
           ) : (
             <Box testID={IDS.list}>
-              {view.rows.map((row) => (
+              {view.rows.map((row, index) => (
                 <WorkspaceRowItem
                   key={row.id}
                   row={row}
                   currentUserId={session.userId}
                   auth={sessionAuth}
+                  bordered={index < view.rows.length - 1}
                   onOpen={openWorkspace}
                   onActivate={activate}
                   onOpenSettings={(workspaceId) => {

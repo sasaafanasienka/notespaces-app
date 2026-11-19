@@ -483,95 +483,12 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
    * `missing` — ещё не скачано, `unavailable` — контент недоступен без сети
    * (AD-55). Строка не ходит ни в базу, ни в сеть (AC2).
    *
-   * Действие под строкой — из `features/*` (E6-S8, AC6): в обычном списке
-   * «Удалить», в корзине — срок очистки и действия строки. Черновик в обычном
-   * списке рисуется той же строкой: заголовка у него нет, поэтому виден
+   * Действия строки — из `features/*` в меню трёх точек (E6-S8, AC6): в списке
+   * «Удалить», в корзине — «Восстановить» / «Удалить навсегда». Срок purge —
+   * caption рядом с бейджами, не отдельный блок под карточкой. Черновик в
+   * обычном списке рисуется той же строкой: заголовка у него нет, поэтому виден
    * плейсхолдер «тип и дата» (AD-47).
    */
-  const renderItem: ListRenderItem<NotesListItem> = useCallback(
-    ({ item }) => {
-      if (item.kind === 'skeleton') {
-        return <NoteListRowSkeleton />;
-      }
-
-      // В корзине строка не открывается: удалённая заметка не редактируется, а
-      // единственные действия — «Восстановить» и явная очистка (AD-46). Нажатие
-      // увело бы в редактор и в сокет, которого у `TOMBSTONED` быть не должно.
-      const noteId = item.note.id;
-      const row = (
-        <NoteListRow
-          note={item.note}
-          title={prefetch.titles.get(noteId)}
-          preview={prefetch.previews.get(noteId)}
-          contentState={prefetch.contentStateFor(item.note)}
-          sync={states.states.get(noteId)}
-          onPress={mode === 'trash' ? undefined : openNote}
-          exiting={exitingIds.has(noteId)}
-          onExitComplete={() => {
-            finalizeDeleteExit(noteId, 'anim');
-          }}
-          menu={
-            mode === 'list' && !item.draft ? (
-              <DeleteNoteButton
-                noteId={noteId}
-                baseVersion={item.note.version}
-                onWillDelete={() => {
-                  beginDeleteExit(noteId);
-                }}
-                onChanged={() => {
-                  finalizeDeleteExit(noteId, 'delete');
-                }}
-                onFailed={() => {
-                  cancelDeleteExit(noteId);
-                }}
-                testID={NOTE_DELETE_TEST_ID}
-                appearance="menu"
-              />
-            ) : undefined
-          }
-        />
-      );
-
-      if (mode === 'trash') {
-        const view = trashItemView(item.note, formatNoteDate);
-
-        return (
-          <Box>
-            {row}
-            <Box padding="md" gap="sm">
-              {view.purgeAfterLabel === null ? null : (
-                <Text variant="caption" tone="muted">
-                  {COPY.notes.trashPurge(view.purgeAfterLabel)}
-                </Text>
-              )}
-              <RestoreNoteButton
-                view={view}
-                onChanged={bumpLocalRevision}
-                restoreTestID={NOTE_RESTORE_TEST_ID}
-                purgeTestID={NOTE_PURGE_TEST_ID}
-              />
-            </Box>
-          </Box>
-        );
-      }
-
-      return row;
-    },
-    [
-      mode,
-      prefetch.titles,
-      prefetch.previews,
-      prefetch.contentStateFor,
-      openNote,
-      states.states,
-      bumpLocalRevision,
-      exitingIds,
-      beginDeleteExit,
-      cancelDeleteExit,
-      finalizeDeleteExit,
-    ],
-  );
-
   const holdForLocalHydrate = shouldHoldNotesListForLocalHydrate({
     mode,
     screenKind: screen.kind,
@@ -598,6 +515,89 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
       screen.skeletonCount,
       loadingMore,
       holdForLocalHydrate,
+    ],
+  );
+
+  const renderItem: ListRenderItem<NotesListItem> = useCallback(
+    ({ item, index }) => {
+      const bordered = index < items.length - 1;
+
+      if (item.kind === 'skeleton') {
+        return <NoteListRowSkeleton bordered={bordered} />;
+      }
+
+      // В корзине строка не открывается: удалённая заметка не редактируется, а
+      // единственные действия — «Восстановить» и явная очистка (AD-46). Нажатие
+      // увело бы в редактор и в сокет, которого у `TOMBSTONED` быть не должно.
+      const noteId = item.note.id;
+      const trashView =
+        mode === 'trash' ? trashItemView(item.note, formatNoteDate) : null;
+      const trashMeta =
+        trashView?.purgeDaysLeft === null || trashView?.purgeDaysLeft === undefined
+          ? null
+          : COPY.notes.trashDaysLeft(trashView.purgeDaysLeft);
+      const workspaceLabel = activeHeader.visible ? activeHeader.label : null;
+
+      return (
+        <NoteListRow
+          note={item.note}
+          title={prefetch.titles.get(noteId)}
+          preview={prefetch.previews.get(noteId)}
+          contentState={prefetch.contentStateFor(item.note)}
+          sync={mode === 'trash' ? undefined : states.states.get(noteId)}
+          onPress={mode === 'trash' ? undefined : openNote}
+          hideSync={mode === 'trash'}
+          workspaceLabel={mode === 'trash' ? workspaceLabel : null}
+          metaCaption={trashMeta}
+          bordered={bordered}
+          exiting={exitingIds.has(noteId)}
+          onExitComplete={() => {
+            finalizeDeleteExit(noteId, 'anim');
+          }}
+          menu={
+            mode === 'list' && !item.draft ? (
+              <DeleteNoteButton
+                noteId={noteId}
+                baseVersion={item.note.version}
+                onWillDelete={() => {
+                  beginDeleteExit(noteId);
+                }}
+                onChanged={() => {
+                  finalizeDeleteExit(noteId, 'delete');
+                }}
+                onFailed={() => {
+                  cancelDeleteExit(noteId);
+                }}
+                testID={NOTE_DELETE_TEST_ID}
+                appearance="menu"
+              />
+            ) : trashView === null ? undefined : (
+              <RestoreNoteButton
+                view={trashView}
+                onChanged={bumpLocalRevision}
+                restoreTestID={NOTE_RESTORE_TEST_ID}
+                purgeTestID={NOTE_PURGE_TEST_ID}
+                appearance="menu"
+              />
+            )
+          }
+        />
+      );
+    },
+    [
+      mode,
+      items.length,
+      activeHeader,
+      prefetch.titles,
+      prefetch.previews,
+      prefetch.contentStateFor,
+      openNote,
+      states.states,
+      bumpLocalRevision,
+      exitingIds,
+      beginDeleteExit,
+      cancelDeleteExit,
+      finalizeDeleteExit,
     ],
   );
 
@@ -671,49 +671,49 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
   return (
     <Screen testID="notes-list-screen">
       <Box padding="md" gap="sm">
-        {/* Активный workspace (E8-S6, AC1, AC7): видно, чьи строки читает
-            список. Подпись и её наличие решает `resolveNotesActiveWorkspace`;
-            когда workspace не определён, строки нет — экран покажет своё
-            существующее состояние `notes-list-workspace-missing`. */}
-        <Box className="flex-row items-center justify-between">
-          {activeHeader.visible ? (
-            <Box testID={NOTES_ACTIVE_WORKSPACE_TEST_ID}>
-              <Badge testID={NOTES_ACTIVE_WORKSPACE_LABEL_TEST_ID}>
-                {activeHeader.label}
-              </Badge>
-            </Box>
-          ) : (
-            <Box />
-          )}
-
-          <Box
-            className="flex-row items-center"
-            testID="notes-sync-status"
-            accessibilityLabel={syncView.label}
-          >
-            {syncStatus.running ? (
-              <Spinner size="sm" testID="notes-sync-spinner" />
+        {/* Шапка workspace+sync — только у списка. В корзине сверху только
+            заголовок: бейдж workspace уже на строке, sync там не нужен. */}
+        {inTrash ? null : (
+          <Box className="flex-row items-center justify-between">
+            {activeHeader.visible ? (
+              <Box testID={NOTES_ACTIVE_WORKSPACE_TEST_ID}>
+                <Badge testID={NOTES_ACTIVE_WORKSPACE_LABEL_TEST_ID}>
+                  {activeHeader.label}
+                </Badge>
+              </Box>
             ) : (
-              <Icon
-                name={
-                  syncView.tone === 'danger'
-                    ? 'alert-circle'
-                    : syncStatus.runs > 0
-                      ? 'checkmark-circle'
-                      : 'cloud-offline-outline'
-                }
-                size={22}
-                tone={
-                  syncView.tone === 'danger'
-                    ? 'danger'
-                    : syncStatus.runs > 0
-                      ? 'success'
-                      : 'muted'
-                }
-              />
+              <Box />
             )}
+
+            <Box
+              className="flex-row items-center"
+              testID="notes-sync-status"
+              accessibilityLabel={syncView.label}
+            >
+              {syncStatus.running ? (
+                <Spinner size="sm" testID="notes-sync-spinner" />
+              ) : (
+                <Icon
+                  name={
+                    syncView.tone === 'danger'
+                      ? 'alert-circle'
+                      : syncStatus.runs > 0
+                        ? 'checkmark-circle'
+                        : 'cloud-offline-outline'
+                  }
+                  size={22}
+                  tone={
+                    syncView.tone === 'danger'
+                      ? 'danger'
+                      : syncStatus.runs > 0
+                        ? 'success'
+                        : 'muted'
+                  }
+                />
+              )}
+            </Box>
           </Box>
-        </Box>
+        )}
 
         <Text variant="title">
           {inTrash ? COPY.notes.trashTitle : COPY.notes.title}

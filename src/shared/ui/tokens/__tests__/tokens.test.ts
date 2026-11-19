@@ -32,6 +32,7 @@ const REQUIRED_SEMANTICS = [
   'on-accent',
   'success',
   'surface',
+  'surface-glass',
   'surface-raised',
   'text',
   'text-muted',

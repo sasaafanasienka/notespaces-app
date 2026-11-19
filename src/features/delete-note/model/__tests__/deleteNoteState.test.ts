@@ -12,6 +12,7 @@ import type { NoteProjection } from '@/entities/note';
 import { COPY } from '@/shared/config';
 
 import {
+  daysUntilPurge,
   describeLifecycleFailure,
   formatPurgeAfter,
   readPurgeAfter,
@@ -63,13 +64,22 @@ describe('trashItemView (AC3, AC5, AC6)', () => {
   it('TOMBSTONED восстанавливается и показывает срок', () => {
     const view = trashItemView(projection(), () => '14 дек. 2026');
 
-    expect(view).toEqual({
+    expect(view).toMatchObject({
       noteId: projection().id,
       purgeAfterLabel: COPY.notes.purgeUntil('14 дек. 2026'),
       canRestore: true,
       canPurge: true,
       actionLabel: COPY.notes.restoreAction,
     });
+    expect(view.purgeDaysLeft).toEqual(expect.any(Number));
+  });
+
+  it('daysUntilPurge считает ceiling суток до срока', () => {
+    const now = Date.parse('2026-12-12T11:00:00.000Z');
+
+    expect(daysUntilPurge(PURGE_AFTER, now)).toBe(2);
+    expect(daysUntilPurge(PURGE_AFTER, Date.parse(PURGE_AFTER))).toBe(0);
+    expect(daysUntilPurge(null, now)).toBeNull();
   });
 
   it('TOMBSTONED без purgeAfter показывает строку без срока', () => {
