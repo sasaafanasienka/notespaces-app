@@ -253,3 +253,20 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-notes-list-local-preview-hydrate.md`
   summary: Защитить local hydrate gate от зависания openDatabase/read (таймаут → снять скелетоны).
   evidence: maybe-false high unverified: если Promise hydrate никогда не settles, `localHydrateReady` остаётся false и список навсегда в скелетонах. Что закроет: hang-harness или watchdog timeout в hydrate effect с setHydratedKey.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-fix-dev-build.md`
+  summary: Floating-бар на expo-blur не проверен по теме и деградации: светлый 	int, отсутствие fallback при API < 31 и при неразрешённом lurTarget, нет теста на бар.
+  evidence: BlurView получает 	int="systemUltraThinMaterialLight" независимо от темы, lurMethod="dimezisBlurViewSdk31Plus" ниже API 31 деградирует в 
+one, а без lurTarget native-вид ставит BlurMethod.NONE; в обоих случаях остаётся только полупрозрачная подложка g-surface-raised, и текст списка виден под иконками. Плюс className на стороннем BlurView не превращается в стиль без withUniwind, а spect-square у «+» делает 48 dp цель производной от высоты пилюли. Найдено blind-hunter при починке сборки; это работа по floating-бару, не по сборке.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-fix-dev-build.md`
+  summary: expo-blur протёк в shared/ui и в виджет: срез lur-target владеет ref-плумбингом, но не даёт готовой поверхности, а сырые intensity/orderRadius/style живут вне shared/ui вопреки AD-52.
+  evidence: BlurTargetView импортируется в src/shared/ui/blur-target, BlurView — прямо в src/widgets/app-tab-bar/ui/AppTabBar.tsx; значения intensity={55}, orderRadius: 16, lex, overflow, paddingBottom заданы литералами в виджете и _layout.tsx. Провайдер при этом имеет три политики отсутствия (throw в AppBlurTarget, undefined в useAppBlurTarget, no-op у bottom-inset), а AppBlurTargetProps не принимает className/	estID. Найдено blind-hunter; решение о границе слоя должен принять владелец floating-бара.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-fix-dev-build.md`
+  summary: scripts/dev-android.mjs после доработки запускает AVD с флагами, отличными от проверенных в environment-notes.md, и имеет несколько ошибок жизненного цикла.
+  evidence: Скрипт стартует emulator -avd <AVD> -netdelay none -netspeed full, тогда как проверенная команда — -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot-save -memory 4096; sdkRoot падает на путь с пробелом вместо джунка C:\AndroidSdk; ветка «эмулятор не найден» недостижима после .find(... ?? 'emulator'); у spawn нет error-листенера; waitForBoot возвращает подтверждённый serial, но ensureDevice его выбрасывает и берёт новый listDevices(); лог db reverse (+8081) врёт при PORT=8081, старые маппинги не чистятся; заголовок всё ещё обещает «не собирает и не устанавливает APK». Найдено blind-hunter; к починке сборки это отношения не имеет, но одну команду стоит довести.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-fix-dev-build.md`
+  summary: expo-blur добавлен с диапазоном ~58.0.6 среди точных пинов и отсутствует в PRD/эпиках; рядом остался неиспользуемый expo-glass-effect.
+  evidence: package.json пинит остальные Expo-пакеты точно, а expo-blur — диапазоном; таблица стека в PRD.md:84 и epics.md его не содержит; expo-glass-effect уже стоит в deferred-work.md как кандидат на удаление. Найдено blind-hunter; решение о зависимости — за владельцем floating-бара.

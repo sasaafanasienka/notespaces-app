@@ -1,20 +1,16 @@
 #!/usr/bin/env node
 /**
- * Один шаг локальной разработки: Metro + adb reverse + запуск приложения.
- *
- * Зачем скрипт. «Ежедневный» цикл состоит из трёх команд, и две из них легко
- * забыть: без `adb reverse` приложение висит на сплэше, без запуска Activity —
- * показывает старое состояние. Здесь это одна команда:
+ * Один шаг локальной разработки: эмулятор (если надо) + Metro + adb reverse +
+ * запуск приложения.
  *
  *   npm run dev:android
  *
  * Что делает:
- * 1. находит подключённое устройство (эмулятор или телефон; `ANDROID_SERIAL`
- *    выбирает явно);
- * 2. если Metro уже слушает порт — не поднимает второй, иначе запускает
- *    `expo start`;
- * 3. пробрасывает порт Metro на устройство (`adb reverse`);
- * 4. запускает установленное debug-приложение.
+ * 1. если нет device в `adb` — поднимает AVD (`ANDROID_AVD`, по умолчанию
+ *    `Pixel_9`) и ждёт boot;
+ * 2. выбирает устройство (`ANDROID_SERIAL` или то, где уже стоит debug APK);
+ * 3. если Metro уже слушает порт — не поднимает второй, иначе `expo start`;
+ * 4. `adb reverse` + `am start` установленного debug-приложения.
  *
  * Чего НЕ делает: не собирает и не устанавливает APK. Для первой сборки или
  * после нативной зависимости — `npx expo run:android --device <serial>`.
@@ -32,12 +28,26 @@ const APP_ID = 'com.sasaafanasienka.notespacesapp';
 const ACTIVITY = `${APP_ID}/.MainActivity`;
 const PORT = process.env.EXPO_PORT ?? '8475';
 const CLEAR = process.env.EXPO_CLEAR === '1';
+const AVD = process.env.ANDROID_AVD ?? 'Pixel_9';
+const BOOT_TIMEOUT_MS = 180_000;
+
+const sdkRoot =
+  process.env.ANDROID_HOME
+  ?? process.env.ANDROID_SDK_ROOT
+  ?? join(process.env.LOCALAPPDATA ?? '', 'Android', 'Sdk');
 
 const adb =
+  [join(sdkRoot, 'platform-tools', 'adb.exe'), 'adb'].find(
+    (candidate) => candidate === 'adb' || existsSync(candidate),
+  ) ?? 'adb';
+
+const emulatorBin =
   [
-    join(process.env.LOCALAPPDATA ?? '', 'Android', 'Sdk', 'platform-tools', 'adb.exe'),
-    'adb',
-  ].find((candidate) => candidate === 'adb' || existsSync(candidate)) ?? 'adb';
+    join(sdkRoot, 'emulator', 'emulator.exe'),
+    join(sdkRoot, 'emulator', 'emulator'),
+    'emulator',
+  ].find((candidate) => candidate === 'emulator' || existsSync(candidate))
+  ?? 'emulator';
 
 const adbRun = (args, options = {}) =>
   execFileSync(adb, args, { encoding: 'utf8', ...options }).trim();
@@ -45,16 +55,77 @@ const adbRun = (args, options = {}) =>
 /** Строки вывода adb: на Windows приходят с `\r`, поэтому режем оба перевода. */
 const adbLines = (text) => text.split(/\r?\n/).map((line) => line.trim());
 
-const devices = adbLines(adbRun(['devices']))
-  .slice(1)
-  .map((line) => line.split('\t'))
-  .filter(([, state]) => state === 'device')
-  .map(([serial]) => serial);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const listDevices = () =>
+  adbLines(adbRun(['devices']))
+    .slice(1)
+    .map((line) => line.split('\t'))
+    .filter(([, state]) => state === 'device')
+    .map(([serial]) => serial);
 
 const isInstalled = (target) =>
   adbLines(adbRun(['-s', target, 'shell', 'pm', 'list', 'packages'])).includes(
     `package:${APP_ID}`,
   );
+
+const waitForBoot = async (timeoutMs) => {
+  const startedAt = Date.now();
+
+  while (Date.now() - startedAt < timeoutMs) {
+    try {
+      const serials = listDevices();
+      if (serials.length > 0) {
+        const boot = adbRun(['-s', serials[0], 'shell', 'getprop', 'sys.boot_completed']);
+        if (boot.trim() === '1') return serials[0];
+      }
+    } catch {
+      // adb ещё не готов — крутим дальше
+    }
+    await sleep(2000);
+  }
+
+  return undefined;
+};
+
+const ensureDevice = async () => {
+  let devices = listDevices();
+  if (devices.length > 0) return devices;
+
+  if (!existsSync(emulatorBin) && emulatorBin !== 'emulator') {
+    console.error(
+      `Эмулятор не найден (${emulatorBin}).\n`
+        + 'Поставь Android SDK Emulator или задай ANDROID_HOME.',
+    );
+    process.exit(1);
+  }
+
+  console.log(`Нет device — поднимаю AVD ${AVD}…`);
+  const child = spawn(
+    emulatorBin,
+    ['-avd', AVD, '-netdelay', 'none', '-netspeed', 'full'],
+    {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    },
+  );
+  child.unref();
+
+  const booted = await waitForBoot(BOOT_TIMEOUT_MS);
+  if (booted === undefined) {
+    console.error(
+      `AVD ${AVD} не загрузился за ${BOOT_TIMEOUT_MS / 1000}с.\n`
+        + 'Проверь Android Studio → Device Manager или `emulator -list-avds`.',
+    );
+    process.exit(1);
+  }
+
+  console.log(`Эмулятор готов (${booted}).`);
+  return listDevices();
+};
+
+const devices = await ensureDevice();
 
 // Приоритет — устройство, где debug-сборка уже стоит: эмулятор может быть
 // подключён, но пуст, и тогда `adb shell am start` просто некуда идти.
@@ -64,7 +135,7 @@ const serial = process.env.ANDROID_SERIAL ?? withApp[0] ?? devices[0];
 if (serial === undefined) {
   console.error(
     'Нет подключённого устройства.\n'
-      + 'Эмулятор: emulator -avd Pixel_9\n'
+      + `Эмулятор: emulator -avd ${AVD}\n`
       + 'Телефон: включи отладку по USB и проверь `adb devices`.',
   );
   process.exit(1);
@@ -84,7 +155,7 @@ const waitForMetro = async (timeoutMs) => {
 
   while (Date.now() - startedAt < timeoutMs) {
     if (await metroUp()) return true;
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await sleep(500);
   }
 
   return false;
@@ -93,8 +164,13 @@ const waitForMetro = async (timeoutMs) => {
 const installed = () => isInstalled(serial);
 
 const forwardAndLaunch = () => {
+  // Debug APK после `expo run:android` по умолчанию лезет на 8081; Metro у нас
+  // на PORT (часто 8475 из‑за Windows reserved). Проброс 8081→PORT обязателен.
   adbRun(['-s', serial, 'reverse', `tcp:${PORT}`, `tcp:${PORT}`]);
-  console.log(`adb reverse tcp:${PORT} tcp:${PORT} — ok (${serial})`);
+  if (PORT !== '8081') {
+    adbRun(['-s', serial, 'reverse', 'tcp:8081', `tcp:${PORT}`]);
+  }
+  console.log(`adb reverse tcp:${PORT} (+8081) — ok (${serial})`);
 
   if (!installed()) {
     console.error(

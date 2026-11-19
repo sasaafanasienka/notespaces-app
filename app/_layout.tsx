@@ -13,7 +13,12 @@ import {
   resetWorkspaceSelection,
   shouldResetProjection,
 } from '@/entities/workspace';
-import { AppBottomInsetProvider, BrandSplash } from '@/shared/ui';
+import {
+  AppBlurTarget,
+  AppBlurTargetProvider,
+  AppBottomInsetProvider,
+  BrandSplash,
+} from '@/shared/ui';
 
 import { AppProviders } from './providers';
 import { AppTabBarHost } from './providers/AppTabBarHost';
@@ -177,10 +182,15 @@ export default function RootLayout() {
       {/* Бар — overlay над стеком: контент на всю высоту экрана и скроллится
           под pill. Высоту бара репортит `AppBottomInsetProvider`. */}
       <AppBottomInsetProvider>
-        <View className="flex-1">
-          <SessionGate />
-          <AppTabBarHost />
-        </View>
+        <AppBlurTargetProvider>
+          <View className="flex-1">
+            {/* Контент в BlurTarget: Android BlurView бара блюрит именно его. */}
+            <AppBlurTarget style={{ flex: 1 }}>
+              <SessionGate />
+            </AppBlurTarget>
+            <AppTabBarHost />
+          </View>
+        </AppBlurTargetProvider>
       </AppBottomInsetProvider>
     </AppProviders>
   );

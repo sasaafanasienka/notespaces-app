@@ -7,6 +7,7 @@
  */
 export * from './action-icon';
 export * from './badge';
+export * from './blur-target';
 export * from './bottom-inset';
 export * from './box';
 export * from './brand-splash';

@@ -1,8 +1,9 @@
+import { BlurView } from 'expo-blur';
 import { useCallback, useState, type ReactNode } from 'react';
 import { Modal, Pressable, View } from 'react-native';
 
 import { COPY } from '@/shared/config';
-import { Box, Icon, Text, type IconName } from '@/shared/ui';
+import { Box, Icon, Text, useAppBlurTarget, type IconName } from '@/shared/ui';
 
 /**
  * AppTabBar — нижний таб-бар приложения (AD-50: виджет, не страница).
@@ -16,9 +17,9 @@ import { Box, Icon, Text, type IconName } from '@/shared/ui';
  * слоёв на весь экран и без нового пакета; панель — обычная карточка на
  * семантике (`surface`, `border`).
  *
- * Почему кнопка «+» поднята. Она — главное действие экрана, поэтому рисуется
- * кругом акцента и выходит над полосой; остальные четыре пункта остаются
- * равными и не конкурируют за внимание.
+ * Почему «+» отдельным блоком. Создание — главное действие, его не смешиваем
+ * с навигацией: слева frosted pill (BlurView) с back/areas/trash/menu,
+ * справа отдельная accent-кнопка. Два блока, не одна полоса.
  */
 export type AppTabBarItem = {
   readonly key: string;
@@ -140,6 +141,7 @@ export function AppTabBar({
   testIDs,
 }: AppTabBarProps) {
   const [open, setOpen] = useState<MenuKind>(null);
+  const blurTarget = useAppBlurTarget();
 
   const close = useCallback(() => setOpen(null), []);
 
@@ -160,47 +162,59 @@ export function AppTabBar({
 
   return (
     <>
-      <Box
-        className="mx-4 flex-row items-center justify-between rounded-2xl border border-border bg-surface px-2 py-1"
-        testID={testIDs?.bar ?? 'app-tab-bar'}
-      >
-        <TabButton
-          icon="arrow-back"
-          label={COPY.common.back}
-          disabled={!canGoBack}
-          onPress={onBack}
-          testID={testIDs?.back}
-        />
-        <TabButton
-          icon="albums-outline"
-          label={COPY.workspaces.title}
-          onPress={onWorkspaces}
-          testID={testIDs?.workspaces}
-        />
+      <Box className="mx-4 flex-row items-stretch gap-2" testID={testIDs?.bar ?? 'app-tab-bar'}>
+        <BlurView
+          intensity={55}
+          tint="systemUltraThinMaterialLight"
+          blurMethod="dimezisBlurViewSdk31Plus"
+          blurTarget={blurTarget}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            overflow: 'hidden',
+            borderRadius: 16,
+          }}
+          className="border border-border"
+        >
+          <Box className="flex-row items-center justify-between bg-surface-raised px-2 py-1">
+            <TabButton
+              icon="arrow-back"
+              label={COPY.common.back}
+              disabled={!canGoBack}
+              onPress={onBack}
+              testID={testIDs?.back}
+            />
+            <TabButton
+              icon="albums-outline"
+              label={COPY.workspaces.title}
+              onPress={onWorkspaces}
+              testID={testIDs?.workspaces}
+            />
+            <TabButton
+              icon="trash-outline"
+              label={COPY.notes.trashTitle}
+              active={trashActive}
+              onPress={onTrash}
+              testID={testIDs?.trash}
+            />
+            <TabButton
+              icon="menu"
+              label={COPY.common.menu}
+              onPress={() => setOpen('burger')}
+              testID={testIDs?.menu ?? 'app-tab-bar-menu'}
+            />
+          </Box>
+        </BlurView>
 
         <Pressable
           onPress={() => setOpen('create')}
-          className="-mt-6 h-14 w-14 items-center justify-center rounded-full border-4 border-bg bg-accent"
+          className="aspect-square items-center justify-center rounded-2xl bg-accent"
           testID={testIDs?.create ?? 'app-tab-bar-create'}
           accessibilityRole="button"
           accessibilityLabel={COPY.common.create}
         >
           <Icon name="add" size={28} tone="on-accent" />
         </Pressable>
-
-        <TabButton
-          icon="trash-outline"
-          label={COPY.notes.trashTitle}
-          active={trashActive}
-          onPress={onTrash}
-          testID={testIDs?.trash}
-        />
-        <TabButton
-          icon="menu"
-          label={COPY.common.menu}
-          onPress={() => setOpen('burger')}
-          testID={testIDs?.menu ?? 'app-tab-bar-menu'}
-        />
       </Box>
 
       <Modal
