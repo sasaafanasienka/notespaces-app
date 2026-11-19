@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
-import { Typography } from 'heroui-native/text';
-import { tv, type VariantProps } from 'tailwind-variants';
+import type { ReactNode } from "react";
+import { Typography } from "heroui-native/text";
+import { tv, type VariantProps } from "tailwind-variants";
 
 /**
  * Text — типографика слоя `shared/ui` поверх `heroui-native/text` (AD-52).
@@ -13,76 +13,79 @@ import { tv, type VariantProps } from 'tailwind-variants';
  * `--color-foreground` кита.
  */
 const KIT_TYPE = {
-  title: 'h2',
-  subtitle: 'h4',
-  body: 'body',
-  caption: 'body-sm',
-  hint: 'body-xs',
-  label: 'body-sm',
+	title: "h2",
+	subtitle: "h4",
+	body: "body",
+	caption: "body-sm",
+	hint: "body-xs",
+	label: "body-sm",
 } as const;
 
 const text = tv({
-  variants: {
-    variant: {
-      title: '',
-      subtitle: '',
-      body: '',
-      caption: '',
-      hint: '',
-      label: 'font-medium',
-    },
-    tone: {
-      default: 'text-text',
-      muted: 'text-text-muted',
-      accent: 'text-accent',
-      'on-accent': 'text-on-accent',
-      danger: 'text-danger',
-    },
-    weight: {
-      normal: 'font-normal',
-      medium: 'font-medium',
-      semibold: 'font-semibold',
-      bold: 'font-bold',
-    },
-  },
-  defaultVariants: {
-    variant: 'body',
-    tone: 'default',
-  },
+	// Китовый leading (~1.5) чуть широкий — `snug` (1.375) уплотняет все роли
+	// одной точкой, не трогая размеры `type` у Typography.
+	base: "leading-tight",
+	variants: {
+		variant: {
+			title: "",
+			subtitle: "",
+			body: "",
+			caption: "",
+			hint: "",
+			label: "font-medium",
+		},
+		tone: {
+			default: "text-text",
+			muted: "text-text-muted",
+			accent: "text-accent",
+			"on-accent": "text-on-accent",
+			danger: "text-danger",
+		},
+		weight: {
+			normal: "font-normal",
+			medium: "font-medium",
+			semibold: "font-semibold",
+			bold: "font-bold",
+		},
+	},
+	defaultVariants: {
+		variant: "body",
+		tone: "default",
+	},
 });
 
 export type TextProps = VariantProps<typeof text> & {
-  children?: ReactNode;
-  align?: 'start' | 'center' | 'end';
-  truncate?: boolean;
-  numberOfLines?: number;
-  className?: string;
-  testID?: string;
-  accessibilityLabel?: string;
+	children?: ReactNode;
+	align?: "start" | "center" | "end";
+	truncate?: boolean;
+	numberOfLines?: number;
+	className?: string;
+	testID?: string;
+	accessibilityLabel?: string;
 };
 
 export function Text({
-  children,
-  variant = 'body',
-  align,
-  truncate,
-  numberOfLines,
-  className,
-  testID,
-  accessibilityLabel,
-  ...variants
+	children,
+	variant = "body",
+	align,
+	truncate,
+	numberOfLines,
+	className,
+	testID,
+	accessibilityLabel,
+	...variants
 }: TextProps) {
-  return (
-    <Typography
-      type={KIT_TYPE[variant ?? 'body']}
-      align={align}
-      truncate={truncate}
-      numberOfLines={numberOfLines}
-      className={text({ variant, ...variants, className })}
-      testID={testID}
-      accessibilityLabel={accessibilityLabel}
-    >
-      {children}
-    </Typography>
-  );
+	return (
+		<Typography
+			type={KIT_TYPE[variant ?? "body"]}
+			align={align}
+			truncate={truncate}
+			numberOfLines={numberOfLines}
+			className={text({ variant, ...variants, className })}
+			testID={testID}
+			accessibilityLabel={accessibilityLabel}
+		>
+			{children}
+		</Typography>
+	);
 }
