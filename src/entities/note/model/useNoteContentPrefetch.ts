@@ -187,9 +187,9 @@ export function useNoteContentPrefetch(
   /**
    * Ключ последней завершённой hydrate-пачки.
    *
-   * Сравнение с текущим `hydrateKey` синхронно: иначе один кадр с непустыми
-   * targets и ещё `true` из прошлого empty-seed дал бы title-only flash.
-   * `null` — пачка этого workspace ещё не завершалась (или область сменилась).
+   * `null` — пачка этого workspace ещё не завершалась (или область сменилась):
+   * тогда gate держит скелетоны. После первого успеха `hydratedKey !== null` —
+   * delete/refresh не мигают скелетонами; re-seed идёт в фоне.
    */
   const [hydratedKey, setHydratedKey] = useState<string | null>(null);
   const hydrateKey = joinHydrateTargetsKey(hydrateTargets);

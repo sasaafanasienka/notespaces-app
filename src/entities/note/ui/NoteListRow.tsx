@@ -1,5 +1,22 @@
-import { memo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import {
+  cloneElement,
+  isValidElement,
+  memo,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentRef,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
 import { Pressable, View } from 'react-native';
+import Animated, {
+  Easing,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 
 import { COPY } from '@/shared/config';
 import type { NoteProjection } from '@/shared/lib/storage';
@@ -28,6 +45,12 @@ import type { NoteSyncState } from '../model/useNoteSyncState';
  * Почему содержимое меню приходит снаружи. Строка — `entities`, она не имеет
  * права знать про `features/delete-note`. Страница собирает пункт удаления и
  * передаёт его как `menu`; без `menu` кнопки нет вовсе (черновик, корзина).
+ * `onDismiss` в меню инжектится здесь: закрыть поповер обязан владелец
+ * `menuOpen`, а не страница.
+ *
+ * `exiting` — optimistic delete: сначала opacity → 0, затем height → 0, потом
+ * `onExitComplete` (перечитать список). Без этого FlashList просто выкинул бы
+ * ячейку без анимации.
  *
  * `memo` — требование скролла, а не «оптимизация на будущее»: FlashList
  * переиспользует ячейки, и строка с неизменившимися данными не должна
@@ -47,10 +70,28 @@ export type NoteListRowProps = {
   readonly sync?: NoteSyncState;
   /** Содержимое меню трёх точек (действия строки); без него меню нет. */
   readonly menu?: ReactNode;
+  /** Строка уходит: fade → collapse. */
+  readonly exiting?: boolean;
+  /** Анимация закончилась — страница может убрать строку из данных. */
+  readonly onExitComplete?: () => void;
 };
 
 /** Высота таб-бара с запасом: меню не должно заезжать под него. */
 const TAB_BAR_RESERVED = 72;
+const EXIT_FADE_MS = 180;
+const EXIT_COLLAPSE_MS = 220;
+
+type DismissableMenu = {
+  readonly onDismiss?: () => void;
+};
+
+function injectMenuDismiss(menu: ReactNode, onDismiss: () => void): ReactNode {
+  if (!isValidElement(menu)) {
+    return menu;
+  }
+
+  return cloneElement(menu as ReactElement<DismissableMenu>, { onDismiss });
+}
 
 export const NoteListRow = memo(function NoteListRow({
   note,
@@ -60,9 +101,15 @@ export const NoteListRow = memo(function NoteListRow({
   onPress,
   sync,
   menu,
+  exiting = false,
+  onExitComplete,
 }: NoteListRowProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuAnchor = useRef<ComponentRef<typeof View>>(null);
+  const exitStarted = useRef(false);
+  const measuredHeight = useSharedValue(0);
+  const opacity = useSharedValue(1);
+  const height = useSharedValue<number | null>(null);
   const effectiveTitle = title === undefined ? note.title : title;
   const view = formatNoteRow(
     { ...note, title: effectiveTitle },
@@ -74,76 +121,138 @@ export const NoteListRow = memo(function NoteListRow({
   const noteTitle = effectiveTitle?.trim() ?? '';
   const titleText = noteTitle !== '' ? noteTitle : body !== '' ? body : view.title;
 
+  const finishExit = onExitComplete;
+
+  useEffect(() => {
+    if (!exiting) {
+      // Откат после onFailed: вернуть строку как была.
+      exitStarted.current = false;
+      opacity.value = 1;
+      height.value = null;
+
+      return;
+    }
+
+    if (exitStarted.current) {
+      return;
+    }
+
+    exitStarted.current = true;
+    setMenuOpen(false);
+
+    opacity.value = withTiming(0, { duration: EXIT_FADE_MS }, (fadeFinished) => {
+      if (!fadeFinished) {
+        return;
+      }
+
+      const from = measuredHeight.value > 0 ? measuredHeight.value : 1;
+      height.value = from;
+      height.value = withTiming(
+        0,
+        { duration: EXIT_COLLAPSE_MS, easing: Easing.in(Easing.cubic) },
+        (collapseFinished) => {
+          if (collapseFinished && finishExit !== undefined) {
+            runOnJS(finishExit)();
+          }
+        },
+      );
+    });
+  }, [exiting, finishExit, height, measuredHeight, opacity]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
+    overflow: 'hidden' as const,
+    height: height.value === null ? undefined : height.value,
+  }));
+
+  const closeMenu = () => {
+    setMenuOpen(false);
+  };
+
+  const menuWithDismiss =
+    menu === undefined ? undefined : injectMenuDismiss(menu, closeMenu);
+
   return (
-    <Box className="border-b border-border py-4" testID={`note-row-${note.id}`}>
-      <Box className="flex-row items-start justify-between" gap="sm">
-        <Pressable
-          onPress={onPress === undefined ? undefined : () => onPress(note.id)}
-          disabled={onPress === undefined}
-          className="flex-1"
-          accessibilityRole="button"
-        >
-          <Box gap="xs">
-            <Text variant="subtitle" numberOfLines={2}>
-              {titleText}
-            </Text>
+    <Animated.View
+      style={animatedStyle}
+      onLayout={(event) => {
+        if (exiting || height.value !== null) {
+          return;
+        }
 
-            {body === '' ? null : (
-              <Text variant="caption" tone="muted" numberOfLines={5}>
-                {body}
+        measuredHeight.value = event.nativeEvent.layout.height;
+      }}
+      testID={`note-row-${note.id}`}
+    >
+      <Box className="border-b border-border py-4">
+        <Box className="flex-row items-start justify-between" gap="sm">
+          <Pressable
+            onPress={onPress === undefined ? undefined : () => onPress(note.id)}
+            disabled={onPress === undefined || exiting}
+            className="flex-1"
+            accessibilityRole="button"
+          >
+            <Box gap="xs">
+              <Text variant="subtitle" numberOfLines={2}>
+                {titleText}
               </Text>
-            )}
 
-            {body !== '' || view.notice === null ? null : (
-              <Text variant="caption" tone="muted" testID={view.notice.testID}>
-                {view.notice.text}
-              </Text>
-            )}
+              {body === '' ? null : (
+                <Text variant="caption" tone="muted" numberOfLines={5}>
+                  {body}
+                </Text>
+              )}
 
-            <Box className="flex-row">
-              <Badge testID="note-row-type">{formatNoteType(note.type)}</Badge>
+              {body !== '' || view.notice === null ? null : (
+                <Text variant="caption" tone="muted" testID={view.notice.testID}>
+                  {view.notice.text}
+                </Text>
+              )}
+
+              <Box className="flex-row">
+                <Badge testID="note-row-type">{formatNoteType(note.type)}</Badge>
+              </Box>
+
+              {view.syncNotice === null ? null : (
+                <Text
+                  variant="caption"
+                  tone={view.syncNotice.tone}
+                  testID={view.syncNotice.testID}
+                >
+                  {view.syncNotice.text}
+                </Text>
+              )}
             </Box>
+          </Pressable>
 
-            {view.syncNotice === null ? null : (
-              <Text
-                variant="caption"
-                tone={view.syncNotice.tone}
-                testID={view.syncNotice.testID}
-              >
-                {view.syncNotice.text}
-              </Text>
-            )}
-          </Box>
-        </Pressable>
+          {menuWithDismiss === undefined || exiting ? null : (
+            <View ref={menuAnchor} collapsable={false}>
+              <ActionIcon
+                icon="ellipsis-vertical"
+                size="sm"
+                tone="muted"
+                label={COPY.notes.rowMenuA11y}
+                onPress={() => {
+                  setMenuOpen(true);
+                }}
+                testID={`note-row-menu-${note.id}`}
+              />
+            </View>
+          )}
+        </Box>
 
-        {menu === undefined ? null : (
-          <View ref={menuAnchor} collapsable={false}>
-            <ActionIcon
-              icon="ellipsis-vertical"
-              size="sm"
-              tone="muted"
-              label={COPY.notes.rowMenuA11y}
-              onPress={() => {
-                setMenuOpen(true);
-              }}
-              testID={`note-row-menu-${note.id}`}
-            />
-          </View>
+        {menuWithDismiss === undefined ? null : (
+          <Popover
+            visible={menuOpen}
+            anchorRef={menuAnchor}
+            onClose={closeMenu}
+            reservedBottom={TAB_BAR_RESERVED}
+          >
+            {/* Chrome (бордер/заливка/caret) рисует Popover одним контуром. */}
+            {menuWithDismiss}
+          </Popover>
         )}
       </Box>
-
-      {menu === undefined ? null : (
-        <Popover
-          visible={menuOpen}
-          anchorRef={menuAnchor}
-          onClose={() => {
-            setMenuOpen(false);
-          }}
-          reservedBottom={TAB_BAR_RESERVED}
-        >
-          <Box className="rounded-2xl border border-border bg-surface p-2">{menu}</Box>
-        </Popover>
-      )}
-    </Box>
+    </Animated.View>
   );
 });

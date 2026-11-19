@@ -1,6 +1,12 @@
-import { FlashList, type ListRenderItem, type ViewToken } from '@shopify/flash-list';
+import {
+  FlashList,
+  type FlashListRef,
+  type ListRenderItem,
+  type ViewToken,
+} from '@shopify/flash-list';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
+import { LayoutAnimation, Platform, UIManager } from 'react-native';
 
 import {
   NoteListRow,
@@ -75,6 +81,13 @@ import { NotesListError } from './NotesListError';
 
 /** Сколько скелетонов висит в хвосте, пока читается следующая страница. */
 const LOAD_MORE_SKELETON_COUNT = 3;
+
+if (
+  Platform.OS === 'android' &&
+  UIManager.setLayoutAnimationEnabledExperimental !== undefined
+) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 
 /**
  * `testID`-контракт разметки (AC6).
@@ -212,6 +225,88 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
   const bumpLocalRevision = useCallback(() => {
     setLocalRevision((value) => value + 1);
   }, []);
+
+  /**
+   * Optimistic delete: строка сначала анимируется (fade → collapse), outbox
+   * пишется параллельно. Перечитываем список только когда оба сигнала готовы —
+   * иначе FlashList выкинет ячейку до конца анимации или покажет «воскресшую»
+   * строку, если reload обогнал delete.
+   */
+  const listRef = useRef<FlashListRef<NotesListItem>>(null);
+  const [exitingIds, setExitingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const deleteExitGate = useRef(
+    new Map<string, { readonly animDone: boolean; readonly deleteDone: boolean }>(),
+  );
+
+  const beginDeleteExit = useCallback((noteId: string) => {
+    deleteExitGate.current.set(noteId, { animDone: false, deleteDone: false });
+    setExitingIds((previous) => {
+      if (previous.has(noteId)) {
+        return previous;
+      }
+
+      const next = new Set(previous);
+      next.add(noteId);
+
+      return next;
+    });
+  }, []);
+
+  const cancelDeleteExit = useCallback((noteId: string) => {
+    deleteExitGate.current.delete(noteId);
+    setExitingIds((previous) => {
+      if (!previous.has(noteId)) {
+        return previous;
+      }
+
+      const next = new Set(previous);
+      next.delete(noteId);
+
+      return next;
+    });
+  }, []);
+
+  const finalizeDeleteExit = useCallback(
+    (noteId: string, part: 'anim' | 'delete') => {
+      const current = deleteExitGate.current.get(noteId) ?? {
+        animDone: false,
+        deleteDone: false,
+      };
+      const next = {
+        animDone: part === 'anim' ? true : current.animDone,
+        deleteDone: part === 'delete' ? true : current.deleteDone,
+      };
+      deleteExitGate.current.set(noteId, next);
+
+      if (!next.animDone || !next.deleteDone) {
+        return;
+      }
+
+      deleteExitGate.current.delete(noteId);
+      setExitingIds((previous) => {
+        if (!previous.has(noteId)) {
+          return previous;
+        }
+
+        const copy = new Set(previous);
+        copy.delete(noteId);
+
+        return copy;
+      });
+      // FlashList: без prepare соседние ячейки не подъедут за collapse.
+      listRef.current?.prepareForLayoutAnimationRender();
+      LayoutAnimation.configureNext({
+        duration: 220,
+        update: { type: LayoutAnimation.Types.easeInEaseOut },
+        delete: {
+          type: LayoutAnimation.Types.easeInEaseOut,
+          property: LayoutAnimation.Properties.opacity,
+        },
+      });
+      bumpLocalRevision();
+    },
+    [bumpLocalRevision],
+  );
 
   // Возврат с экрана заметки (в том числе сразу после создания): перечитываем
   // список, иначе новая заметка появится только после синхронизации. Первый
@@ -391,20 +486,33 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
       // В корзине строка не открывается: удалённая заметка не редактируется, а
       // единственные действия — «Восстановить» и явная очистка (AD-46). Нажатие
       // увело бы в редактор и в сокет, которого у `TOMBSTONED` быть не должно.
+      const noteId = item.note.id;
       const row = (
         <NoteListRow
           note={item.note}
-          title={prefetch.titles.get(item.note.id)}
-          preview={prefetch.previews.get(item.note.id)}
+          title={prefetch.titles.get(noteId)}
+          preview={prefetch.previews.get(noteId)}
           contentState={prefetch.contentStateFor(item.note)}
-          sync={states.states.get(item.note.id)}
+          sync={states.states.get(noteId)}
           onPress={mode === 'trash' ? undefined : openNote}
+          exiting={exitingIds.has(noteId)}
+          onExitComplete={() => {
+            finalizeDeleteExit(noteId, 'anim');
+          }}
           menu={
             mode === 'list' && !item.draft ? (
               <DeleteNoteButton
-                noteId={item.note.id}
+                noteId={noteId}
                 baseVersion={item.note.version}
-                onChanged={bumpLocalRevision}
+                onWillDelete={() => {
+                  beginDeleteExit(noteId);
+                }}
+                onChanged={() => {
+                  finalizeDeleteExit(noteId, 'delete');
+                }}
+                onFailed={() => {
+                  cancelDeleteExit(noteId);
+                }}
                 testID={NOTE_DELETE_TEST_ID}
                 appearance="menu"
               />
@@ -438,7 +546,19 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
 
       return row;
     },
-    [mode, prefetch.titles, prefetch.previews, prefetch.contentStateFor, openNote, states.states, bumpLocalRevision],
+    [
+      mode,
+      prefetch.titles,
+      prefetch.previews,
+      prefetch.contentStateFor,
+      openNote,
+      states.states,
+      bumpLocalRevision,
+      exitingIds,
+      beginDeleteExit,
+      cancelDeleteExit,
+      finalizeDeleteExit,
+    ],
   );
 
   const holdForLocalHydrate = shouldHoldNotesListForLocalHydrate({
@@ -635,6 +755,7 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
       ) : (
         <Box fill paddingX="md">
           <FlashList
+            ref={listRef}
             data={items}
             renderItem={renderItem}
             keyExtractor={keyExtractor}
@@ -644,7 +765,7 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
             onViewableItemsChanged={handleViewableItemsChanged}
             viewabilityConfig={VIEWABILITY_CONFIG}
             ListFooterComponent={footer}
-            extraData={prefetch.previews}
+            extraData={{ previews: prefetch.previews, exitingIds }}
             testID={inTrash ? NOTES_TRASH_LIST_TEST_ID : 'notes-list'}
           />
         </Box>

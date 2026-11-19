@@ -2,13 +2,16 @@
  * Позиция поповера относительно якоря и окна.
  *
  * Здесь нет React и размеров экрана: на вход — прямоугольники, на выход —
- * `top/left` и сторона. Поэтому правило проверяется без рендера, а компонент
- * остаётся тонкой обвязкой над `measureInWindow`.
+ * `top/left`, сторона и смещение caret. Поэтому правило проверяется без рендера,
+ * а компонент остаётся тонкой обвязкой над `measureInWindow`.
  *
  * Приоритет: снизу, если меню целиком помещается до нижней границы (окно минус
  * зарезервированная полоса — таб-бар); иначе сверху; если не помещается никуда —
  * сторона с большим запасом, а `top` прижимается к границам. Так меню никогда не
  * уезжает под таббар и не обрезается краем экрана.
+ *
+ * `arrowOffset` — X острия caret относительно левого края меню: центр якоря,
+ * зажатый внутрь меню с отступом, чтобы треугольник не вылезал за скругление.
  */
 export type Rect = {
   readonly x: number;
@@ -29,12 +32,16 @@ export type PopoverPositionInput = {
   readonly gap?: number;
   /** Полоса снизу, которую нельзя занимать (таб-бар и безопасная зона). */
   readonly reservedBottom?: number;
+  /** Отступ caret от боковых краёв меню (не залезать на скругление). */
+  readonly arrowInset?: number;
 };
 
 export type PopoverPosition = {
   readonly top: number;
   readonly left: number;
   readonly placement: PopoverPlacement;
+  /** Центр caret по X относительно левого края меню. */
+  readonly arrowOffset: number;
 };
 
 export function resolvePopoverPosition({
@@ -44,6 +51,7 @@ export function resolvePopoverPosition({
   margin = 12,
   gap = 6,
   reservedBottom = 0,
+  arrowInset = 16,
 }: PopoverPositionInput): PopoverPosition {
   const maxBottom = viewport.height - reservedBottom - margin;
   const spaceBelow = maxBottom - (anchor.y + anchor.height) - gap;
@@ -74,5 +82,10 @@ export function resolvePopoverPosition({
     ),
   );
 
-  return { top, left, placement };
+  const tipX = anchor.x + anchor.width / 2 - left;
+  const minArrow = Math.min(arrowInset, menu.width / 2);
+  const maxArrow = Math.max(minArrow, menu.width - arrowInset);
+  const arrowOffset = Math.max(minArrow, Math.min(tipX, maxArrow));
+
+  return { top, left, placement, arrowOffset };
 }

@@ -16,6 +16,8 @@ describe('позиция поповера', () => {
     expect(result.placement).toBe('bottom');
     expect(result.top).toBe(146);
     expect(result.left).toBe(20);
+    // Центр якоря 200 − left 20 = 180; зажат в [16, 184].
+    expect(result.arrowOffset).toBe(180);
   });
 
   it('переворачивается вверх, если снизу не помещается', () => {
@@ -40,7 +42,7 @@ describe('позиция поповера', () => {
     expect(result.placement).toBe('top');
   });
 
-  it('прижимает к правому краю, чтобы не выйти за окно', () => {
+  it('прижимает к правому краю и caret внутрь меню', () => {
     const result = resolvePopoverPosition({
       anchor: { x: 360, y: 100, width: 32, height: 32 },
       menu,
@@ -48,6 +50,8 @@ describe('позиция поповера', () => {
     });
 
     expect(result.left).toBe(viewport.width - menu.width - 12);
+    // Центр якоря правее меню — caret у правого inset.
+    expect(result.arrowOffset).toBe(menu.width - 16);
   });
 
   it('если не помещается никуда — берёт сторону с большим запасом', () => {

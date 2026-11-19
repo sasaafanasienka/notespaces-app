@@ -118,9 +118,10 @@ describe('buildFirstPageHydrateTargets / joinHydrateTargetsKey', () => {
 });
 
 describe('resolveLocalHydrateReady / mergeLocalHydratePreviews / clear', () => {
-  it('ready: пустые targets / null workspace; иначе совпадение hydratedKey', () => {
+  it('ready: пустые targets / null workspace; после первого hydrate — и при смене ключа (delete)', () => {
     const targets = [{ noteId: NOTE_A, noteGeneration: 1 }];
     const key = joinHydrateTargetsKey(targets);
+    const afterDelete = [{ noteId: NOTE_B, noteGeneration: 1 }];
 
     expect(
       resolveLocalHydrateReady({
@@ -150,6 +151,15 @@ describe('resolveLocalHydrateReady / mergeLocalHydratePreviews / clear', () => {
       resolveLocalHydrateReady({
         workspaceId: 'ws',
         hydrateTargets: targets,
+        hydratedKey: key,
+      }),
+    ).toBe(true);
+
+    // Delete меняет first-page key — скелетоны не включаем, re-seed в фоне.
+    expect(
+      resolveLocalHydrateReady({
+        workspaceId: 'ws',
+        hydrateTargets: afterDelete,
         hydratedKey: key,
       }),
     ).toBe(true);

@@ -59,8 +59,11 @@ export function joinHydrateTargetsKey(
 /**
  * Готов ли локальный hydrate для текущего workspace/пачки.
  *
- * Синхронная формула хука: пустые targets / нет workspace → ready; иначе
- * сравниваем ключ последней завершённой пачки с текущим.
+ * Пустые targets / нет workspace → ready. Точное совпадение ключа → ready.
+ * Если пачка уже хоть раз завершалась в этой области (`hydratedKey !== null`),
+ * тоже ready: delete/refresh меняют множество id, но не должны снова включать
+ * скелетоны — re-seed идёт в фоне, строки остаются на экране (optimistic UX).
+ * Сброс только при смене workspace (`clearLocalHydrateSession`).
  */
 export function resolveLocalHydrateReady(input: {
   readonly workspaceId: string | null;
@@ -71,7 +74,11 @@ export function resolveLocalHydrateReady(input: {
     return true;
   }
 
-  return input.hydratedKey === joinHydrateTargetsKey(input.hydrateTargets);
+  if (input.hydratedKey === null) {
+    return false;
+  }
+
+  return true;
 }
 
 /**

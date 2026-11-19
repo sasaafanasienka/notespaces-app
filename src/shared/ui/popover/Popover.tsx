@@ -2,10 +2,12 @@ import { useEffect, useState, type ComponentRef, type ReactNode, type RefObject 
 import { Modal, Pressable, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { POPOVER_CARET, PopoverBubble } from './PopoverCaret';
+import { bubbleOuterHeight } from './bubblePath';
 import { resolvePopoverPosition, type Rect } from './position';
 
 /**
- * Popover — меню, привязанное к кнопке (AD-52).
+ * Popover — меню-баббл, привязанный к кнопке (AD-52).
  *
  * Почему `Modal`, а не абсолютный слой в строке. Строка живёт в `ScrollView` с
  * обрезкой: выпадающее меню было бы обрезано границей списка. `Modal` вынимает
@@ -16,9 +18,13 @@ import { resolvePopoverPosition, type Rect } from './position';
  * выбирает сторону и прижимает меню к границам; вызывающий передаёт только
  * якорь и зарезервированную полосу снизу.
  *
- * Почему меню сначала невидимо. Высоту содержимого знает только раскладка;
- * показать меню в угаданной позиции и потом прыгнуть — хуже, чем один кадр
- * прозрачности.
+ * Почему меню сначала невидимо. Ширину и высоту содержимого знает только
+ * раскладка; показать меню в угаданной позиции и потом прыгнуть — хуже, чем
+ * один кадр прозрачности. Без `width` меню shrink-wrap'ится по самой широкой
+ * кнопке; с `width` — фиксированная ширина.
+ *
+ * Chrome — один SVG path (тело + caret): общий fill/stroke без шва. Вызывающий
+ * не рисует `border`/`bg` у children — иначе получится второй контур.
  */
 export type PopoverAnchorRef = RefObject<ComponentRef<typeof View> | null>;
 
@@ -27,10 +33,18 @@ export type PopoverProps = {
   readonly anchorRef: PopoverAnchorRef;
   readonly onClose: () => void;
   readonly children: ReactNode;
-  /** Ширина меню; высота измеряется по содержимому. */
+  /**
+   * Фиксированная ширина меню. Без неё ширина берётся из содержимого (самая
+   * широкая кнопка), высота всегда измеряется по раскладке.
+   */
   readonly width?: number;
   /** Полоса снизу, которую меню не должно занимать (таб-бар + safe area). */
   readonly reservedBottom?: number;
+};
+
+type ContentSize = {
+  readonly width: number;
+  readonly height: number;
 };
 
 export function Popover({
@@ -38,18 +52,18 @@ export function Popover({
   anchorRef,
   onClose,
   children,
-  width = 220,
+  width,
   reservedBottom = 0,
 }: PopoverProps) {
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [anchor, setAnchor] = useState<Rect | null>(null);
-  const [menuHeight, setMenuHeight] = useState<number | null>(null);
+  const [contentSize, setContentSize] = useState<ContentSize | null>(null);
 
   useEffect(() => {
     if (!visible) {
       setAnchor(null);
-      setMenuHeight(null);
+      setContentSize(null);
       return;
     }
 
@@ -90,15 +104,25 @@ export function Popover({
     };
   }, [visible, anchorRef]);
 
+  const contentWidth = width ?? contentSize?.width ?? null;
+  const contentHeight = contentSize?.height ?? null;
+  const outerHeight =
+    contentHeight === null ? null : bubbleOuterHeight(contentHeight, POPOVER_CARET.height);
+
   const position =
-    anchor === null || menuHeight === null
+    anchor === null || contentWidth === null || outerHeight === null
       ? null
       : resolvePopoverPosition({
           anchor,
-          menu: { width, height: menuHeight },
+          menu: { width: contentWidth, height: outerHeight },
           viewport: { width: window.width, height: window.height },
           reservedBottom: reservedBottom + insets.bottom,
+          // Tip почти упирается в якорь: caret входит в высоту меню.
+          gap: 2,
         });
+
+  const caretPadTop = position?.placement === 'bottom' ? POPOVER_CARET.height : 0;
+  const caretPadBottom = position?.placement === 'top' ? POPOVER_CARET.height : 0;
 
   return (
     <Modal
@@ -116,14 +140,46 @@ export function Popover({
             position: 'absolute',
             top: position?.top ?? anchor?.y ?? 0,
             left: position?.left ?? anchor?.x ?? 0,
-            width,
+            ...(width === undefined ? null : { width }),
             opacity: position === null ? 0 : 1,
           }}
-          onLayout={(event) => {
-            setMenuHeight(event.nativeEvent.layout.height);
-          }}
         >
-          {children}
+          {position !== null && contentWidth !== null && contentHeight !== null ? (
+            <PopoverBubble
+              width={contentWidth}
+              contentHeight={contentHeight}
+              placement={position.placement}
+              arrowOffset={position.arrowOffset}
+            />
+          ) : null}
+
+          <View
+            style={{
+              paddingTop: caretPadTop,
+              paddingBottom: caretPadBottom,
+            }}
+          >
+            <View
+              className="p-2"
+              style={width === undefined ? undefined : { width }}
+              onLayout={(event) => {
+                const next = {
+                  width: event.nativeEvent.layout.width,
+                  height: event.nativeEvent.layout.height,
+                };
+
+                setContentSize((previous) =>
+                  previous !== null &&
+                  previous.width === next.width &&
+                  previous.height === next.height
+                    ? previous
+                    : next,
+                );
+              }}
+            >
+              {children}
+            </View>
+          </View>
         </View>
       </View>
     </Modal>

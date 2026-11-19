@@ -167,7 +167,8 @@ export function WorkspaceRowItem({
 				}}
 				reservedBottom={TAB_BAR_RESERVED}
 			>
-				<Box className="gap-1 rounded-2xl border border-border bg-surface p-2">
+				{/* Chrome (бордер/заливка/caret) рисует Popover одним контуром. */}
+				<Box className="gap-1">
 					{items.map((item) => (
 						<Pressable
 							key={item.key}
@@ -175,7 +176,7 @@ export function WorkspaceRowItem({
 								setMenuOpen(false);
 								item.onPress();
 							}}
-							className="rounded-xl px-3 py-3"
+							className="w-full rounded-xl px-3 py-2"
 							testID={item.testID}
 							accessibilityRole="button"
 							accessibilityLabel={item.label}
