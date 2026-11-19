@@ -6,19 +6,21 @@ import {
 	type WorkspaceSessionAuth,
 } from "@/entities/workspace";
 import { COPY } from "@/shared/config";
-import { ActionIcon, Badge, Box, Popover, Text } from "@/shared/ui";
+import {
+	ActionIcon,
+	Badge,
+	Box,
+	ListRow,
+	Popover,
+	Text,
+	useAppBottomInset,
+} from "@/shared/ui";
 
 import { formatWorkspaceMembers } from "../model/membersSummary";
 import {
 	WORKSPACES_SCREEN_TEST_IDS,
 	type WorkspacesScreenRow,
 } from "../model/workspacesScreenState";
-
-/**
- * Высота таб-бара с запасом: поповер не должен заезжать под него. Бар живёт в
- * layout, а меню — в `Modal`, поэтому `reservedBottom` передаётся явно.
- */
-const TAB_BAR_RESERVED = 72;
 
 /**
  * Строка списка областей (E8-S6, AC6, AC7).
@@ -35,6 +37,7 @@ const TAB_BAR_RESERVED = 72;
  * Почему поповер, а не модальный лист. Действий два, и они принадлежат строке:
  * меню должно появляться у самой кнопки, а не внизу экрана. `Popover` сам
  * решает, открыться вниз или вверх, если снизу не хватает места или там таб-бар.
+ * `reservedBottom` — из `useAppBottomInset` (overlay-бар).
  */
 export type WorkspaceRowItemProps = {
 	readonly row: WorkspacesScreenRow;
@@ -64,6 +67,7 @@ export function WorkspaceRowItem({
 }: WorkspaceRowItemProps) {
 	const [menuOpen, setMenuOpen] = useState(false);
 	const menuAnchor = useRef<ComponentRef<typeof View>>(null);
+	const tabBarReserved = useAppBottomInset();
 	const members = useWorkspaceMembersSummary(row.id, {
 		auth,
 		enabled: row.kind === "shared",
@@ -101,7 +105,7 @@ export function WorkspaceRowItem({
 	}
 
 	return (
-		<Box className="border-b border-border py-4" testID={row.testID}>
+		<ListRow testID={row.testID}>
 			<Box
 				className="flex-row items-start justify-between"
 				gap="sm"
@@ -165,7 +169,7 @@ export function WorkspaceRowItem({
 				onClose={() => {
 					setMenuOpen(false);
 				}}
-				reservedBottom={TAB_BAR_RESERVED}
+				reservedBottom={tabBarReserved}
 			>
 				{/* Chrome (бордер/заливка/caret) рисует Popover одним контуром. */}
 				<Box className="gap-1">
@@ -186,6 +190,6 @@ export function WorkspaceRowItem({
 					))}
 				</Box>
 			</Popover>
-		</Box>
+		</ListRow>
 	);
 }

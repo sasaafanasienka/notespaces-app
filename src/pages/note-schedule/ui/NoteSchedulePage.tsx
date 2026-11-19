@@ -57,7 +57,7 @@ import {
   toggleChecklistItemState,
 } from '@/features/toggle-checklist-item';
 import { COPY } from '@/shared/config';
-import { Box, Button, Input, Screen, Text } from '@/shared/ui';
+import { Box, Button, Input, Screen, Text, useAppScrollPaddingBottom } from '@/shared/ui';
 
 import {
   CALENDAR_SCREEN_TEST_IDS,
@@ -336,9 +336,11 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
   const resolveOccurrence = noteSync.resolve;
   const selected = view.occurrence?.selected ?? null;
 
+  const scrollBottomPad = useAppScrollPaddingBottom();
+
   return (
     <Screen testID={SCHEDULE_SCREEN_TEST_IDS.screen}>
-      <ScrollView className="flex-1">
+      <ScrollView className="flex-1" contentContainerStyle={{ paddingBottom: scrollBottomPad }}>
         <Box padding="md" gap="md">
           <Box className="flex-row justify-between items-center" gap="sm">
             <Button

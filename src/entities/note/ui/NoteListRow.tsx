@@ -20,7 +20,15 @@ import Animated, {
 
 import { COPY } from '@/shared/config';
 import type { NoteProjection } from '@/shared/lib/storage';
-import { ActionIcon, Badge, Box, Popover, Text } from '@/shared/ui';
+import {
+  ActionIcon,
+  Badge,
+  Box,
+  ListRow,
+  Popover,
+  Text,
+  useAppBottomInset,
+} from '@/shared/ui';
 
 import {
   formatNoteRow,
@@ -76,8 +84,6 @@ export type NoteListRowProps = {
   readonly onExitComplete?: () => void;
 };
 
-/** Высота таб-бара с запасом: меню не должно заезжать под него. */
-const TAB_BAR_RESERVED = 72;
 const EXIT_FADE_MS = 180;
 const EXIT_COLLAPSE_MS = 220;
 
@@ -107,6 +113,7 @@ export const NoteListRow = memo(function NoteListRow({
   const [menuOpen, setMenuOpen] = useState(false);
   const menuAnchor = useRef<ComponentRef<typeof View>>(null);
   const exitStarted = useRef(false);
+  const tabBarReserved = useAppBottomInset();
   const measuredHeight = useSharedValue(0);
   const opacity = useSharedValue(1);
   const height = useSharedValue<number | null>(null);
@@ -184,7 +191,7 @@ export const NoteListRow = memo(function NoteListRow({
       }}
       testID={`note-row-${note.id}`}
     >
-      <Box className="border-b border-border py-4">
+      <ListRow>
         <Box className="flex-row items-start justify-between" gap="sm">
           <Pressable
             onPress={onPress === undefined ? undefined : () => onPress(note.id)}
@@ -246,13 +253,13 @@ export const NoteListRow = memo(function NoteListRow({
             visible={menuOpen}
             anchorRef={menuAnchor}
             onClose={closeMenu}
-            reservedBottom={TAB_BAR_RESERVED}
+            reservedBottom={tabBarReserved}
           >
             {/* Chrome (бордер/заливка/caret) рисует Popover одним контуром. */}
             {menuWithDismiss}
           </Popover>
         )}
-      </Box>
+      </ListRow>
     </Animated.View>
   );
 });

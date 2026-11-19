@@ -43,7 +43,7 @@ import {
   checklistReorderReason,
 } from '@/features/edit-checklist';
 import { COPY } from '@/shared/config';
-import { Box, Button, Screen, Text } from '@/shared/ui';
+import { Box, Button, Screen, Text, useAppScrollPaddingBottom } from '@/shared/ui';
 import { EditorHost } from '@/widgets/editor-host';
 
 import { logNoteConnection, logNoteViewOpened } from '../model/noteViewDiagnostics';
@@ -219,6 +219,9 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
 
   // `REJECTED`/`LOGGED_OUT`: маршрут закрыт gate'ом в `app/_layout.tsx`. Пустой
   // экран заметки здесь означал бы «контента нет», а не «нужен вход» (AC2).
+  // Хук до early-return: иначе нарушим rules of hooks на `sign-in`.
+  const scrollBottomPad = useAppScrollPaddingBottom();
+
   if (view.kind === 'sign-in') {
     return null;
   }
@@ -273,7 +276,11 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
         заводятся (UX-DR3, AD-43).
       */}
       {view.kind === 'checklist' ? (
-        <ScrollView className="flex-1" testID="note-view-content">
+        <ScrollView
+          className="flex-1"
+          testID="note-view-content"
+          contentContainerStyle={{ paddingBottom: scrollBottomPad }}
+        >
           <Box padding="md" gap="md">
             {/*
               Те же полоски, что у нативного `TEXT`: один компонент, один текст,
@@ -374,7 +381,11 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
 
       {view.kind === 'content' ? (
         note.editor === null || !note.editable ? (
-          <ScrollView className="flex-1" testID="note-view-content">
+          <ScrollView
+            className="flex-1"
+            testID="note-view-content"
+            contentContainerStyle={{ paddingBottom: scrollBottomPad }}
+          >
             <Box padding="md" gap="md">
               {/*
                 Предел и read-only — полоски внутри контента (E3H-S3, AC2;

@@ -30,7 +30,18 @@ import {
 } from '@/entities/workspace';
 import { DeleteNoteButton, RestoreNoteButton, trashItemView } from '@/features/delete-note';
 import { COPY } from '@/shared/config';
-import { Badge, Box, Button, EmptyState, Icon, Screen, Spinner, Text } from '@/shared/ui';
+import {
+  AppBottomPadded,
+  Badge,
+  Box,
+  Button,
+  EmptyState,
+  Icon,
+  Screen,
+  Spinner,
+  Text,
+  useAppScrollPaddingBottom,
+} from '@/shared/ui';
 import { ConflictSheet } from '@/widgets/conflict-sheet';
 
 import {
@@ -647,6 +658,10 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
 
   // `REJECTED`/`LOGGED_OUT`: экран входа показывает gate (AC3, AC4). Пустой
   // список с ошибкой здесь означал бы «заметок нет» вместо «нужен вход».
+  // Overlay tab bar: список уходит под pill, clearance — измеренная высота бара.
+  // Хук до early-return: иначе нарушим rules of hooks на `sign-in`.
+  const scrollBottomPad = useAppScrollPaddingBottom();
+
   if (screen.kind === 'sign-in') {
     return null;
   }
@@ -710,50 +725,8 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
         {refreshBanner}
       </Box>
 
-      <Box fill>
-      {screen.kind === 'workspace-missing' ? (
-        <NotesListError
-          testID="notes-list-workspace-missing"
-          title={COPY.notes.workspaceMissingTitle}
-          message={describeWorkspaceError(workspace.workspaceError)}
-        />
-      ) : screen.kind === 'workspace-error' ? (
-        <NotesListError
-          testID="notes-list-workspace-error"
-          title={COPY.notes.workspaceErrorTitle}
-          message={workspace.error ?? COPY.notes.workspaceOfflineMessage}
-          onRetry={workspace.refresh}
-          retryTestID="notes-list-workspace-retry"
-        />
-      ) : screen.kind === 'empty' ? (
-        <NotesListEmpty />
-      ) : screen.kind === 'trash-empty' ? (
-        // Пустая корзина — состояние, а не ошибка (E6-S8, AC6): нет ни повтора,
-        // ни красного текста, только объяснение и `testID`.
-        <EmptyState
-          title={COPY.notes.trashEmptyTitle}
-          description={COPY.notes.trashEmptyText}
-          descriptionVariant="caption"
-          testID={NOTES_TRASH_EMPTY_TEST_ID}
-        />
-      ) : screen.kind === 'restart-required' ? (
-        // База новее приложения (E3H-S4, AC2): прямо про перезапуск, без кнопки —
-        // повторять нечего, и `retry` контроллера открытие снова не зовёт.
-        <NotesListError
-          testID="notes-list-restart-required"
-          title={NOTES_LIST_RESTART_TITLE}
-          message={NOTES_LIST_RESTART_MESSAGE}
-        />
-      ) : screen.kind === 'error' ? (
-        <NotesListError
-          testID="notes-list-error"
-          title={inTrash ? COPY.notes.readErrorTrash : COPY.notes.readErrorNotes}
-          message={error ?? COPY.notes.readErrorDefault}
-          onRetry={retry}
-          retryTestID="notes-list-retry"
-        />
-      ) : (
-        <Box fill paddingX="md">
+      {screen.kind === 'list' || screen.kind === 'trash-list' ? (
+        <Box fill>
           <FlashList
             ref={listRef}
             data={items}
@@ -764,13 +737,58 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
             onEndReachedThreshold={0.5}
             onViewableItemsChanged={handleViewableItemsChanged}
             viewabilityConfig={VIEWABILITY_CONFIG}
+            contentContainerStyle={{ paddingBottom: scrollBottomPad }}
             ListFooterComponent={footer}
             extraData={{ previews: prefetch.previews, exitingIds }}
             testID={inTrash ? NOTES_TRASH_LIST_TEST_ID : 'notes-list'}
           />
         </Box>
+      ) : (
+        <AppBottomPadded>
+          {screen.kind === 'workspace-missing' ? (
+            <NotesListError
+              testID="notes-list-workspace-missing"
+              title={COPY.notes.workspaceMissingTitle}
+              message={describeWorkspaceError(workspace.workspaceError)}
+            />
+          ) : screen.kind === 'workspace-error' ? (
+            <NotesListError
+              testID="notes-list-workspace-error"
+              title={COPY.notes.workspaceErrorTitle}
+              message={workspace.error ?? COPY.notes.workspaceOfflineMessage}
+              onRetry={workspace.refresh}
+              retryTestID="notes-list-workspace-retry"
+            />
+          ) : screen.kind === 'empty' ? (
+            <NotesListEmpty />
+          ) : screen.kind === 'trash-empty' ? (
+            // Пустая корзина — состояние, а не ошибка (E6-S8, AC6): нет ни повтора,
+            // ни красного текста, только объяснение и `testID`.
+            <EmptyState
+              title={COPY.notes.trashEmptyTitle}
+              description={COPY.notes.trashEmptyText}
+              descriptionVariant="caption"
+              testID={NOTES_TRASH_EMPTY_TEST_ID}
+            />
+          ) : screen.kind === 'restart-required' ? (
+            // База новее приложения (E3H-S4, AC2): прямо про перезапуск, без кнопки —
+            // повторять нечего, и `retry` контроллера открытие снова не зовёт.
+            <NotesListError
+              testID="notes-list-restart-required"
+              title={NOTES_LIST_RESTART_TITLE}
+              message={NOTES_LIST_RESTART_MESSAGE}
+            />
+          ) : screen.kind === 'error' ? (
+            <NotesListError
+              testID="notes-list-error"
+              title={inTrash ? COPY.notes.readErrorTrash : COPY.notes.readErrorNotes}
+              message={error ?? COPY.notes.readErrorDefault}
+              onRetry={retry}
+              retryTestID="notes-list-retry"
+            />
+          ) : null}
+        </AppBottomPadded>
       )}
-      </Box>
 
       {/* Лист конфликта монтируется по публичному API виджета (AD-50): решение
           о видимости принято `resolveConflictSheet`, а закрытие только скрывает

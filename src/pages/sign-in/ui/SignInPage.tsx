@@ -33,7 +33,7 @@ export function SignInPage() {
 	const copy = PAGE_COPY[mode];
 
 	return (
-		<Screen testID="sign-in-screen">
+		<Screen safeBottom testID="sign-in-screen">
 			<Box fill paddingX="md" paddingY="lg" gap="lg" justify="center">
 				<Box gap="sm">
 					<Text variant="title">{copy.title}</Text>

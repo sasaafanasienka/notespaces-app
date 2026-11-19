@@ -1,5 +1,5 @@
 import { usePathname, useRouter } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -14,7 +14,7 @@ import {
 import { createAppCreateNoteController } from '@/features/create-note';
 import { SignOutButton } from '@/features/auth';
 import { COPY } from '@/shared/config';
-import { Box, Text } from '@/shared/ui';
+import { Box, Text, useReportAppBottomInset } from '@/shared/ui';
 import { AppTabBar } from '@/widgets/app-tab-bar';
 
 /**
@@ -29,9 +29,10 @@ import { AppTabBar } from '@/widgets/app-tab-bar';
  * «куда ведёт корзина», «в каком workspace создавать» и «что показать при
  * отказе» требуют сущностей и сессии. Слой `app` имеет право их знать.
  *
- * Почему нижний отступ считается здесь. Бар живёт вне `Screen`, поэтому
- * безопасную зону снизу (жестовая полоса) он добавляет сам; иначе на телефоне
- * кнопки прилипали бы к системной навигации.
+ * Почему absolute overlay. Контент экрана на всю высоту устройства и
+ * прокручивается под бар; если бы бар был прозрачным, список было бы видно
+ * за ним. Высоту репортим в `AppBottomInset`, чтобы списки дали
+ * `paddingBottom` и нижняя строка не пряталась под pill.
  */
 
 /** `testID` бара: контракт экранов списка и областей (E6-S8, E8-S6). */
@@ -43,6 +44,7 @@ export function AppTabBarHost() {
   const router = useRouter();
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
+  const reportBottomInset = useReportAppBottomInset();
 
   const workspace = useActiveWorkspace({
     sessionState: session.state,
@@ -89,12 +91,27 @@ export function AppTabBarHost() {
     }
   }, [activeWorkspaceId, router]);
 
-  if (session.restoring || session.needsSignIn) return null;
+  const visible = !(session.restoring || session.needsSignIn);
+
+  useEffect(() => {
+    if (!visible) {
+      reportBottomInset(0);
+    }
+  }, [visible, reportBottomInset]);
+
+  if (!visible) return null;
 
   const inTrash = pathname === '/trash';
 
   return (
-    <View className="bg-bg" style={{ paddingBottom: insets.bottom }}>
+    <View
+      pointerEvents="box-none"
+      className="absolute inset-x-0 bottom-0"
+      style={{ paddingBottom: insets.bottom }}
+      onLayout={(event) => {
+        reportBottomInset(event.nativeEvent.layout.height);
+      }}
+    >
       {createError === null ? null : (
         <Box className="mx-4 pb-1">
           <Text variant="hint" tone="danger" testID="app-tab-bar-create-error">

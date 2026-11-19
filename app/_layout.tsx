@@ -13,7 +13,7 @@ import {
   resetWorkspaceSelection,
   shouldResetProjection,
 } from '@/entities/workspace';
-import { BrandSplash } from '@/shared/ui';
+import { AppBottomInsetProvider, BrandSplash } from '@/shared/ui';
 
 import { AppProviders } from './providers';
 import { AppTabBarHost } from './providers/AppTabBarHost';
@@ -174,13 +174,14 @@ export default function RootLayout() {
     <AppProviders>
       <ProjectionSessionScope />
       <SyncSessionScope />
-      {/* Бар фиксирован над всеми экранами и живёт вне `Stack`: он не часть
-          маршрута, а общая навигация. `flex-1` держит стек на всю высоту, бар
-          занимает свою полосу внизу. */}
-      <View className="flex-1">
-        <SessionGate />
-        <AppTabBarHost />
-      </View>
+      {/* Бар — overlay над стеком: контент на всю высоту экрана и скроллится
+          под pill. Высоту бара репортит `AppBottomInsetProvider`. */}
+      <AppBottomInsetProvider>
+        <View className="flex-1">
+          <SessionGate />
+          <AppTabBarHost />
+        </View>
+      </AppBottomInsetProvider>
     </AppProviders>
   );
 }

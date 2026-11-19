@@ -9,6 +9,11 @@ import { tv } from 'tailwind-variants';
  * Отвечает за три вещи: фон из семантических токенов (`bg-bg`, AD-53),
  * безопасные отступы `safe-area-context` и подъём контента над клавиатурой.
  *
+ * Нижний inset по умолчанию выключен: контент уходит до края экрана и
+ * прокручивается под floating tab bar. Жестовую полосу + высоту бара списки
+ * компенсируют через `useAppBottomInset`. `safeBottom` — для экранов без бара
+ * (вход), где нижний safe-area всё ещё нужен на самом Screen.
+ *
  * Почему клавиатура обрабатывается здесь, а не в каждом экране. На Android 15
  * с edge-to-edge `windowSoftInputMode="adjustResize"` больше не уменьшает окно,
  * поэтому поле ввода внизу уезжало под клавиатуру. `KeyboardAvoidingView` —
@@ -28,19 +33,24 @@ export type ScreenProps = {
   children?: ReactNode;
   className?: string;
   testID?: string;
+  /**
+   * Нижний safe-area на самом Screen. По умолчанию `false`: контент edge-to-edge
+   * снизу, clearance даёт scroll-inset под tab bar.
+   */
+  readonly safeBottom?: boolean;
 };
 
-export function Screen({ children, className, testID }: ScreenProps) {
+export function Screen({ children, className, testID, safeBottom = false }: ScreenProps) {
   const insets = useSafeAreaInsets();
 
   const style = useMemo(
     () => ({
       paddingTop: insets.top,
-      paddingBottom: insets.bottom,
+      paddingBottom: safeBottom ? insets.bottom : 0,
       paddingLeft: insets.left,
       paddingRight: insets.right,
     }),
-    [insets.top, insets.bottom, insets.left, insets.right],
+    [insets.top, insets.bottom, insets.left, insets.right, safeBottom],
   );
 
   return (

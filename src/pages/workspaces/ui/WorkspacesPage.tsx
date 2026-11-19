@@ -47,7 +47,17 @@ import {
   type WorkspaceSelection,
 } from '@/entities/workspace';
 import { COPY } from '@/shared/config';
-import { ActionIcon, Box, Button, EmptyState, Input, Screen, Skeleton, Text } from '@/shared/ui';
+import {
+  ActionIcon,
+  Box,
+  Button,
+  EmptyState,
+  Input,
+  Screen,
+  Skeleton,
+  Text,
+  useAppScrollPaddingBottom,
+} from '@/shared/ui';
 
 import {
   WORKSPACES_SCREEN_TEST_IDS as IDS,
@@ -173,10 +183,18 @@ export function WorkspacesPage() {
     submit();
   }, [submit]);
 
+  const scrollBottomPad = useAppScrollPaddingBottom();
+
   return (
     <Screen testID={IDS.screen}>
-      <ScrollView className="flex-1">
-        <Box padding="md" gap="md">
+      <ScrollView
+        className="flex-1"
+        contentContainerStyle={{ paddingBottom: scrollBottomPad }}
+      >
+        {/* Боковой inset у шапки/формы и у `ListRow` — не у ScrollView:
+            иначе scrollbar отступает от края. */}
+        <Box gap="md" paddingY="md">
+          <Box paddingX="md" gap="md">
           {/* Заголовок как у списка заметок: название и одно действие-иконка.
               «Назад» живёт в нижнем баре и не дублируется на странице. */}
           <Box className="flex-row items-center justify-between" gap="sm">
@@ -261,9 +279,10 @@ export function WorkspacesPage() {
               </Box>
             ) : null}
           </Box>
+          </Box>
 
           {view.kind === 'loading' ? (
-            <Box padding="sm" gap="sm">
+            <Box paddingX="md" padding="sm" gap="sm">
               {Array.from({ length: LOADING_SKELETON_COUNT }, (_, index) => (
                 <Skeleton key={`workspaces-skeleton-${index + 1}`} className="h-12 w-full" />
               ))}
@@ -271,14 +290,16 @@ export function WorkspacesPage() {
           ) : view.kind === 'empty' ? (
             // Пустой список — состояние, а не ошибка (AC8): ни повтора, ни
             // красного текста.
-            <EmptyState
-              title={TEXTS.emptyTitle}
-              description={view.emptyText ?? undefined}
-              descriptionVariant="caption"
-              testID={IDS.empty}
-            />
+            <Box paddingX="md">
+              <EmptyState
+                title={TEXTS.emptyTitle}
+                description={view.emptyText ?? undefined}
+                descriptionVariant="caption"
+                testID={IDS.empty}
+              />
+            </Box>
           ) : view.kind === 'error' ? (
-            <Box padding="lg" gap="sm" align="center" testID={IDS.error}>
+            <Box padding="lg" paddingX="md" gap="sm" align="center" testID={IDS.error}>
               <Text variant="title">{TEXTS.listErrorTitle}</Text>
               <Text variant="caption" tone="muted">
                 {view.errorText}
@@ -303,7 +324,7 @@ export function WorkspacesPage() {
             </Box>
           ) : view.kind === 'unsupported' ? (
             // Незнакомое значение enum — не строка с угаданными правами (AD-38).
-            <Box padding="lg" gap="sm" align="center" testID={IDS.unsupported}>
+            <Box padding="lg" paddingX="md" gap="sm" align="center" testID={IDS.unsupported}>
               <Text variant="title">{TEXTS.unsupportedTitle}</Text>
               <Text variant="caption" tone="muted">
                 {view.unsupportedText}

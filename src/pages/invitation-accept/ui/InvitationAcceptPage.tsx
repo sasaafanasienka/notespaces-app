@@ -25,7 +25,7 @@ import { ScrollView } from 'react-native';
 import { sessionAuth, useSession } from '@/entities/session';
 import { invitationLinkNotice, useAcceptInvitation } from '@/entities/workspace';
 import { COPY } from '@/shared/config';
-import { Box, Button, Input, Screen, Text } from '@/shared/ui';
+import { Box, Button, Input, Screen, Text, useAppScrollPaddingBottom } from '@/shared/ui';
 
 import {
   INVITATION_ACCEPT_SCREEN_TEST_IDS as IDS,
@@ -114,9 +114,11 @@ export function InvitationAcceptPage({
     router.push('/workspaces');
   }, [router]);
 
+  const scrollBottomPad = useAppScrollPaddingBottom();
+
   return (
     <Screen testID={IDS.screen}>
-      <ScrollView className="flex-1">
+      <ScrollView className="flex-1" contentContainerStyle={{ paddingBottom: scrollBottomPad }}>
         <Box padding="md" gap="md">
           <Button
             size="sm"

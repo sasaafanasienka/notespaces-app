@@ -36,7 +36,15 @@ import {
   type WorkspaceMembersWorkspace,
 } from '@/entities/workspace';
 import { COPY } from '@/shared/config';
-import { Box, Button, Input, Screen, Skeleton, Text } from '@/shared/ui';
+import {
+  Box,
+  Button,
+  Input,
+  Screen,
+  Skeleton,
+  Text,
+  useAppScrollPaddingBottom,
+} from '@/shared/ui';
 
 import {
   invitationsSectionState,
@@ -506,9 +514,11 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
     restore();
   }, [restore]);
 
+  const scrollBottomPad = useAppScrollPaddingBottom();
+
   return (
     <Screen testID={IDS.screen}>
-      <ScrollView className="flex-1">
+      <ScrollView className="flex-1" contentContainerStyle={{ paddingBottom: scrollBottomPad }}>
         <Box padding="md" gap="md">
           <Box className="flex-row justify-between items-center" gap="sm">
             <Button
