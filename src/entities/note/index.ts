@@ -26,6 +26,19 @@ export type {
   ContentPrefetchSnapshot,
 } from './model/contentPrefetch';
 export {
+  buildFirstPageHydrateTargets,
+  clearLocalHydrateSession,
+  hydrateLocalNotePreviews,
+  joinHydrateTargetsKey,
+  mergeLocalHydratePreviews,
+  mergePrefetchSeedIds,
+  resolveLocalHydrateReady,
+} from './model/contentLocalHydrate';
+export type {
+  ContentLocalHydrateTarget,
+  HydrateTargetSource,
+} from './model/contentLocalHydrate';
+export {
   EMPTY_NOTE_CONTENT_VIEW,
   type NoteContentController,
   type NoteContentControllerDeps,
@@ -38,6 +51,7 @@ export type {
 } from '@/shared/lib/content';
 export type { NotesListResult, UseNotesListOptions } from './model/types';
 export type { NotesListFailureKind, NotesListMode, NotesListStatus } from './model/types';
+export { NOTES_PAGE_SIZE } from './model/types';
 export {
   NOTE_ROW_CONTENT_NOTICES,
   NOTE_ROW_SYNC_NOTICES,

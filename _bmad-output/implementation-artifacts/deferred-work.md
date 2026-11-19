@@ -246,3 +246,10 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-e10-s4-incoming-duplicate-refusal-and-read-only.md`
   summary: Коллизия входящего апдейта снимается по пустому снимку awareness (`checklistPeers = 0`), хотя это сигнал, а не доказательство: документ второй стороны мог остаться другим, и различие в порядке пунктов после снятия коллизии сохраняется.
   evidence: AC6 E10-S4 прямо называет это правилом (read-only не должен стать вечным), а awareness эфемерен (AD-33, контракт 1.1.0 `awarenessPersisted: false`): «клиент ушёл» приходит и при уничтожении состояния сокета, и при background, и при потере кадра, поэтому исчезновение клиента из снимка не означает, что его документ совпал с нашим. Отказ входящего апдейта при этом не теряет данные: у отправителя документ валиден, а наш остаётся байт-в-байт прежним (проверено тестами AC1), но два клиента продолжают жить с разными порядками — вариант A сознательно отказывает, а не мержит. Что закроет пункт: durable-доказательство ухода или слияния (вариант B — durable delete set в payload `DURABLE_STATE_VECTOR`, релиз контракта 1.2.0) либо серверная чистка `Y.Doc` и разрешение коллизии (Q2); до этого поведение названо, а не «забытый сброс». Найдено на саморевью E10-S4 (слой blind-hunter).
+- source_spec: `_bmad-output/implementation-artifacts/spec-notes-list-local-preview-hydrate.md`
+  summary: Добавить assertion `preview` на пути `loadNoteContent` 304 в `bootstrap.test.ts` после выноса `readLocalNotePreview`.
+  evidence: Helper `localPreview.test.ts` покрывает правило текста, но 304 в `bootstrap.test.ts` проверяет только `kind`/`etag`/touch; verification-gap review — путь predates list-hydrate и дешёво закрывается одним `expect(result.preview)`.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-notes-list-local-preview-hydrate.md`
+  summary: Защитить local hydrate gate от зависания openDatabase/read (таймаут → снять скелетоны).
+  evidence: maybe-false high unverified: если Promise hydrate никогда не settles, `localHydrateReady` остаётся false и список навсегда в скелетонах. Что закроет: hang-harness или watchdog timeout в hydrate effect с setHydratedKey.

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import type { NoteSyncState, NotesListFailureKind, NotesListStatus } from '@/entities/note';
+import type {
+  NoteProjection,
+  NoteSyncState,
+  NotesListFailureKind,
+  NotesListStatus,
+} from '@/entities/note';
 import type { SessionState } from '@/entities/session';
 import type { ActiveWorkspaceStatus } from '@/entities/workspace';
 import { COPY } from '@/shared/config';
@@ -12,8 +17,10 @@ import {
   formatNotesSyncStatus,
   resolveConflictSheet,
   resolveNotesActiveWorkspace,
+  resolveNotesListFlashItems,
   resolveNotesListScreen,
   resolveRowPress,
+  shouldHoldNotesListForLocalHydrate,
   toConflictSheetConflict,
   type NotesListScreenInput,
   type NotesListScreenKind,
@@ -103,6 +110,82 @@ describe('resolveNotesListScreen — ключевые сценарии AC3', () 
     expect(screen.kind).toBe('loading');
     expect(screen.skeletonCount).toBeGreaterThanOrEqual(8);
     expect(screen.skeletonCount).toBe(NOTES_LIST_MIN_SKELETONS);
+  });
+
+  it('holds list rows for local hydrate; trash and ready hydrate do not gate', () => {
+    expect(
+      shouldHoldNotesListForLocalHydrate({
+        mode: 'list',
+        screenKind: 'list',
+        localHydrateReady: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldHoldNotesListForLocalHydrate({
+        mode: 'list',
+        screenKind: 'list',
+        localHydrateReady: true,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldHoldNotesListForLocalHydrate({
+        mode: 'trash',
+        screenKind: 'trash-list',
+        localHydrateReady: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldHoldNotesListForLocalHydrate({
+        mode: 'list',
+        screenKind: 'loading',
+        localHydrateReady: false,
+      }),
+    ).toBe(false);
+  });
+
+  it('resolveNotesListFlashItems: hold → min skeletons; ready → note-rows', () => {
+    const row = {
+      id: '01JNOTEFLASH00000000000001',
+      workspaceId: 'ws',
+      type: 'TEXT',
+      lifecycle: 'READY',
+      noteGeneration: 1,
+      version: 1,
+      updatedAt: '2026-11-19T00:00:00.000Z',
+      title: null,
+    } as NoteProjection;
+
+    const held = resolveNotesListFlashItems({
+      screenKind: 'list',
+      skeletonCount: 0,
+      holdForLocalHydrate: true,
+      mode: 'list',
+      drafts: [],
+      rows: [row],
+      loadingMore: false,
+      loadMoreSkeletonCount: 3,
+    });
+
+    expect(held).toHaveLength(NOTES_LIST_MIN_SKELETONS);
+    expect(held.every((item) => item.kind === 'skeleton')).toBe(true);
+
+    const ready = resolveNotesListFlashItems({
+      screenKind: 'list',
+      skeletonCount: 0,
+      holdForLocalHydrate: false,
+      mode: 'list',
+      drafts: [],
+      rows: [row],
+      loadingMore: false,
+      loadMoreSkeletonCount: 3,
+    });
+
+    expect(ready).toEqual([
+      { kind: 'note', id: row.id, note: row, draft: false },
+    ]);
   });
 
   it('shows the loading state while the workspace is still resolving', () => {

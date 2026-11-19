@@ -23,6 +23,7 @@
  */
 
 import type {
+  NoteProjection,
   NoteSyncConflictState,
   NoteSyncState,
   NotesListFailureKind,
@@ -235,6 +236,106 @@ export function resolveNotesListScreen(input: NotesListScreenInput): NotesListSc
   }
 
   return { ...base, kind: 'list', canRetry: false };
+}
+
+/**
+ * Держать ли скелетоны, пока локальный hydrate preview первой страницы не готов.
+ *
+ * Только `list` + уже готовый экран note-rows: trash без gate, сеть не ждём.
+ * Пока `localHydrateReady === false` — те же скелетоны, что на первой загрузке
+ * (`NOTES_LIST_MIN_SKELETONS`), без title-only flash.
+ */
+export function shouldHoldNotesListForLocalHydrate(input: {
+  readonly mode: NotesListMode;
+  readonly screenKind: NotesListScreenKind;
+  readonly localHydrateReady: boolean;
+}): boolean {
+  return (
+    input.mode === 'list' &&
+    input.screenKind === 'list' &&
+    !input.localHydrateReady
+  );
+}
+
+/**
+ * Элемент FlashList: заметка либо скелетон.
+ *
+ * Один тип на оба случая нужен, чтобы список оставался смонтированным при
+ * переходе «скелетоны → данные».
+ */
+export type NotesListFlashItem =
+  | {
+      readonly kind: 'note';
+      readonly id: string;
+      readonly note: NoteProjection;
+      /** Черновик из outbox: у него нет версии, удалять нечего (E6-S8, AC1). */
+      readonly draft: boolean;
+    }
+  | { readonly kind: 'skeleton'; readonly id: string };
+
+/** Скелетоны с стабильными id для FlashList. */
+export function createNotesListSkeletonItems(
+  count: number,
+  prefix: string,
+): readonly NotesListFlashItem[] {
+  return Array.from({ length: count }, (_, index) => ({
+    kind: 'skeleton' as const,
+    id: `${prefix}-skeleton-${index + 1}`,
+  }));
+}
+
+/** Вход сборки `data` списка (loading / hydrate-gate / note-rows). */
+export interface ResolveNotesListFlashItemsInput {
+  readonly screenKind: NotesListScreenKind;
+  /** Счётчик скелетонов из `resolveNotesListScreen` (loading/restoring). */
+  readonly skeletonCount: number;
+  readonly holdForLocalHydrate: boolean;
+  readonly mode: NotesListMode;
+  readonly drafts: readonly NoteProjection[];
+  readonly rows: readonly NoteProjection[];
+  readonly loadingMore: boolean;
+  /** Сколько скелетонов в хвосте при догрузке. */
+  readonly loadMoreSkeletonCount: number;
+}
+
+/**
+ * Собирает `data` FlashList: hold/loading → скелетоны, иначе note-rows (+ хвост).
+ *
+ * `holdForLocalHydrate` важнее готового `list`: пока hydrate первой страницы не
+ * готов — только `NOTES_LIST_MIN_SKELETONS`, без title-only flash.
+ */
+export function resolveNotesListFlashItems(
+  input: ResolveNotesListFlashItemsInput,
+): readonly NotesListFlashItem[] {
+  if (
+    input.screenKind === 'loading' ||
+    input.screenKind === 'restoring' ||
+    input.holdForLocalHydrate
+  ) {
+    return createNotesListSkeletonItems(
+      input.holdForLocalHydrate ? NOTES_LIST_MIN_SKELETONS : input.skeletonCount,
+      'first',
+    );
+  }
+
+  const draftRows = input.mode === 'list' ? input.drafts : [];
+  const draftIds = new Set(draftRows.map((draft) => draft.id));
+  const noteRows = input.mode === 'list' ? [...draftRows, ...input.rows] : input.rows;
+  const notes = noteRows.map<NotesListFlashItem>((note) => ({
+    kind: 'note',
+    id: note.id,
+    note,
+    draft: draftIds.has(note.id),
+  }));
+
+  if (!input.loadingMore) {
+    return notes;
+  }
+
+  return [
+    ...notes,
+    ...createNotesListSkeletonItems(input.loadMoreSkeletonCount, 'more'),
+  ];
 }
 
 /*

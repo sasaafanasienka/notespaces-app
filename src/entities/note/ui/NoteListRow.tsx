@@ -89,7 +89,7 @@ export const NoteListRow = memo(function NoteListRow({
             </Text>
 
             {body === '' ? null : (
-              <Text variant="caption" tone="muted" numberOfLines={2}>
+              <Text variant="caption" tone="muted" numberOfLines={5}>
                 {body}
               </Text>
             )}

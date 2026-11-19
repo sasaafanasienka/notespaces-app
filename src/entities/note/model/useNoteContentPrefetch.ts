@@ -37,9 +37,19 @@ import {
   createContentPrefetchEngine,
   type ContentPrefetchEngine,
 } from './contentPrefetch';
+import {
+  clearLocalHydrateSession,
+  hydrateLocalNotePreviews,
+  joinHydrateTargetsKey,
+  mergeLocalHydratePreviews,
+  resolveLocalHydrateReady,
+  type ContentLocalHydrateTarget,
+} from './contentLocalHydrate';
 import { deviceAppState } from './deviceAppState';
 import { resolveNoteListContentState, type NoteRowContentState } from './noteRowFormat';
 import type { NoteContentAuth } from './useNoteContent';
+
+const EMPTY_HYDRATE_TARGETS: readonly ContentLocalHydrateTarget[] = [];
 
 /** Параметры хука (AC9). */
 export interface UseNoteContentPrefetchOptions {
@@ -61,6 +71,13 @@ export interface UseNoteContentPrefetchOptions {
    * generation) без изменения видимых id.
    */
   readonly revision?: number;
+  /**
+   * Цели локального hydrate первой страницы (`list`).
+   *
+   * Читаются из SQLite до paint строк; сеть не нужна. Пустой/опущенный список —
+   * `localHydrateReady` сразу `true` (trash, пустой seed).
+   */
+  readonly hydrateTargets?: readonly ContentLocalHydrateTarget[];
   /** Транспорт для тестов и подмены; по умолчанию — `fetch` (AD-45). */
   readonly transport?: HttpTransport;
   /** База API; по умолчанию — закреплённая на сборке (AD-45). */
@@ -116,6 +133,13 @@ export interface NoteContentPrefetchResult {
    * для того, что экран уже прочитал, и не держать второй список id.
    */
   contentStateFor(note: NoteProjection): NoteRowContentState;
+  /**
+   * Локальный hydrate первой страницы завершён.
+   *
+   * Пока `false` в режиме `list`, страница держит скелетоны — без title-only
+   * flash. Не зависит от `enabled`/сети: читает только SQLite.
+   */
+  readonly localHydrateReady: boolean;
 }
 
 const EMPTY_VISIBLE: readonly string[] = [];
@@ -136,6 +160,7 @@ export function useNoteContentPrefetch(
   options: UseNoteContentPrefetchOptions,
 ): NoteContentPrefetchResult {
   const { workspaceId, auth, enabled = true, revision } = options;
+  const hydrateTargets = options.hydrateTargets ?? EMPTY_HYDRATE_TARGETS;
   const openDatabase = options.openDatabase ?? openAppDatabase;
   const appState = options.appState ?? deviceAppState;
 
@@ -159,6 +184,20 @@ export function useNoteContentPrefetch(
   const [previews, setPreviews] = useState<ReadonlyMap<string, string>>(
     () => new Map(),
   );
+  /**
+   * Ключ последней завершённой hydrate-пачки.
+   *
+   * Сравнение с текущим `hydrateKey` синхронно: иначе один кадр с непустыми
+   * targets и ещё `true` из прошлого empty-seed дал бы title-only flash.
+   * `null` — пачка этого workspace ещё не завершалась (или область сменилась).
+   */
+  const [hydratedKey, setHydratedKey] = useState<string | null>(null);
+  const hydrateKey = joinHydrateTargetsKey(hydrateTargets);
+  const localHydrateReady = resolveLocalHydrateReady({
+    workspaceId,
+    hydrateTargets,
+    hydratedKey,
+  });
 
   const onPreview = useCallback((noteId: string, preview: string) => {
     setPreviews((previous) => {
@@ -188,10 +227,36 @@ export function useNoteContentPrefetch(
     });
   }, [workspaceId, client, openDatabase, appState, options.concurrency, onPreview]);
 
-  // Смена области — чужие превью: карта привязана к текущему workspace.
+  // Смена области — чужие превью: карта и ключ hydrate сбрасываются.
   useEffect(() => {
-    setPreviews(new Map());
+    const cleared = clearLocalHydrateSession();
+    setPreviews(cleared.previews);
+    setHydratedKey(cleared.hydratedKey);
   }, [workspaceId]);
+
+  // Локальный hydrate первой страницы: до ready страница держит скелетоны.
+  // Не зависит от `enabled` — DEGRADED тоже читает снапшоты (AD-36).
+  useEffect(() => {
+    if (workspaceId === null || hydrateTargets.length === 0) {
+      return;
+    }
+
+    let cancelled = false;
+    const key = hydrateKey;
+
+    void hydrateLocalNotePreviews(openDatabase, hydrateTargets).then((seeded) => {
+      if (cancelled) {
+        return;
+      }
+
+      setPreviews((previous) => mergeLocalHydratePreviews(previous, seeded));
+      setHydratedKey(key);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, openDatabase, hydrateKey, revision]);
 
   // Уход с экрана: ин-flight запросы прерываются, окно очищается (AC6).
   useEffect(
@@ -445,5 +510,6 @@ export function useNoteContentPrefetch(
     pending,
     availabilityEpoch,
     contentStateFor: resolveContentStateFor,
+    localHydrateReady,
   };
 }

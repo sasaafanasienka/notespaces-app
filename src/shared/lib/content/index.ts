@@ -6,6 +6,9 @@
  *   заголовок;
  * - `readNoteContentState` — состояние контента строки без сети (`loaded` /
  *   `missing` / `unavailable`, AC7);
+ * - `readLocalNotePreview` / `readLocalNotePreviews` — read-only превью из
+ *   локального снапшота тем же правилом, что `304` (hydrate первой страницы
+ *   списка); байты `state` и репозиторий наружу не отдаются;
  * - `readWorkspaceSnapshotKeys` — ключи снимков workspace без байтов `state`
  *   и без HTTP (E3H-S2, AD-54); репозиторий снапшота наружу не отдаётся;
  * - `resetContentAvailability` — забыть отметки недоступности при полном wipe
@@ -161,6 +164,18 @@ export {
   readSnapshotMeta as readNoteSnapshotMeta,
 } from './snapshot/snapshotRepository';
 export type { NoteSnapshotMeta } from './snapshot/types';
+/*
+ * Локальное превью снапшота (список / `304`).
+ *
+ * Наружу — только чтение: entities hydrate первой страницы без сети и без
+ * доступа к `writeSnapshot` / private bootstrap. Правило текста одно —
+ * `readDocumentPreview` внутри.
+ */
+export {
+  readLocalNotePreview,
+  readLocalNotePreviews,
+  type LocalNotePreviewTarget,
+} from './snapshot/localPreview';
 /*
  * Имена корней схемы v1 (E3-S6, AD-43).
  *

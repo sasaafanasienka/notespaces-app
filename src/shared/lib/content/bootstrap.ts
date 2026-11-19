@@ -35,7 +35,8 @@ import { CONTENT_MAX_BASE64_CHARS, CONTENT_MAX_NOTE_BYTES } from '../../config';
 import { openAppDatabase, type Db, type SqlDriver } from '../storage';
 import { enforceContentBudgetInTransaction } from './budget/eviction';
 import { decodeBase64 } from './codec';
-import { applyNoteContent, readDocumentPreview } from './document';
+import { applyNoteContent } from './document';
+import { readLocalNotePreview } from './snapshot/localPreview';
 import {
   readSnapshot,
   readSnapshotMeta,
@@ -295,37 +296,6 @@ async function restoreTitleFromSnapshot(
 }
 
 /**
- * Превью уже сохранённого снапшота для `304`.
- *
- * `304` не несёт тела, но строка списка всё равно должна показать начало текста.
- * Читаем снапшот локально и собираем превью тем же правилом, что и при `200`:
- * второго формата «что считать текстом» быть не должно. Испорченный снапшот —
- * пустое превью, а не падение.
- */
-async function readSnapshotPreview(
-  driver: SqlDriver,
-  input: LoadNoteContentInput,
-): Promise<string> {
-  const snapshot = await readSnapshot(driver, input.noteId, input.noteGeneration);
-
-  if (snapshot === null) {
-    return '';
-  }
-
-  const doc = new Y.Doc();
-
-  try {
-    Y.applyUpdate(doc, snapshot.state);
-
-    return readDocumentPreview(doc);
-  } catch {
-    return '';
-  } finally {
-    doc.destroy();
-  }
-}
-
-/**
  * Скачивает и применяет контент заметки (AC3–AC6).
  *
  * Функция — единственная дверь к контенту для слоя сущностей: она не знает про
@@ -359,7 +329,14 @@ export async function loadNoteContent(
     // это локальное чтение, сети и применения контента здесь нет (AD-26, AD-47).
     await restoreTitleFromSnapshot(db.driver, input, titleWriter);
 
-    return { kind: 'not-modified', etag: fetched.etag, preview: await readSnapshotPreview(db.driver, input) };
+    return {
+      kind: 'not-modified',
+      etag: fetched.etag,
+      preview: await readLocalNotePreview(db.driver, {
+        noteId: input.noteId,
+        noteGeneration: input.noteGeneration,
+      }),
+    };
   }
 
   if (fetched.kind === 'unavailable') {

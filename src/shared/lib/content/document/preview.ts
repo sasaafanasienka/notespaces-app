@@ -1,17 +1,34 @@
 import * as Y from 'yjs';
 
 /**
- * Начало текста заметки — то, что список показывает второй строкой.
+ * Начало текста заметки — то, что список показывает под заголовком.
  *
  * Обходятся оба типа контента одинаково: и параграф `TEXT`, и пункт `CHECKLIST`
  * хранят текст в `Y.XmlText` внутри `body`. Поэтому функция не ветвится по типу
  * и не знает про чек-лист: она собирает весь видимый текст в порядке документа,
- * схлопывает пробелы и обрезает до одной строки превью.
+ * схлопывает пробелы и обрезает до бюджета превью.
+ *
+ * Marks (`bold`/`italic`/…) в превью не нужны: `Y.XmlText.toString()` отдаёт их
+ * тегами (`<bold>…</bold>`), а список показывает плоский caption. Берём только
+ * `insert` из `toDelta()` — тот же источник marks, что и у редактора.
  *
  * Обрезка здесь, а не в UI: длина превью — это бюджет строки списка, и держать
  * её в компоненте значило бы пересчитывать строку на каждый кадр скролла.
  */
-const PREVIEW_LIMIT = 160;
+const PREVIEW_LIMIT = 400;
+
+/** Плоский текст `Y.XmlText` без mark-тегов. */
+function plainXmlText(node: Y.XmlText): string {
+  let out = '';
+
+  for (const op of node.toDelta() as readonly { insert?: unknown }[]) {
+    if (typeof op.insert === 'string') {
+      out += op.insert;
+    }
+  }
+
+  return out;
+}
 
 export function readDocumentPreview(doc: Y.Doc): string {
   // `getXmlFragment` материализует корень, а превью не должно менять документ:
@@ -24,7 +41,7 @@ export function readDocumentPreview(doc: Y.Doc): string {
 
   const visit = (node: unknown): void => {
     if (node instanceof Y.XmlText) {
-      chunks.push(node.toString());
+      chunks.push(plainXmlText(node));
       return;
     }
 

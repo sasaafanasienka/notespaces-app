@@ -5,12 +5,14 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   NoteListRow,
   NoteListRowSkeleton,
+  NOTES_PAGE_SIZE,
+  buildFirstPageHydrateTargets,
   formatNoteDate,
+  mergePrefetchSeedIds,
   useNoteContentPrefetch,
   useNoteSyncStatus,
   useNoteSyncStates,
   useNotesList,
-  type NoteProjection,
   type NotesListMode,
 } from '@/entities/note';
 import { SessionNotice, sessionAuth, useSession } from '@/entities/session';
@@ -31,9 +33,12 @@ import {
   formatNotesSyncStatus,
   resolveConflictSheet,
   resolveNotesActiveWorkspace,
+  resolveNotesListFlashItems,
   resolveNotesListScreen,
   resolveRowPress,
+  shouldHoldNotesListForLocalHydrate,
   toConflictSheetConflict,
+  type NotesListFlashItem,
 } from '../model/screenState';
 import { NotesListEmpty } from './NotesListEmpty';
 import { NotesListError } from './NotesListError';
@@ -86,31 +91,7 @@ const NOTE_RESTORE_TEST_ID = 'note-restore';
 const NOTE_DELETE_TEST_ID = 'note-delete';
 const NOTE_PURGE_TEST_ID = 'note-purge';
 
-/**
- * Элемент списка: заметка либо скелетон.
- *
- * Один тип на оба случая нужен, чтобы `FlashList` оставался смонтированным при
- * переходе «скелетоны → данные»: иначе первый кадр со списком пересоздавал бы
- * скролл-контейнер и добавлял работу на холодном старте.
- */
-type NotesListItem =
-  | {
-      readonly kind: 'note';
-      readonly id: string;
-      readonly note: NoteProjection;
-      /** Черновик из outbox: у него нет версии, удалять нечего (E6-S8, AC1). */
-      readonly draft: boolean;
-    }
-  | { readonly kind: 'skeleton'; readonly id: string };
-
-function createSkeletonItems(count: number, prefix: string): readonly NotesListItem[] {
-  return Array.from({ length: count }, (_, index) => ({
-    kind: 'skeleton' as const,
-    id: `${prefix}-skeleton-${index + 1}`,
-  }));
-}
-
-const LOAD_MORE_SKELETONS = createSkeletonItems(LOAD_MORE_SKELETON_COUNT, 'more');
+type NotesListItem = NotesListFlashItem;
 
 const keyExtractor = (item: NotesListItem): string => item.id;
 
@@ -332,15 +313,41 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
     [],
   );
 
+  /**
+   * Первая страница list (+ drafts) → локальный hydrate preview до paint строк.
+   *
+   * Только `NOTES_PAGE_SIZE` из `rows`: `loadMore` не меняет hydrateKey/gate.
+   * Trash не передаёт цели: gate и сетевой seed выключены.
+   */
+  const hydrateTargets = useMemo(() => {
+    if (mode !== 'list') {
+      return [];
+    }
+
+    return buildFirstPageHydrateTargets(drafts, rows, NOTES_PAGE_SIZE);
+  }, [mode, drafts, rows]);
+
+  const prefetchSeedIds = useMemo(() => {
+    if (mode !== 'list') {
+      return [];
+    }
+
+    return mergePrefetchSeedIds(
+      hydrateTargets.map((target) => target.noteId),
+      visibleIds,
+    );
+  }, [mode, hydrateTargets, visibleIds]);
+
   // Префетч окна: заголовки появятся только из скачанного контента (AD-47).
   // `enabled` — только `AUTHENTICATED`: в `DEGRADED` токен не обновлён (AC3), а в
   // корзине префетча нет вовсе: `TOMBSTONED` не показывается в обычном списке и
-  // не попадает в его окно (E6-S8, AC7).
-  const prefetch = useNoteContentPrefetch(mode === 'list' ? visibleIds : [], {
+  // не попадает в его окно (E6-S8, AC7). Локальный hydrate идёт и в DEGRADED.
+  const prefetch = useNoteContentPrefetch(prefetchSeedIds, {
     workspaceId: activeWorkspaceId,
     auth: sessionAuth,
-    enabled: session.state === 'AUTHENTICATED',
+    enabled: session.state === 'AUTHENTICATED' && mode === 'list',
     revision: workspace.revision,
+    hydrateTargets: mode === 'list' ? hydrateTargets : [],
   });
 
   /** Решение «какой экран показать» — чистое ядро (AC3, E6-S8 AC6). */
@@ -434,26 +441,34 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
     [mode, prefetch.titles, prefetch.previews, prefetch.contentStateFor, openNote, states.states, bumpLocalRevision],
   );
 
-  const items = useMemo<readonly NotesListItem[]>(() => {
-    if (screen.kind === 'loading' || screen.kind === 'restoring') {
-      return createSkeletonItems(screen.skeletonCount, 'first');
-    }
+  const holdForLocalHydrate = shouldHoldNotesListForLocalHydrate({
+    mode,
+    screenKind: screen.kind,
+    localHydrateReady: prefetch.localHydrateReady,
+  });
 
-    // Черновики идут первыми: они ещё не имеют `updated_at` в проекции, а
-    // пользователь только что их создал (E6-S8, AC1).
-    const draftRows = mode === 'list' ? drafts : [];
-    const draftIds = new Set(draftRows.map((draft) => draft.id));
-    const noteRows = mode === 'list' ? [...draftRows, ...rows] : rows;
-    const notes = noteRows.map<NotesListItem>((note) => ({
-      kind: 'note',
-      id: note.id,
-      note,
-      draft: draftIds.has(note.id),
-    }));
-
-    // Скелетоны — только в хвосте и только во время догрузки.
-    return loadingMore ? [...notes, ...LOAD_MORE_SKELETONS] : notes;
-  }, [drafts, mode, rows, screen.kind, screen.skeletonCount, loadingMore]);
+  const items = useMemo(
+    () =>
+      resolveNotesListFlashItems({
+        screenKind: screen.kind,
+        skeletonCount: screen.skeletonCount,
+        holdForLocalHydrate,
+        mode,
+        drafts,
+        rows,
+        loadingMore,
+        loadMoreSkeletonCount: LOAD_MORE_SKELETON_COUNT,
+      }),
+    [
+      drafts,
+      mode,
+      rows,
+      screen.kind,
+      screen.skeletonCount,
+      loadingMore,
+      holdForLocalHydrate,
+    ],
+  );
 
   const handleEndReached = useCallback(() => {
     loadMore();

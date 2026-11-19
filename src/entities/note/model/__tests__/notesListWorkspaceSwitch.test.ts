@@ -23,6 +23,7 @@ import { describe, expect, it } from 'vitest';
 import { upsertMany, type Db } from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
 
+import { joinHydrateTargetsKey } from '../contentLocalHydrate';
 import { createWorkspaceNotesList } from '../notesListState';
 
 const PERSONAL = '01JPERSONAL000000000000001';
@@ -122,6 +123,31 @@ describe('фильтр списка заметок по активному works
       } finally {
         controller.dispose();
       }
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('hydrate-ключ первой страницы отличается между workspace (разные множества id)', async () => {
+    const db = await openTestDatabase();
+
+    try {
+      await seed(db);
+
+      const personal = await rowsOf(db, PERSONAL);
+      const shared = await rowsOf(db, SHARED_A);
+
+      const personalKey = joinHydrateTargetsKey(
+        personal.map((id) => ({ noteId: id, noteGeneration: 1 })),
+      );
+      const sharedKey = joinHydrateTargetsKey(
+        shared.map((id) => ({ noteId: id, noteGeneration: 1 })),
+      );
+
+      expect(personal).not.toEqual(shared);
+      expect(personalKey).not.toBe(sharedKey);
+      expect(personalKey.length).toBeGreaterThan(0);
+      expect(sharedKey.length).toBeGreaterThan(0);
     } finally {
       await db.close();
     }
