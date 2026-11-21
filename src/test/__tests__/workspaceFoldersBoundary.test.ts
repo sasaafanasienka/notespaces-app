@@ -30,6 +30,8 @@ const SOURCE_EXTENSIONS = ['.ts', '.tsx'];
 
 const STORAGE_REPOSITORY = 'src/shared/lib/storage/repositories/workspacesRepository.ts';
 const WORKSPACES_PAGE = 'src/pages/workspaces/ui/WorkspacesPage.tsx';
+const NOTES_LIST_PAGE = 'src/pages/notes-list/ui/NotesListPage.tsx';
+const APP_TAB_BAR_HOST = 'app/providers/AppTabBarHost.tsx';
 
 /** Все продовые исходники: тесты и тестовая инфраструктура исключены. */
 function collectSources(directory: string): string[] {
@@ -153,5 +155,89 @@ describe('экран областей пишет справочник папок
     // не доказывали бы.
     expect(raw).toContain('useWorkspaceDirectory');
     expect(raw).not.toBe(stripComments(raw));
+  });
+});
+
+/*
+ * Недоступная папка и подпись для незрячих (AC1–AC5).
+ *
+ * Рендерера нет, поэтому доказывается то, что видно по исходникам: решение о
+ * состоянии принимает модель (`resolveScreenFolderState` /
+ * `resolveCreateFolderAvailability`), страница объявляет контрактные `testID` и
+ * берёт тексты из `COPY`, бар отменяет создание по `canCreate`. Файлы читаются
+ * внутри каждого теста: снимок на сборке модуля показывал бы старый код.
+ * Комментарии вырезаются — строка в прозе не доказывает ни вызов, ни литерал.
+ */
+describe('недоступная папка и подпись для незрячих', () => {
+  function pageCode(): string {
+    return stripComments(readFileSync(join(PROJECT_ROOT, NOTES_LIST_PAGE), 'utf8'));
+  }
+
+  function hostCode(): string {
+    return stripComments(readFileSync(join(PROJECT_ROOT, APP_TAB_BAR_HOST), 'utf8'));
+  }
+
+  it('страница объявляет testID недоступной папки и обоих действий', () => {
+    const page = pageCode();
+
+    for (const testID of [
+      'notes-list-folder-unavailable',
+      'notes-list-folder-unavailable-back',
+      'notes-list-folder-unavailable-trash',
+    ]) {
+      expect(page, testID).toContain(`'${testID}'`);
+    }
+  });
+
+  it('тексты состояния берутся из COPY, а не собираются в разметке', () => {
+    const page = pageCode();
+
+    for (const key of [
+      'folderUnavailableTitle',
+      'folderUnavailableMessage',
+      'folderUnavailableBack',
+      'folderUnavailableTrash',
+    ]) {
+      expect(page, key).toContain(`COPY.notes.${key}`);
+    }
+  });
+
+  it('действия уходят через replace: системный «назад» не возвращает на мёртвый экран', () => {
+    const page = pageCode();
+
+    expect(page).toContain("router.replace('/workspaces')");
+    expect(page).toContain("router.replace('/trash')");
+    // Действия идут пропсом действия, а не слотом повтора: у состояния
+    // `canRetry: false` кнопка «Повторить» обещала бы несуществующий повтор.
+    expect(page).toContain('actions={[');
+  });
+
+  it('состояние приходит из модели, а не считается в разметке', () => {
+    const page = pageCode();
+
+    expect(page).toContain('resolveScreenFolderState(');
+    // Страница не перебирает жизненный цикл и не объявляет папку удалённой сама.
+    expect(page).not.toContain('lifecycle');
+    // И не заводит второго вида экрана: только флаг поверх workspace-missing.
+    expect(page).toContain('folderGone');
+  });
+
+  it('бейдж папки получает подпись для скринридера', () => {
+    expect(pageCode()).toContain('accessibilityLabel={folderBadge.accessibilityLabel}');
+  });
+
+  it('бар решает создание моделью, а не своей копией правила', () => {
+    const host = hostCode();
+
+    expect(host).toContain('resolveCreateFolderAvailability(');
+    expect(host).toContain('isNotesFolderPath(pathname)');
+    expect(host).toContain('disabled: !createFolder.canCreate');
+    // Справочник импортируется из публичного API страницы, а не из её модели:
+    // второе разбирание маршрута в `app` дало бы второй словарь путей (AD-50).
+    const statement = importsOf(host).find((entry) =>
+      entry.names.includes('resolveCreateFolderAvailability'),
+    );
+
+    expect(statement?.from).toBe('@/pages/notes-list');
   });
 });

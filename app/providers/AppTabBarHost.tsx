@@ -3,12 +3,17 @@ import { useCallback, useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { syncNow } from '@/entities/note';
+import { syncNow, useNoteSyncStatus } from '@/entities/note';
 import { sessionAuth, useSession } from '@/entities/session';
-import { usePersonalWorkspace } from '@/entities/workspace';
+import { usePersonalWorkspace, useWorkspaceDirectory } from '@/entities/workspace';
 import { createAppCreateNoteController } from '@/features/create-note';
 import { SignOutButton } from '@/features/auth';
-import { resolveBarFolderId, resolveCreateFolderId, showsCreateAction } from '@/pages/notes-list';
+import {
+  isNotesFolderPath,
+  resolveBarFolderId,
+  resolveCreateFolderAvailability,
+  showsCreateAction,
+} from '@/pages/notes-list';
 import { COPY } from '@/shared/config';
 import { Box, Text, useReportAppBottomInset } from '@/shared/ui';
 import { AppTabBar } from '@/widgets/app-tab-bar';
@@ -67,15 +72,41 @@ export function AppTabBarHost() {
     pathname,
     personalWorkspaceId: workspace.workspaceId,
   });
-  const createFolderId = resolveCreateFolderId({
+
+  /**
+   * Можно ли создать заметку и в какую папку (AC1, AC5).
+   *
+   * Правило «маршрут + личная папка + карта справочника → решение» живёт в модели
+   * (`resolveCreateFolderAvailability`) и проверяется без рендера; бар только
+   * зовёт его. Справочник читается только на экране заметок папки: на остальных
+   * экранах создание идёт в личную папку, и второй запрос на каждый рост версии
+   * проекции был бы платой за знание, которого бар не использует (AD-24, AD-36).
+   *
+   * Версия — та же формула, что у страницы: после локального действия и прогона
+   * синхронизации страница перечитывает справочник, а бар обязан перечитать его
+   * тем же поводом, иначе «+» остаётся живым на экране, который уже говорит
+   * «папка недоступна».
+   */
+  const syncStatus = useNoteSyncStatus();
+  const directory = useWorkspaceDirectory({
+    enabled: isNotesFolderPath(pathname),
+    revision: workspace.revision + syncStatus.runs,
+    // Смена пользователя: карта в памяти — чужие папки, новый личный id в ней
+    // отсутствует (AD-37).
+    sessionEpoch: session.epoch,
+  });
+
+  const createFolder = resolveCreateFolderAvailability({
     pathname,
     personalWorkspaceId: workspace.workspaceId,
+    folders: directory.folders,
   });
+  const { canCreate: canCreateNote, folderId: createFolderId } = createFolder;
 
   const [createError, setCreateError] = useState<string | null>(null);
 
   const createNote = useCallback(async () => {
-    if (createFolderId === null) return;
+    if (!canCreateNote || createFolderId === null) return;
 
     setCreateError(null);
 
@@ -94,7 +125,7 @@ export function AppTabBarHost() {
     } finally {
       controller.dispose();
     }
-  }, [createFolderId, router]);
+  }, [canCreateNote, createFolderId, router]);
 
   const visible = !(session.restoring || session.needsSignIn);
 
@@ -137,9 +168,9 @@ export function AppTabBarHost() {
             label: COPY.notes.newNote,
             hint: COPY.notes.textHint,
             icon: 'document-text-outline',
-            // Личная папка ещё не найдена (резолв/`missing`): создавать некуда,
-            // и пункт честно недоступен, а не молчит после нажатия.
-            disabled: createFolderId === null,
+            // Папки нет или она недоступна: создавать некуда, и пункт честно
+            // недоступен, а не молчит после нажатия (AC1, AC5).
+            disabled: !createFolder.canCreate,
           },
           {
             key: 'checklist',

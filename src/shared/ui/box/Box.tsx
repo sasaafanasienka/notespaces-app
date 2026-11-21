@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { View } from "react-native";
+import { View, type AccessibilityRole } from "react-native";
 import { tv, type VariantProps } from "tailwind-variants";
 
 /**
@@ -98,6 +98,16 @@ export type BoxProps = VariantProps<typeof box> & {
 	className?: string;
 	testID?: string;
 	accessibilityLabel?: string;
+	/**
+	 * Сгруппировать содержимое в один элемент для скринридера.
+	 *
+	 * Без `accessible` подпись остаётся на контейнере, а читаются дочерние тексты:
+	 * роль и подпись до незрячего не доходят. Флаг нужен вызывающему, который
+	 * задаёт `accessibilityLabel` вместо видимого текста.
+	 */
+	accessible?: boolean;
+	/** Роль элемента для скринридера (`text`, `button`, `header`, …). */
+	accessibilityRole?: AccessibilityRole;
 };
 
 export function Box({
@@ -105,12 +115,16 @@ export function Box({
 	className,
 	testID,
 	accessibilityLabel,
+	accessible,
+	accessibilityRole,
 	...variants
 }: BoxProps) {
 	return (
 		<View
 			className={box({ ...variants, className })}
 			testID={testID}
+			accessible={accessible}
+			accessibilityRole={accessibilityRole}
 			accessibilityLabel={accessibilityLabel}
 		>
 			{children}

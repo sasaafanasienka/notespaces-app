@@ -12,10 +12,15 @@ import { describe, expect, it } from 'vitest';
 import {
   FOLDER_NAME_MAX_LENGTH,
   folderFromRouteParams,
+  folderKindFromDirectory,
+  isNotesFolderPath,
   resolveBarFolderId,
+  resolveCreateFolderAvailability,
   resolveCreateFolderId,
+  resolveFolderState,
   resolveNotesScopeId,
   resolveNotesWorkspaceStatus,
+  resolveScreenFolderState,
   routeParamValue,
   showsCreateAction,
   workspaceIdFromPath,
@@ -263,5 +268,269 @@ describe('RESTART: папка не «вспоминается» (AC6)', () => {
       resolveNotesScopeId({ folderId: SHARED, personalWorkspaceId: PERSONAL, mode: 'list' }),
     ).toBe(SHARED);
     expect(home()).toBe(PERSONAL);
+  });
+});
+
+/*
+ * Состояние папки по справочнику (AC1, AC2; AD-24, AD-36, AD-38).
+ *
+ * Матрица I/O проходит по этим тестам: `ready` — обычный список, `gone` — явный
+ * терминальный цикл папки, `unknown` — справочник пуст, строки нет или цикл
+ * незнаком. «Папки нет» по кешу — это ложь о данных, которые пользователь ещё
+ * может прочитать, поэтому приговора по отсутствию строки нет.
+ */
+describe('состояние папки по справочнику (AC1, AC2)', () => {
+  const directoryEntry = (lifecycle: string) => ({
+    name: 'Дача',
+    kind: 'SHARED',
+    lifecycle,
+  });
+
+  it('READY в справочнике — `ready`: читать и писать можно', () => {
+    expect(
+      resolveFolderState({ directoryEntry: directoryEntry('READY'), directoryRead: true }),
+    ).toBe('ready');
+  });
+
+  it('цикл нормализуется: ` ready ` с пробелами и в нижнем регистре — не удаление', () => {
+    for (const lifecycle of [' ready ', 'Ready', '\tREADY\n']) {
+      expect(
+        resolveFolderState({ directoryEntry: directoryEntry(lifecycle), directoryRead: true }),
+        lifecycle,
+      ).toBe('ready');
+    }
+  });
+
+  it('терминальные циклы — `gone`: папка уже не работает по контракту', () => {
+    for (const lifecycle of ['DELETING', 'PURGING', 'TOMBSTONED', ' tombstoned ']) {
+      expect(
+        resolveFolderState({ directoryEntry: directoryEntry(lifecycle), directoryRead: true }),
+        lifecycle,
+      ).toBe('gone');
+    }
+  });
+
+  it('незнакомый цикл — `unknown`: незнание не выдаётся за «папки нет» (AD-38)', () => {
+    for (const lifecycle of ['', 'PURGED', 'removed', 'ARCHIVED']) {
+      expect(
+        resolveFolderState({ directoryEntry: directoryEntry(lifecycle), directoryRead: true }),
+        lifecycle,
+      ).toBe('unknown');
+    }
+  });
+
+  it('пустой справочник — `unknown`, а не «папки нет»: холодный старт офлайн', () => {
+    // Справочник не прочитан вовсе — судить нечем, даже если запись «пришла».
+    expect(
+      resolveFolderState({ directoryEntry: null, directoryRead: false }),
+    ).toBe('unknown');
+    expect(
+      resolveFolderState({ directoryEntry: undefined, directoryRead: false }),
+    ).toBe('unknown');
+    expect(
+      resolveFolderState({ directoryEntry: directoryEntry('READY'), directoryRead: false }),
+    ).toBe('unknown');
+    expect(
+      resolveFolderState({ directoryEntry: directoryEntry('TOMBSTONED'), directoryRead: false }),
+    ).toBe('unknown');
+  });
+
+  it('строки нет в справочнике — `unknown`: справочник кеш, строка могла не приехать', () => {
+    // Порченая ссылка и ещё не скачанная папка выглядят одинаково, и приговора
+    // «удалена» ни одна из них не заслуживает.
+    for (const entry of [null, undefined]) {
+      expect(resolveFolderState({ directoryEntry: entry, directoryRead: true })).toBe('unknown');
+    }
+  });
+
+  it('не зависит от имени и вида: решает только цикл', () => {
+    // Запись справочника целиком (имя + вид + цикл) — тот же вход: имя пустое, а
+    // вид «личный», но состояние решает цикл.
+    const entry = { name: '', kind: 'PERSONAL', lifecycle: 'READY' };
+
+    expect(resolveFolderState({ directoryEntry: entry, directoryRead: true })).toBe('ready');
+  });
+});
+
+/*
+ * Правило экрана: «режим + папка + карта → состояние» (AC1, AC2).
+ *
+ * Проверяется отдельно, потому что именно это правило зовёт страница: подмена
+ * «пустая карта» на «карта прочитана» здесь падает, а не проходит молча.
+ */
+describe('состояние папки для экрана (AC1, AC2)', () => {
+  const folders = new Map([['ws-b', { lifecycle: 'TOMBSTONED' }]]);
+
+  it('корзина папку не читает — `unknown` при любой карте', () => {
+    for (const directoryRead of [true, false]) {
+      expect(
+        resolveScreenFolderState({
+          mode: 'trash',
+          folderId: 'ws-b',
+          folders,
+          directoryRead,
+        }),
+      ).toBe('unknown');
+    }
+  });
+
+  it('пустая карта на `/` — `unknown`, а не «папка удалена»: холодный старт', () => {
+    expect(
+      resolveScreenFolderState({
+        mode: 'list',
+        folderId: PERSONAL,
+        folders: new Map(),
+        directoryRead: false,
+      }),
+    ).toBe('unknown');
+  });
+
+  it('нет идентификатора папки — `unknown`: судить не о чем', () => {
+    expect(
+      resolveScreenFolderState({ mode: 'list', folderId: null, folders, directoryRead: true }),
+    ).toBe('unknown');
+  });
+
+  it('TOMBSTONED в карте — `gone`', () => {
+    expect(
+      resolveScreenFolderState({
+        mode: 'list',
+        folderId: 'ws-b',
+        folders,
+        directoryRead: true,
+      }),
+    ).toBe('gone');
+  });
+
+  it('READY в карте — `ready`', () => {
+    expect(
+      resolveScreenFolderState({
+        mode: 'list',
+        folderId: 'ws-a',
+        folders: new Map([['ws-a', { lifecycle: 'READY' }]]),
+        directoryRead: true,
+      }),
+    ).toBe('ready');
+  });
+});
+
+/*
+ * Правило бара: «маршрут + личная папка + карта → можно ли создавать» (AC4, AC5).
+ */
+describe('доступность создания заметки (AC4, AC5)', () => {
+  const folders = new Map([
+    ['ws-dying', { lifecycle: 'DELETING' }],
+    [PERSONAL, { lifecycle: 'READY' }],
+  ]);
+
+  it('на экране заметок живой папки создание доступно', () => {
+    const view = resolveCreateFolderAvailability({
+      pathname: NOTES_PATH,
+      personalWorkspaceId: PERSONAL,
+      folders: new Map([[SHARED, { lifecycle: 'READY' }]]),
+    });
+
+    expect(view.folderId).toBe(SHARED);
+    expect(view.folderState).toBe('ready');
+    expect(view.canCreate).toBe(true);
+  });
+
+  it('на экране заметок удаляемой папки создания нет', () => {
+    const view = resolveCreateFolderAvailability({
+      pathname: `/workspace/ws-dying/notes`,
+      personalWorkspaceId: PERSONAL,
+      folders,
+    });
+
+    expect(view.folderId).toBe('ws-dying');
+    expect(view.folderState).toBe('gone');
+    expect(view.canCreate).toBe(false);
+  });
+
+  it('неприехавшая строка создание не блокирует: `unknown` — не приговор', () => {
+    const view = resolveCreateFolderAvailability({
+      pathname: NOTES_PATH,
+      personalWorkspaceId: PERSONAL,
+      folders,
+    });
+
+    expect(view.folderId).toBe(SHARED);
+    expect(view.folderState).toBe('unknown');
+    expect(view.canCreate).toBe(true);
+  });
+
+  it('настройки области создают в личную папку, а не в папку маршрута', () => {
+    const view = resolveCreateFolderAvailability({
+      pathname: `/workspace/ws-dying`,
+      personalWorkspaceId: PERSONAL,
+      folders,
+    });
+
+    expect(view.folderId).toBe(PERSONAL);
+    expect(view.folderState).toBe('ready');
+    expect(view.canCreate).toBe(true);
+  });
+
+  it('в корзине создания нет вовсе', () => {
+    const view = resolveCreateFolderAvailability({
+      pathname: '/trash',
+      personalWorkspaceId: PERSONAL,
+      folders,
+    });
+
+    expect(view.canCreate).toBe(false);
+  });
+
+  it('личная папка не найдена — создавать некуда', () => {
+    const view = resolveCreateFolderAvailability({
+      pathname: '/workspaces',
+      personalWorkspaceId: null,
+      folders,
+    });
+
+    expect(view.folderId).toBeNull();
+    expect(view.canCreate).toBe(false);
+  });
+});
+
+describe('вид папки из справочника (AC3, AD-38)', () => {
+  it('принимаются только значения контракта', () => {
+    expect(folderKindFromDirectory('PERSONAL')).toBe('PERSONAL');
+    expect(folderKindFromDirectory(' shared ')).toBe('SHARED');
+  });
+
+  it('неизвестное значение — «вида не знаем», а не догадка', () => {
+    for (const kind of ['OWNER', '', null, undefined]) {
+      expect(folderKindFromDirectory(kind), String(kind)).toBeNull();
+    }
+  });
+});
+
+describe('путь экрана заметок папки (AC4, AC5)', () => {
+  it('`/workspace/<id>/notes` — папочный путь', () => {
+    expect(isNotesFolderPath(NOTES_PATH)).toBe(true);
+  });
+
+  it('настройки области и чужие маршруты — не он', () => {
+    for (const pathname of [
+      '/',
+      '/trash',
+      '/workspaces',
+      `/workspace/${SHARED}`,
+      `/workspace/${SHARED}/notes/`,
+      `/note/${SHARED}`,
+    ]) {
+      expect(isNotesFolderPath(pathname), pathname).toBe(false);
+    }
+  });
+
+  it('пустой идентификатор и лишний сегмент — не папка', () => {
+    for (const pathname of [
+      '/workspace//notes',
+      `/workspace/${SHARED}/notes/extra`,
+      '/workspace/notes',
+    ]) {
+      expect(isNotesFolderPath(pathname), pathname).toBe(false);
+    }
   });
 });

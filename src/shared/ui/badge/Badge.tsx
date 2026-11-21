@@ -30,13 +30,24 @@ export type BadgeProps = {
   readonly children: ReactNode;
   readonly tone?: BadgeTone;
   readonly testID?: string;
+  /**
+   * Подпись для скринридера.
+   *
+   * Короткая метка («Дача», «Личная») не говорит, что это за элемент, поэтому
+   * подпись приходит снаружи готовым текстом, а контейнер группируется в один
+   * элемент с ролью: без этого читаются дочерние тексты, а не подпись (AD-52).
+   */
+  readonly accessibilityLabel?: string;
 };
 
-export function Badge({ children, tone = 'neutral', testID }: BadgeProps) {
+export function Badge({ children, tone = 'neutral', testID, accessibilityLabel }: BadgeProps) {
   return (
     <Box
       className={`self-start rounded-full px-2 py-0.5 ${CONTAINER[tone]}`}
       testID={testID}
+      accessible={accessibilityLabel !== undefined}
+      accessibilityRole={accessibilityLabel === undefined ? undefined : 'text'}
+      accessibilityLabel={accessibilityLabel}
     >
       <Text variant="hint" weight="medium" tone={TEXT_TONE[tone]} numberOfLines={1}>
         {children}

@@ -40,8 +40,10 @@ import {
 import { ConflictSheet } from '@/widgets/conflict-sheet';
 
 import {
+  folderKindFromDirectory,
   resolveNotesScopeId,
   resolveNotesWorkspaceStatus,
+  resolveScreenFolderState,
   type NotesFolder,
 } from '../model/folderRoute';
 import {
@@ -112,6 +114,9 @@ if (
  */
 const NOTES_FOLDER_TEST_ID = 'notes-folder';
 const NOTES_FOLDER_LABEL_TEST_ID = 'notes-folder-label';
+const NOTES_FOLDER_UNAVAILABLE_TEST_ID = 'notes-list-folder-unavailable';
+const NOTES_FOLDER_UNAVAILABLE_BACK_TEST_ID = 'notes-list-folder-unavailable-back';
+const NOTES_FOLDER_UNAVAILABLE_TRASH_TEST_ID = 'notes-list-folder-unavailable-trash';
 const NOTES_TRASH_LIST_TEST_ID = 'notes-trash-list';
 const NOTES_TRASH_EMPTY_TEST_ID = 'notes-trash-empty';
 const NOTE_RESTORE_TEST_ID = 'note-restore';
@@ -254,6 +259,23 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
   const directory = useWorkspaceDirectory({
     enabled: initialMode === 'trash' || folder !== undefined,
     revision: workspace.revision + localRevision + syncStatus.runs,
+    // Смена пользователя поднимает epoch: карта в памяти — это чужие папки, и
+    // новый личный id в ней отсутствует (AD-37).
+    sessionEpoch: session.epoch,
+  });
+
+  /**
+   * Состояние папки из справочника (AC1–AC5).
+   *
+   * Сеть за этим не ходит (AD-36): справочник `workspaces` уже на диске, а правило
+   * «режим + карта → состояние» живёт в модели и проверяется без рендера. Здесь
+   * только вызов: второй экземпляр правила разошёлся бы с баром.
+   */
+  const folderState = resolveScreenFolderState({
+    mode,
+    folderId: scopeWorkspaceId,
+    folders: directory.folders,
+    directoryRead: directory.folders.size > 0,
   });
 
   /**
@@ -270,9 +292,12 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
    * корзины (`folderLabel`), где имя обещает `Restore`.
    */
   const homeFolderKind = workspace.workspaceId === null ? null : 'PERSONAL';
+  const directoryFolder =
+    folder === undefined ? undefined : directory.folders.get(folder.id);
   const folderBadge = resolveNotesFolderBadge({
-    directoryName: folder === undefined ? null : folderName(directory.folders.get(folder.id)),
+    directoryName: folder === undefined ? null : folderName(directoryFolder),
     routeName: folder?.name ?? null,
+    directoryKind: folderKindFromDirectory(directoryFolder?.kind),
     kind: folder === undefined ? homeFolderKind : folder.kind,
   });
 
@@ -514,8 +539,11 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
         // Вид отказа решает, есть ли у экрана повтор (E3H-S4, AC2).
         listFailureKind: failureKind,
         mode,
+        // Мёртвая папка — надстройка над `workspace-missing`, а не новый вид
+        // списка (AC1, AC2).
+        folderState,
       }),
-    [session.restoring, session.state, workspaceStatus, status, failureKind, mode],
+    [session.restoring, session.state, workspaceStatus, status, failureKind, mode, folderState],
   );
 
   /**
@@ -735,7 +763,10 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
           <Box className="flex-row items-center justify-between">
             {folderBadge.visible ? (
               <Box testID={NOTES_FOLDER_TEST_ID}>
-                <Badge testID={NOTES_FOLDER_LABEL_TEST_ID}>
+                <Badge
+                  testID={NOTES_FOLDER_LABEL_TEST_ID}
+                  accessibilityLabel={folderBadge.accessibilityLabel}
+                >
                   {folderBadge.label}
                 </Badge>
               </Box>
@@ -808,11 +839,41 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
       ) : (
         <AppBottomPadded>
           {screen.kind === 'workspace-missing' ? (
-            <NotesListError
-              testID="notes-list-workspace-missing"
-              title={COPY.notes.workspaceMissingTitle}
-              message={describeWorkspaceError(workspace.workspaceError)}
-            />
+            screen.folderGone ? (
+              // Папка недоступна (AC1, AC2): причина вместо пустого списка и два
+              // явных действия. `replace`, а не `push`: иначе системный «назад»
+              // возвращает на этот же экран, из которого пользователь только что
+              // ушёл. Действия приходят пропсом действия, а не слотом повтора:
+              // повтора здесь нет (`canRetry: false`), и кнопка «Повторить» в
+              // этой роли обещала бы не то.
+              <NotesListError
+                testID={NOTES_FOLDER_UNAVAILABLE_TEST_ID}
+                title={COPY.notes.folderUnavailableTitle}
+                message={COPY.notes.folderUnavailableMessage}
+                actions={[
+                  {
+                    label: COPY.notes.folderUnavailableBack,
+                    testID: NOTES_FOLDER_UNAVAILABLE_BACK_TEST_ID,
+                    onPress: () => {
+                      router.replace('/workspaces');
+                    },
+                  },
+                  {
+                    label: COPY.notes.folderUnavailableTrash,
+                    testID: NOTES_FOLDER_UNAVAILABLE_TRASH_TEST_ID,
+                    onPress: () => {
+                      router.replace('/trash');
+                    },
+                  },
+                ]}
+              />
+            ) : (
+              <NotesListError
+                testID="notes-list-workspace-missing"
+                title={COPY.notes.workspaceMissingTitle}
+                message={describeWorkspaceError(workspace.workspaceError)}
+              />
+            )
           ) : screen.kind === 'workspace-error' ? (
             <NotesListError
               testID="notes-list-workspace-error"

@@ -37,7 +37,7 @@
  *   поэтому экран только дописывает и не соревнуется с ним за удаление.
  */
 
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 
 import type { Workspace } from '@/shared/api';
 import {
@@ -128,6 +128,15 @@ export interface WorkspaceDirectoryController {
    * значима: первое — не факт об областях, второе — факт.
    */
   remember(workspaces: readonly Workspace[] | null | undefined): Promise<void>;
+  /**
+   * Сбрасывает карту в памяти (смена пользователя, AD-37).
+   *
+   * Wipe чистит таблицу, но карта живёт в контроллере до размонтирования экрана:
+   * без сброса она ещё какое-то время отдавала бы папки прошлого пользователя, и
+   * новый личный id выглядел бы «папкой, которой нет». `reset` обнуляет карту
+   * сразу и делает все недочитанные ответы старого поколения недействительными.
+   */
+  reset(): void;
   dispose(): void;
 }
 
@@ -218,6 +227,14 @@ export function createWorkspaceDirectoryController(
       await controller.refresh();
     },
 
+    reset(): void {
+      // Поколение растёт до очистки: чтение, начатое до смены пользователя, уже
+      // не совпадёт с `generation` и не вернёт чужие папки обратно в карту.
+      generation += 1;
+      records = [];
+      emit();
+    },
+
     dispose(): void {
       disposed = true;
       listeners.clear();
@@ -283,6 +300,17 @@ export interface UseWorkspaceDirectoryOptions {
    * бейджа папки нет.
    */
   readonly enabled?: boolean;
+  /**
+   * Поколение сессии (`SessionView.epoch`), как у проекции (AD-37).
+   *
+   * Явный выход и новый вход поднимают epoch: справочник чужого пользователя уже
+   * стёрт wipe'ом, и карта в памяти обязана обнулиться вместе с ним — иначе новый
+   * личный id отсутствует в старой карте, и экран решает, что папки нет.
+   *
+   * Сравнивается значение, а не факт вызова эффекта: на монтировании сбрасывать
+   * нечего, и лишнее чтение на старте тоже не нужно.
+   */
+  readonly sessionEpoch?: number;
 }
 
 /** Результат хука: карта папок и запись прочитанного списка областей. */
@@ -300,7 +328,7 @@ export interface WorkspaceDirectoryResult extends WorkspaceDirectoryView {
 export function useWorkspaceDirectory(
   options: UseWorkspaceDirectoryOptions = {},
 ): WorkspaceDirectoryResult {
-  const { revision = 0, enabled = true } = options;
+  const { revision = 0, enabled = true, sessionEpoch = 0 } = options;
 
   const controller = useMemo(() => createAppWorkspaceDirectoryController(), []);
 
@@ -309,6 +337,28 @@ export function useWorkspaceDirectory(
     controller.getView,
     controller.getView,
   );
+
+  /**
+   * Смена поколения сессии — это другой пользователь (AD-37, AD-36).
+   *
+   * Карта обнуляется сразу, а не «дождётся» размонтирования: до этого решения о
+   * папке принимались бы по чужим строкам. Чтение после сброса — только если
+   * справочник на этом экране вообще нужен; таблица к этому моменту уже пуста.
+   */
+  const epochRef = useRef(sessionEpoch);
+
+  useEffect(() => {
+    if (epochRef.current === sessionEpoch) {
+      return;
+    }
+
+    epochRef.current = sessionEpoch;
+    controller.reset();
+
+    if (enabled) {
+      void controller.refresh();
+    }
+  }, [controller, sessionEpoch, enabled]);
 
   useEffect(() => {
     if (!enabled) {

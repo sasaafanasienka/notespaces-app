@@ -12,6 +12,14 @@ import { Box, Button, Text } from '@/shared/ui';
  * `testID` приходит снаружи: проверка на устройстве различает состояния по нему,
  * а не по формулировке текста.
  */
+/** Действие состояния: что можно сделать, а не «повторить». */
+export type NotesListErrorAction = {
+  /** Подпись кнопки; она же подпись для скринридера. */
+  readonly label: string;
+  readonly onPress: () => void;
+  readonly testID?: string;
+};
+
 export type NotesListErrorProps = {
   /** `testID` контейнера: `notes-list-error`, `notes-list-workspace-error` и т. п. */
   readonly testID: string;
@@ -25,6 +33,13 @@ export type NotesListErrorProps = {
   readonly retryTestID?: string;
   /** Подпись кнопки повтора. */
   readonly retryLabel?: string;
+  /**
+   * Явные действия вместо повтора.
+   *
+   * Отдельный проп, а не `onRetry` с другим текстом: у состояния без повтора
+   * (`canRetry: false`) кнопка в слоте повтора обещала бы повтор, которого нет.
+   */
+  readonly actions?: readonly NotesListErrorAction[];
 };
 
 export function NotesListError({
@@ -34,6 +49,7 @@ export function NotesListError({
   onRetry,
   retryTestID,
   retryLabel = COPY.common.retry,
+  actions = [],
 }: NotesListErrorProps) {
   return (
     <Box padding="lg" gap="md" align="center" testID={testID}>
@@ -48,6 +64,16 @@ export function NotesListError({
           {retryLabel}
         </Button>
       )}
+      {actions.map((action) => (
+        <Button
+          key={action.testID ?? action.label}
+          onPress={action.onPress}
+          testID={action.testID}
+          accessibilityLabel={action.label}
+        >
+          {action.label}
+        </Button>
+      ))}
     </Box>
   );
 }

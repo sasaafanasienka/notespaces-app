@@ -11,15 +11,24 @@
 
 export {
   folderFromRouteParams,
+  folderKindFromDirectory,
+  isNotesFolderPath,
   resolveBarFolderId,
+  resolveCreateFolderAvailability,
   resolveCreateFolderId,
+  resolveFolderState,
   resolveNotesScopeId,
   resolveNotesWorkspaceStatus,
+  resolveScreenFolderState,
   routeParamValue,
   showsCreateAction,
   workspaceIdFromPath,
+  type CreateFolderAvailability,
+  type FolderLifecycleEntries,
+  type FolderLifecycleEntry,
   type NotesFolder,
   type NotesFolderKind,
+  type NotesFolderState,
   type NotesScopeMode,
 } from './model/folderRoute';
 export { NotesListPage, type NotesListPageProps } from './ui/NotesListPage';

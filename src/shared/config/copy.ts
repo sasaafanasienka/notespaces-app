@@ -93,6 +93,26 @@ export const COPY = {
       'Deleted notes will appear here and can be restored until the date the server specifies.',
     personal: 'Personal',
     shared: 'Shared',
+    /**
+     * Подпись бейджа папки для скринридера.
+     *
+     * Короткая метка («Дача», «Личная») не говорит, что это папка, поэтому
+     * подпись всегда называет и роль: без неё шапка для незрячего — одно слово
+     * без контекста.
+     */
+    folderA11y: (label: string): string => `Folder: ${label}`,
+    /**
+     * Недоступная папка (AC1, AC2): только то, что состояние действительно знает.
+     *
+     * Ни «удалена», ни «заметки остаются читаемыми»: терминальный цикл не всегда
+     * означает удаление, а строка могла просто не приехать; список при этом
+     * заменяется объяснением, а не остаётся на экране.
+     */
+    folderUnavailableTitle: 'Folder unavailable',
+    folderUnavailableMessage:
+      'This folder is unavailable — it may have been deleted or not synced to this device yet.',
+    folderUnavailableBack: 'Back to folders',
+    folderUnavailableTrash: 'Open trash',
     workspaceMissingTitle: 'Workspace not found',
     workspaceErrorTitle: 'Could not determine the workspace',
     workspaceAmbiguous:

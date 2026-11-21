@@ -283,3 +283,59 @@ describe('useWorkspaceDirectory: папки офлайн (v8)', () => {
     expect(controller.getView().folders.get('ws-b')?.lifecycle).toBe('TOMBSTONED');
   });
 });
+
+/*
+ * Смена поколения сессии (AD-37).
+ *
+ * Хук зовёт `reset()` при смене `sessionEpoch`: wipe чистит таблицу, а карта в
+ * памяти живёт в контроллере. Без сброса новый личный id отсутствует в старой
+ * карте, и экран решает, что папки нет, — «+» гаснет на живом экране.
+ */
+describe('reset справочника при смене пользователя (AD-37)', () => {
+  it('смена поколения → карта пуста, слушатель уведомлён', async () => {
+    const controller = await openController();
+
+    await controller.remember(THREE_FOLDERS);
+    expect(controller.getView().folders.size).toBe(3);
+
+    let notified = 0;
+    controller.subscribe(() => {
+      notified += 1;
+    });
+
+    controller.reset();
+
+    expect(controller.getView().folders.size).toBe(0);
+    expect(controller.getView().folders.has('ws-a')).toBe(false);
+    expect(notified).toBe(1);
+  });
+
+  it('reset отбрасывает недочитанный ответ прежнего пользователя', async () => {
+    let resolveRead:
+      | ((rows: Awaited<ReturnType<typeof listWorkspaceDirectory>>) => void)
+      | undefined;
+    const controller = createWorkspaceDirectoryController({
+      read: () =>
+        new Promise((resolve) => {
+          resolveRead = resolve;
+        }),
+      write: async () => undefined,
+    });
+
+    // Чтение началось «за прошлого пользователя» и ещё не завершилось.
+    const pending = controller.refresh();
+    controller.reset();
+    resolveRead?.([
+      {
+        id: 'ws-old',
+        name: 'Чужая папка',
+        kind: 'PERSONAL',
+        lifecycle: 'READY',
+        updatedAt: '2026-11-19T00:00:00.000Z',
+      },
+    ]);
+    await pending;
+
+    expect(controller.getView().folders.size).toBe(0);
+  });
+});

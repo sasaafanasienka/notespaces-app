@@ -2,7 +2,8 @@
 title: 'Экран папки: мёртвая папка, порченая ссылка и подпись для незрячих'
 type: 'feature'
 created: '2026-11-21'
-status: 'ready-for-dev'
+status: 'done'
+baseline_commit: '6e1da29d1916529df5baa5d020453a516507ad5e'
 route: 'dispatch'
 review_loop_iteration: 0
 context:
@@ -56,12 +57,12 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `src/pages/notes-list/model/folderRoute.ts` — `resolveFolderState` — состояние папки решается без рендера.
-- [ ] `src/pages/notes-list/model/screenState.ts` — бейдж: имя → вид → ничего, плюс подпись для незрячих — шапка перестаёт молчать.
-- [ ] `src/pages/notes-list/ui/NotesListPage.tsx` — экран для `gone` с возвратом к списку областей — мёртвая папка видна.
-- [ ] `src/shared/config/copy.ts` — тексты состояния и подписи — строки не собираются в разметке.
-- [ ] `app/providers/AppTabBarHost.tsx` — создания в мёртвой папке нет — команда не уходит в пустоту.
-- [ ] Тесты на матрицу: `READY`/`GONE`/`UNKNOWN`, имя/вид/ничего, a11y.
+- [x] `src/pages/notes-list/model/folderRoute.ts` — `resolveFolderState` — состояние папки решается без рендера.
+- [x] `src/pages/notes-list/model/screenState.ts` — бейдж: имя → вид → ничего, плюс подпись для незрячих — шапка перестаёт молчать.
+- [x] `src/pages/notes-list/ui/NotesListPage.tsx` — экран для `gone` с возвратом к списку областей — мёртвая папка видна.
+- [x] `src/shared/config/copy.ts` — тексты состояния и подписи — строки не собираются в разметке.
+- [x] `app/providers/AppTabBarHost.tsx` — создания в мёртвой папке нет — команда не уходит в пустоту.
+- [x] Тесты на матрицу: `READY`/`GONE`/`UNKNOWN`, имя/вид/ничего, a11y.
 
 **Acceptance Criteria:**
 - Given папка в справочнике `TOMBSTONED`, when открыт `/workspace/<id>/notes`, then показан экран «папка удалена» с переходом к списку областей, а создания нет.
@@ -72,9 +73,38 @@ context:
 
 ## Implementation Notes
 
+- `resolveFolderState` живёт в `src/pages/notes-list/model/folderRoute.ts` рядом с остальными переводами маршрута; наружу отдаются тип `NotesFolderState` и структурный `FolderLifecycleEntry` (без импорта `react-native` через `entities/workspace`).
+- `gone` ставится только по явному терминальному циклу (`TOMBSTONED`, `DELETING`, `PURGING`). Отсутствие строки в справочнике и незнакомый цикл — `unknown`: справочник это кеш, строка могла не приехать, а `AD-38` запрещает выдавать незнание за известное. Цикл и вид папки нормализуются одним правилом (`trim` + верхний регистр), поэтому `' ready '` — живая папка.
+- Правила «карта → состояние» и «маршрут → можно ли создавать» вынесены в модель целиком: `resolveScreenFolderState({ mode, folderId, folders, directoryRead })` и `resolveCreateFolderAvailability({ pathname, personalWorkspaceId, folders })`; страница и бар только зовут их. Корзина даёт `unknown` (папку не читает), пустая карта на `/` — `unknown`, `TOMBSTONED` — `gone`, в корзине создания нет.
+- `resolveNotesListScreen` получает `folderState`, а наружу отдаёт флаг `folderGone`: новый вид экрана не вводился, `gone` — надстройка над `workspace-missing` без повтора.
+- `resolveNotesFolderBadge` получает `directoryKind` (вид из справочника важнее `?kind=`) и на видимой ветке — `accessibilityLabel` из `COPY.notes.folderA11y`; невидимая ветка осталась `{visible:false,label:null}`.
+- `shared/ui/badge` получил необязательный `accessibilityLabel` и выставляет `accessible` + `accessibilityRole="text"` (проброс через `Box`): иначе скринридер читал дочерний текст, а не подпись с ролью (AD-52).
+- `useWorkspaceDirectory` получил вход `sessionEpoch`: при смене поколения карта сбрасывается (`reset()`), а недочитанный ответ прежнего пользователя отбрасывается. (AD-37)
+- Бар (`app/providers/AppTabBarHost.tsx`) читает справочник только на `/workspace/<id>/notes` (новый экспорт `isNotesFolderPath`), блокирует создание при `gone` и берёт ту же ревизию, что страница (`workspace.revision + syncStatus.runs`), чтобы «+» и экран не расходились после локального действия.
+- Недоступная папка показывается нейтральным текстом («папка недоступна; возможно, удалена или ещё не синхронизирована») и двумя явными действиями — «К списку областей» и «Открыть корзину» — через `router.replace`, а не `push`: системный «назад» не возвращает на этот экран.
+- Тесты: `folderRoute.test.ts` (55), `screenState.test.ts` (62), `workspaceFoldersBoundary.test.ts` (12, статический страж текстов/testID/бара), `useWorkspaceDirectory.test.ts` (13, включая сброс карты) — все строки матрицы покрыты и прогоняются.
+
 ## Spec Change Log
 
 ## Review Triage Log
+
+| Находка | Вердикт | Что установлено |
+|---|---|---|
+| После смены аккаунта в том же процессе карта папок остаётся от прошлого пользователя: личный id нового в ней отсутствует, состояние `gone`, «+» гаснет (verification-gap, other) | high | **patch**: у справочника появился `sessionEpoch` и `reset()` (обнуляет карту и поднимает поколение чтений, чтобы ответ прежнего пользователя не вернулся); страница и бар передают `session.epoch` |
+| Отсутствие строки в кеше трактуется как «папка удалена», хотя справочник — кеш (blind 3) | high | **patch**: `gone` — только явные `TOMBSTONED`/`DELETING`/`PURGING`; отсутствие строки и незнакомый цикл → `unknown` |
+| Неизвестный жизненный цикл (`'ARCHIVED'`, `'PURGED'`) отображался в самый разрушительный вид, и тесты это закрепляли (blind 6) | medium | **patch**: то же правило — незнакомое значение не объявляет папку удалённой |
+| `lifecycle === 'READY'` сравнивался сырым, а соседняя функция нормализует: `' ready '` сделал бы живую папку удалённой (blind 5) | medium | **patch**: один нормализатор (trim + upper) на вид и цикл, тест на `' ready '` |
+| `directoryRead` означал «карта непуста», а не «справочник прочитан» (blind 1) | medium | **patch (частично)**: правило вынесено в `resolveScreenFolderState`, где «прочитан» — явный вход; пустая карта остаётся `unknown` и не блокирует |
+| Вывод «карта → состояние» скопирован в странице и баре и не исполнялся ни одним тестом: подмена флага превращала домашний экран в «папка удалена» при зелёном CI (verification-gap 1, 2) | medium | **patch**: `resolveScreenFolderState` и `resolveCreateFolderAvailability` в модели + тесты (корзина, `/`, `TOMBSTONED`, настройки области, `/trash`) |
+| Бар и страница считают состояние по разным ревизиям (blind 9) | medium | **patch**: бар берёт ту же формулу (`revision + runs`) |
+| Заголовок «Folder deleted» утверждает то, чего состояние не знает, а текст обещает читаемые заметки, которых экран не показывает (blind 7, 8) | medium | **patch**: нейтральный текст «Folder unavailable» + второе действие «Open trash» |
+| «К списку областей» через `router.push` возвращает на мёртвый экран, а `canRetry: false` рисует активную кнопку через слот повтора (blind 14) | low | **patch**: у `NotesListError` явный проп действий, переход через `router.replace` |
+| `accessibilityLabel` уходил в `View` без `accessible`/роли — скринридер читал дочерний текст (blind 14) | medium | **patch**: `Box` и `Badge` ставят `accessible` и роль при наличии подписи (AD-52) |
+| `isNotesFolderPath('/workspace//notes')` возвращал `true` (blind 13) | low | **patch**: требуется непустой сегмент, добавлены кейсы с пустым id и лишним сегментом |
+| Часть утверждений стража не могла упасть (ключ COPY, дубль компилятора, порог длины, хардкод английского) (blind 15) | low | **patch**: слабые утверждения убраны, файлы читаются внутри `it` |
+| Данные о свежести строки (`updatedAt`) выбрасываются до решения, поэтому «удалена» может быть сколь угодно старой (blind 4) | low | **defer**: после пункта 2 вердикт «удалена» и так требует явного цикла; свежесть понадобится, если появится «давно не подтверждено» |
+| Два независимых контроллера читают таблицу дважды (страница и бар) (blind 10) | low | **defer**: нужен сессионный стор справочника — это отдельная работа по слою сущностей |
+| Подписка `accessibilityLabel` в JSX не исполняется ни одним тестом (verification-gap 3) | low | **defer**: рендерера в стеке нет, шва для проверки не существует; сама подпись уже закреплена тестом модели |
 
 ## Design Notes
 

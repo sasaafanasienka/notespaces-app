@@ -35,7 +35,7 @@ import type { PersonalWorkspaceStatus } from '@/entities/workspace';
 import { COPY } from '@/shared/config';
 import type { ConflictSheetConflict } from '@/widgets/conflict-sheet';
 
-import type { NotesFolderKind } from './folderRoute';
+import type { NotesFolderKind, NotesFolderState } from './folderRoute';
 
 /**
  * Минимум скелетонов на первой загрузке (AC3).
@@ -123,6 +123,14 @@ export interface NotesListScreenInput {
    * SQLite, поэтому недоступная сеть не превращает её в ошибку.
    */
   readonly mode?: NotesListMode;
+  /**
+   * Состояние папки из справочника (`resolveFolderState`).
+   *
+   * Отсутствие — то же, что `unknown`: судить нечем, поведение прежнее. `gone`
+   * не заводит новый вид экрана — это надстройка над `workspace-missing`
+   * (AC1, AC2).
+   */
+  readonly folderState?: NotesFolderState;
 }
 
 /** Решение экрана: что рисовать и что из этого следует (AC3, AC4). */
@@ -136,6 +144,14 @@ export interface NotesListScreen {
   readonly showSignOut: boolean;
   /** Нужен ли повтор: у `error` и `workspace-error` он есть (AC3). */
   readonly canRetry: boolean;
+  /**
+   * Папка `gone`, а не просто неизвестная (AC1, AC2).
+   *
+   * Отдельный флаг, а не новый вид: экран тот же `workspace-missing` (у папки нет
+   * списка, который можно показать), но текст и действие другие — причина и
+   * возврат к списку областей вместо повтора.
+   */
+  readonly folderGone: boolean;
 }
 
 /**
@@ -174,6 +190,7 @@ export function resolveNotesListScreen(input: NotesListScreenInput): NotesListSc
       showDegradedBanner: false,
       showSignOut: false,
       canRetry: false,
+      folderGone: false,
     };
   }
 
@@ -184,11 +201,17 @@ export function resolveNotesListScreen(input: NotesListScreenInput): NotesListSc
       showDegradedBanner: false,
       showSignOut: false,
       canRetry: false,
+      folderGone: false,
     };
   }
 
   const degraded = input.sessionState === 'DEGRADED';
-  const base = { skeletonCount: 0, showDegradedBanner: degraded, showSignOut: true };
+  const base = {
+    skeletonCount: 0,
+    showDegradedBanner: degraded,
+    showSignOut: true,
+    folderGone: false,
+  };
 
   /*
    * Корзина (E6-S8, AC6) решается до области: данные локальные, сеть и резолв
@@ -219,6 +242,17 @@ export function resolveNotesListScreen(input: NotesListScreenInput): NotesListSc
     }
 
     return { ...base, kind: 'trash-list', canRetry: false };
+  }
+
+  /*
+   * Мёртвая папка (AC1, AC2): справочник прочитан и папка в нём не `READY`.
+   * Проверка стоит до области и списка: список мёртвой папки читается локально,
+   * но показывать «заметок нет» вместо причины значило бы скрыть, что папки
+   * больше нет, а создание в ней уже отменено. Вид экрана не новый —
+   * `workspace-missing` с флагом: списка, который можно показать, у папки нет.
+   */
+  if (input.folderState === 'gone') {
+    return { ...base, kind: 'workspace-missing', canRetry: false, folderGone: true };
   }
 
   if (input.workspaceStatus === 'missing') {
@@ -391,36 +425,61 @@ export type NotesFolderBadgeView =
   | {
       readonly visible: true;
       readonly label: string;
+      /**
+       * Подпись для скринридера (AC4).
+       *
+       * Есть всегда, когда бейдж нарисован: сама метка — короткое имя или вид, и
+       * без слова «папка» незрячему неоткуда узнать, что это шапка папки.
+       */
+      readonly accessibilityLabel: string;
     };
 
 /**
- * Решает, что подписать в шапке (AC1–AC3).
+ * Решает, что подписать в шапке (AC1–AC4).
  *
  * Порядок проверок — часть контракта:
  * 1. имя из справочника → оно: это последнее прочитанное имя папки (AD-24);
  * 2. иначе имя из параметра маршрута → оно: ссылка и переход из списка умеют
  *    принести имя до чтения справочника;
- * 3. иначе вид известен (корень `/` — личная папка) → подпись вида;
+ * 3. иначе вид известен (справочник важнее параметра маршрута; у корня `/` —
+ *    личная папка) → подпись вида;
  * 4. иначе бейджа нет: папка маршрута без имени и без вида честно не
  *    подписывается, а не называется «Общая» наугад (AC3).
+ *
+ * Вид из справочника идёт первым: он переживает холодный старт, а `?kind=`
+ * приходит из ссылки и служит подсказкой до его чтения. Имя для бейджа берётся
+ * даже у `gone`-папки: шапка называет ту папку, в которую пользователь уже
+ * вошёл, а причина её состояния — отдельный текст экрана.
  */
 export function resolveNotesFolderBadge(input: {
   readonly directoryName: string | null;
   readonly routeName: string | null;
+  /** Вид из справочника папок; `null`/отсутствие — справочник вида не дал. */
+  readonly directoryKind?: NotesFolderKind | null;
   readonly kind: NotesFolderKind | null;
 }): NotesFolderBadgeView {
   const name = input.directoryName ?? input.routeName;
 
   if (name !== null) {
-    return { visible: true, label: name };
+    return { visible: true, label: name, accessibilityLabel: COPY.notes.folderA11y(name) };
   }
 
-  if (input.kind === 'PERSONAL') {
-    return { visible: true, label: NOTES_LIST_FOLDER_TEXTS.personal };
+  const kind = input.directoryKind ?? input.kind;
+
+  if (kind === 'PERSONAL') {
+    return {
+      visible: true,
+      label: NOTES_LIST_FOLDER_TEXTS.personal,
+      accessibilityLabel: COPY.notes.folderA11y(NOTES_LIST_FOLDER_TEXTS.personal),
+    };
   }
 
-  if (input.kind === 'SHARED') {
-    return { visible: true, label: NOTES_LIST_FOLDER_TEXTS.shared };
+  if (kind === 'SHARED') {
+    return {
+      visible: true,
+      label: NOTES_LIST_FOLDER_TEXTS.shared,
+      accessibilityLabel: COPY.notes.folderA11y(NOTES_LIST_FOLDER_TEXTS.shared),
+    };
   }
 
   return { visible: false, label: null };

@@ -763,10 +763,143 @@ describe('бейдж папки в шапке списка (E8-S7, AC1–AC3)', 
     expect(view.label).toBe(NOTES_LIST_FOLDER_TEXTS.shared);
   });
 
+  it('вид из справочника важнее вида из ссылки: `?kind=` — только подсказка', () => {
+    const view = resolveNotesFolderBadge({
+      directoryName: null,
+      routeName: null,
+      directoryKind: 'PERSONAL',
+      kind: 'SHARED',
+    });
+
+    expect(view.visible).toBe(true);
+    expect(view.label).toBe(NOTES_LIST_FOLDER_TEXTS.personal);
+  });
+
+  it('без вида в справочнике подписывает вид из маршрута', () => {
+    const view = resolveNotesFolderBadge({
+      directoryName: null,
+      routeName: null,
+      directoryKind: null,
+      kind: 'SHARED',
+    });
+
+    expect(view.label).toBe(NOTES_LIST_FOLDER_TEXTS.shared);
+  });
+
+  it('у нарисованного бейджа всегда есть подпись для незрячих (AC4)', () => {
+    const withName = resolveNotesFolderBadge({
+      directoryName: 'Дача',
+      routeName: null,
+      kind: 'SHARED',
+    });
+    const withKind = resolveNotesFolderBadge({
+      directoryName: null,
+      routeName: null,
+      kind: 'PERSONAL',
+    });
+
+    expect(withName.visible).toBe(true);
+    expect(withKind.visible).toBe(true);
+    // Подпись — один и тот же текст для бейджа: она называет роль и метку, а не
+    // повторяет видимую строку.
+    expect(withName.visible ? withName.accessibilityLabel : null).toBe(
+      COPY.notes.folderA11y('Дача'),
+    );
+    expect(withKind.visible ? withKind.accessibilityLabel : null).toBe(
+      COPY.notes.folderA11y(NOTES_LIST_FOLDER_TEXTS.personal),
+    );
+  });
+
   it('папка без имени и без вида не подписывается наугад (AC3)', () => {
     // `/workspace/<id>/notes` без `?name=`/`?kind=` и с пустым справочником.
     expect(resolveNotesFolderBadge({ directoryName: null, routeName: null, kind: null })).toEqual(
       { visible: false, label: null },
     );
+  });
+
+  it('у скрытого бейджа подписи нет: подписывать нечего', () => {
+    const view = resolveNotesFolderBadge({
+      directoryName: null,
+      routeName: null,
+      kind: null,
+    });
+
+    expect(view).toEqual({ visible: false, label: null });
+    expect('accessibilityLabel' in view).toBe(false);
+  });
+});
+
+/*
+ * Мёртвая папка (AC1, AC2, AC5).
+ *
+ * `gone` не заводит новый вид экрана: это `workspace-missing` с флагом, потому
+ * что списка, который можно показать, у папки нет, а повторять нечего. `unknown`
+ * (пустой справочник) обязан оставить поведение прежним — иначе холодный старт
+ * офлайн объявлял бы любую папку удалённой.
+ */
+describe('состояние папки в решении экрана (AC1, AC2)', () => {
+  it('`gone` — экран `workspace-missing` без повтора и с флагом', () => {
+    const screen = screenOf({ folderState: 'gone', listStatus: 'ready' });
+
+    expect(screen.kind).toBe('workspace-missing');
+    expect(screen.folderGone).toBe(true);
+    expect(screen.canRetry).toBe(false);
+  });
+
+  it('`gone` важнее пустого и прочитанного списка: причина, а не «заметок нет»', () => {
+    for (const listStatus of LIST_STATUSES) {
+      const screen = screenOf({ folderState: 'gone', listStatus });
+
+      expect(screen.kind, listStatus).toBe('workspace-missing');
+      expect(screen.folderGone).toBe(true);
+    }
+  });
+
+  it('`ready` — обычный список, создания и чтения не блокируем', () => {
+    const screen = screenOf({ folderState: 'ready', listStatus: 'ready' });
+
+    expect(screen.kind).toBe('list');
+    expect(screen.folderGone).toBe(false);
+  });
+
+  it('`unknown` — прежнее поведение: пустой список, а не «папки нет»', () => {
+    for (const listStatus of LIST_STATUSES) {
+      const screen = screenOf({ folderState: 'unknown', listStatus });
+
+      expect(screen.folderGone, listStatus).toBe(false);
+    }
+
+    expect(screenOf({ folderState: 'unknown', listStatus: 'empty' }).kind).toBe('empty');
+    expect(screenOf({ folderState: 'unknown', listStatus: 'ready' }).kind).toBe('list');
+  });
+
+  it('отсутствие состояния — то же, что `unknown`', () => {
+    expect(screenOf({ listStatus: 'ready' }).folderGone).toBe(false);
+    expect(screenOf({ listStatus: 'ready' }).kind).toBe('list');
+  });
+
+  it('корзина папку не читает: её состояние на вид не влияет (E6-S8, AC6)', () => {
+    for (const folderState of ['ready', 'gone', 'unknown'] as const) {
+      expect(
+        resolveNotesListScreen({
+          restoring: false,
+          sessionState: 'AUTHENTICATED',
+          workspaceStatus: 'ready',
+          listStatus: 'ready',
+          listFailureKind: null,
+          mode: 'trash',
+          folderState,
+        }),
+      ).toMatchObject({ kind: 'trash-list', folderGone: false });
+    }
+  });
+
+  it('без сессии экран входа важнее мёртвой папки', () => {
+    for (const sessionState of ['REJECTED', 'LOGGED_OUT'] as const) {
+      const screen = screenOf({ sessionState, folderState: 'gone' });
+
+      expect(screen.kind).toBe('sign-in');
+      expect(screen.folderGone).toBe(false);
+    }
   });
 });
