@@ -16,19 +16,19 @@ import type { AppStateLike, WorkspaceErrorCode, WorkspaceSource } from '@/shared
 import type { Db } from '@/shared/lib/storage';
 
 /** Состояния экрана до того, как workspace известен (AC5). */
-export type ActiveWorkspaceStatus = 'resolving' | 'ready' | 'missing' | 'error';
+export type PersonalWorkspaceStatus = 'resolving' | 'ready' | 'missing' | 'error';
 
 /**
- * Публичный вид активного workspace (AC5).
+ * Публичный вид личной папки из проекции (AC5).
  *
  * `status` — то, что показывает экран; `workspaceId` — единственный вход
  * `useNotesList`. `error` — текст последнего **отказа обновления** (AC7): он не
  * переводит список в пустое состояние, а показывается рядом с данными, потому
  * что прочитанные строки остались в SQLite.
  */
-export interface ActiveWorkspaceView {
-  readonly status: ActiveWorkspaceStatus;
-  /** Identifier личного workspace; `null`, пока он не найден. */
+export interface PersonalWorkspaceView {
+  readonly status: PersonalWorkspaceStatus;
+  /** Идентификатор личной папки; `null`, пока она не найдена. */
   readonly workspaceId: string | null;
   /** Текст отказа обновления (сеть, контракт); `null` — отказов не было. */
   readonly error: string | null;
@@ -54,7 +54,7 @@ export interface ActiveWorkspaceView {
  * независимым, а совместимость обеспечивает форма объекта — `sessionAuth` из
  * `entities/session` подходит сюда без приведения типов.
  */
-export interface ActiveWorkspaceAuth {
+export interface PersonalWorkspaceAuth {
   /** Access-токен для заголовка `Authorization`; наружу не сохраняется. */
   getAccessToken(): string | null;
   /** Single-flight обновление пары по `401` (AD-36). */
@@ -63,8 +63,8 @@ export interface ActiveWorkspaceAuth {
   getEpoch(): number;
 }
 
-/** Параметры хука `useActiveWorkspace` (AC5, AC6). */
-export interface UseActiveWorkspaceOptions {
+/** Параметры хука `usePersonalWorkspace` (AC5, AC6). */
+export interface UsePersonalWorkspaceOptions {
   /** Состояние сессии как строка: `AUTHENTICATED` — единственное разрешающее (AC6). */
   readonly sessionState: string;
   /**
@@ -74,11 +74,11 @@ export interface UseActiveWorkspaceOptions {
    * вход обязан выгрузить проекцию заново, даже если состояние сессии успело
    * снова стать `AUTHENTICATED` между двумя рендерами. Это примитив, а не
    * объект: такие зависимости эффекта переживают React Compiler (см.
-   * `useActiveWorkspace.ts`).
+   * `usePersonalWorkspace.ts`).
    */
   readonly sessionEpoch: number;
   /** Доступ к сессии; в приложении — `sessionAuth` из `entities/session`. */
-  readonly auth: ActiveWorkspaceAuth;
+  readonly auth: PersonalWorkspaceAuth;
   /** Адаптер `AppState`; по умолчанию — настоящий из `react-native` (AC6). */
   readonly appState?: AppStateLike;
   /** Транспорт для тестов и подмены; по умолчанию — `fetch` (AD-45). */
@@ -90,7 +90,7 @@ export interface UseActiveWorkspaceOptions {
 }
 
 /** Результат хука: вид плюс явный повтор обновления (AC7). */
-export interface ActiveWorkspaceResult extends ActiveWorkspaceView {
+export interface PersonalWorkspaceResult extends PersonalWorkspaceView {
   /** Повторяет обновление тем же путём, что и триггеры AC6. */
   refresh: () => void;
 }

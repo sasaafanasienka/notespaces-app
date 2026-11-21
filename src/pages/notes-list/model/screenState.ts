@@ -31,7 +31,7 @@ import type {
   NotesListStatus,
 } from '@/entities/note';
 import type { SessionState } from '@/entities/session';
-import type { ActiveWorkspaceStatus } from '@/entities/workspace';
+import type { PersonalWorkspaceStatus } from '@/entities/workspace';
 import { COPY } from '@/shared/config';
 import type { ConflictSheetConflict } from '@/widgets/conflict-sheet';
 
@@ -106,7 +106,7 @@ export interface NotesListScreenInput {
   /** Состояние сессии: `AUTHENTICATED` | `DEGRADED` | `REJECTED` | `LOGGED_OUT`. */
   readonly sessionState: SessionState;
   /** Состояние резолва личного workspace (AC5 из E2-S3). */
-  readonly workspaceStatus: ActiveWorkspaceStatus;
+  readonly workspaceStatus: PersonalWorkspaceStatus;
   /** Состояние чтения списка (AC6 из E1-S6). */
   readonly listStatus: NotesListStatus;
   /**

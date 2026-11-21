@@ -4,7 +4,7 @@
  *
  * Доказывается без рендера: входы собираются литералами, как в
  * `workspaceSettingsScreenState.test.ts`, потому что `entities/workspace` тянет
- * React Native через `useActiveWorkspace`. Проверяется ровно то, что решают две
+ * React Native через `usePersonalWorkspace`. Проверяется ровно то, что решают две
  * чистые функции:
  * - секция есть только у `SHARED` в `READY`: у `PERSONAL` её нет вовсе, поэтому
  *   и запроса `GET …/members` не бывает (AC6);

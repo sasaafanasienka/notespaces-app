@@ -2,17 +2,17 @@ import { describe, expect, it } from 'vitest';
 
 import type { ProjectionSnapshot } from '@/shared/lib/sync';
 import {
-  createInitialActiveWorkspaceView,
+  createInitialPersonalWorkspaceView,
   isProjectionEnabled,
   shouldResetProjection,
-  toActiveWorkspaceView,
-} from '../activeWorkspaceState';
+  toPersonalWorkspaceView,
+} from '../personalWorkspaceState';
 
 /**
  * Ядро среза `entities/workspace` без рендера (AC5, AC6, AC7).
  *
  * Хук здесь только привязка к React; правило «что показать» живёт в
- * `toActiveWorkspaceView`, поэтому проверяется без `react-test-renderer` (его в
+ * `toPersonalWorkspaceView`, поэтому проверяется без `react-test-renderer` (его в
  * закреплённом стеке нет).
  */
 
@@ -58,9 +58,9 @@ describe('shouldResetProjection (AD-37)', () => {
   });
 });
 
-describe('toActiveWorkspaceView (AC5, AC7)', () => {
+describe('toPersonalWorkspaceView (AC5, AC7)', () => {
   it('shows resolving for an authenticated session before the first pass', () => {
-    const view = createInitialActiveWorkspaceView({ sessionState: 'AUTHENTICATED' });
+    const view = createInitialPersonalWorkspaceView({ sessionState: 'AUTHENTICATED' });
 
     expect(view.status).toBe('resolving');
     expect(view.workspaceId).toBeNull();
@@ -72,7 +72,7 @@ describe('toActiveWorkspaceView (AC5, AC7)', () => {
     // Холодный старт без сети даёт `DEGRADED` (AD-36): обновление не начинается,
     // локальной проекции нет — определять workspace нечем, скелетоны вечно были
     // бы хуже честного «не найдено» (AD-24, AC7).
-    const view = createInitialActiveWorkspaceView({ sessionState: 'DEGRADED' });
+    const view = createInitialPersonalWorkspaceView({ sessionState: 'DEGRADED' });
 
     expect(view.status).toBe('missing');
     expect(view.workspaceId).toBeNull();
@@ -82,7 +82,7 @@ describe('toActiveWorkspaceView (AC5, AC7)', () => {
   it('shows the cached projection on a cold start without network (AD-24)', () => {
     // Холодный старт в авиарежиме: session `DEGRADED`, обновления нет, но id
     // личного workspace восстановлен из локальной проекции — список читается.
-    const view = toActiveWorkspaceView(
+    const view = toPersonalWorkspaceView(
       snapshot({
         phase: 'ready',
         workspaceId: WORKSPACE_ID,
@@ -100,7 +100,7 @@ describe('toActiveWorkspaceView (AC5, AC7)', () => {
   });
 
   it('reports ready with a workspace id once it is resolved', () => {
-    const view = toActiveWorkspaceView(
+    const view = toPersonalWorkspaceView(
       snapshot({ phase: 'ready', workspaceId: WORKSPACE_ID, revision: 3, appliedRows: 25 }),
       { sessionState: 'AUTHENTICATED' },
     );
@@ -113,7 +113,7 @@ describe('toActiveWorkspaceView (AC5, AC7)', () => {
   });
 
   it('keeps the list readable when the last refresh failed (AC7)', () => {
-    const view = toActiveWorkspaceView(
+    const view = toPersonalWorkspaceView(
       snapshot({
         phase: 'ready',
         workspaceId: WORKSPACE_ID,
@@ -130,11 +130,11 @@ describe('toActiveWorkspaceView (AC5, AC7)', () => {
   });
 
   it('reports missing for zero personal workspaces and for ambiguity (AC1)', () => {
-    const missing = toActiveWorkspaceView(
+    const missing = toPersonalWorkspaceView(
       snapshot({ phase: 'missing', workspaceError: 'WORKSPACE_MISSING' }),
       { sessionState: 'AUTHENTICATED' },
     );
-    const ambiguous = toActiveWorkspaceView(
+    const ambiguous = toPersonalWorkspaceView(
       snapshot({ phase: 'missing', workspaceError: 'WORKSPACE_AMBIGUOUS' }),
       { sessionState: 'AUTHENTICATED' },
     );
@@ -146,7 +146,7 @@ describe('toActiveWorkspaceView (AC5, AC7)', () => {
   });
 
   it('reports a retryable error when the network failed before the workspace was known', () => {
-    const view = toActiveWorkspaceView(
+    const view = toPersonalWorkspaceView(
       snapshot({ phase: 'error', error: 'Network request failed' }),
       { sessionState: 'AUTHENTICATED' },
     );
@@ -156,7 +156,7 @@ describe('toActiveWorkspaceView (AC5, AC7)', () => {
   });
 
   it('marks the view as refreshing while a pass is running', () => {
-    const view = toActiveWorkspaceView(
+    const view = toPersonalWorkspaceView(
       snapshot({ phase: 'refreshing', workspaceId: WORKSPACE_ID }),
       { sessionState: 'AUTHENTICATED' },
     );

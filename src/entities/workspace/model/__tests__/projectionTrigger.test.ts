@@ -14,7 +14,7 @@ import { wipeSessionData } from '@/shared/lib/session';
 import { createProjectionRefresher, type ProjectionRefresher } from '@/shared/lib/sync';
 import { openTestDatabase } from '@/test/database';
 
-import { isProjectionEnabled, shouldResetProjection } from '../activeWorkspaceState';
+import { isProjectionEnabled, shouldResetProjection } from '../personalWorkspaceState';
 
 /**
  * Триггеры обновления проекции на переходах сессии (E2-S3, AC6; дефекты E2-S5 и
@@ -137,7 +137,7 @@ interface Session {
  * `notify` повторяет то, что делает приложение при смене сессии:
  * 1. наблюдатель уровня приложения (`ProjectionSessionScope`) сбрасывает
  *    состояние, когда сессия переходит в `LOGGED_OUT`/`REJECTED`;
- * 2. эффект `useActiveWorkspace` запускает проход по состоянию и поколению.
+ * 2. эффект `usePersonalWorkspace` запускает проход по состоянию и поколению.
  *
  * Сами тесты на смену аккаунта ниже вызывают `refresh` без сброса: это более
  * строгий случай («сброс снаружи не случился»), и он обязан работать благодаря

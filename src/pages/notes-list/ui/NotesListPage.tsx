@@ -22,7 +22,7 @@ import {
   type NotesListMode,
 } from '@/entities/note';
 import { SessionNotice, sessionAuth, useSession } from '@/entities/session';
-import { useActiveWorkspace, useWorkspaceDirectory } from '@/entities/workspace';
+import { usePersonalWorkspace, useWorkspaceDirectory } from '@/entities/workspace';
 import { DeleteNoteButton, RestoreNoteButton, trashItemView } from '@/features/delete-note';
 import { COPY } from '@/shared/config';
 import {
@@ -75,7 +75,7 @@ import { NotesListError } from './NotesListError';
  *   движок и не строит команды.
  *
  * Сеть отсюда не инициируется: её запускает движок проекции внутри
- * `useActiveWorkspace`, движок prefetch внутри `entities/note` и оркестратор
+ * `usePersonalWorkspace`, движок prefetch внутри `entities/note` и оркестратор
  * сессии. Экран рисуется из SQLite (AD-24), поэтому корзина в `DEGRADED` — не
  * ошибка, а данные с баннером.
  *
@@ -167,7 +167,7 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
   const session = useSession();
   const router = useRouter();
 
-  const workspace = useActiveWorkspace({
+  const workspace = usePersonalWorkspace({
     sessionState: session.state,
     // Поколение сессии: после явного выхода и нового входа проекция обязана
     // выгрузиться заново, даже если состояние уже снова `AUTHENTICATED` (AC6).

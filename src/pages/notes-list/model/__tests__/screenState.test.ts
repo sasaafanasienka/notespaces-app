@@ -7,7 +7,7 @@ import type {
   NotesListStatus,
 } from '@/entities/note';
 import type { SessionState } from '@/entities/session';
-import type { ActiveWorkspaceStatus } from '@/entities/workspace';
+import type { PersonalWorkspaceStatus } from '@/entities/workspace';
 import { COPY } from '@/shared/config';
 import {
   NOTES_LIST_FOLDER_TEXTS,
@@ -42,7 +42,7 @@ const SESSION_STATES: readonly SessionState[] = [
   'LOGGED_OUT',
 ];
 
-const WORKSPACE_STATUSES: readonly ActiveWorkspaceStatus[] = [
+const WORKSPACE_STATUSES: readonly PersonalWorkspaceStatus[] = [
   'resolving',
   'ready',
   'missing',

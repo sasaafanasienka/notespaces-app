@@ -1,5 +1,5 @@
 /**
- * `useActiveWorkspace` — единственная точка, где экран узнаёт свой workspace
+ * `usePersonalWorkspace` — единственная точка, где экран узнаёт свой workspace
  * (E2-S3, AC5, AC6; AD-41, AD-50).
  *
  * Что делает хук:
@@ -37,18 +37,18 @@ import { openAppDatabase } from '@/shared/lib/storage';
 
 import {
   isProjectionEnabled,
-  toActiveWorkspaceView,
-} from './activeWorkspaceState';
+  toPersonalWorkspaceView,
+} from './personalWorkspaceState';
 import { deviceAppState } from './deviceAppState';
 import { getProjectionRefresher } from './projection';
 import type {
-  ActiveWorkspaceResult,
-  UseActiveWorkspaceOptions,
+  PersonalWorkspaceResult,
+  UsePersonalWorkspaceOptions,
 } from './types';
 
-export function useActiveWorkspace(
-  options: UseActiveWorkspaceOptions,
-): ActiveWorkspaceResult {
+export function usePersonalWorkspace(
+  options: UsePersonalWorkspaceOptions,
+): PersonalWorkspaceResult {
   const { auth, sessionState, sessionEpoch } = options;
   const enabled = isProjectionEnabled(sessionState);
 
@@ -118,7 +118,7 @@ export function useActiveWorkspace(
   useEffect(() => refresher.start(() => input), [refresher, input]);
 
   const view = useMemo(
-    () => toActiveWorkspaceView(snapshot, { sessionState }),
+    () => toPersonalWorkspaceView(snapshot, { sessionState }),
     [snapshot, sessionState],
   );
 

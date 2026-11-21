@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { syncNow } from '@/entities/note';
 import { sessionAuth, useSession } from '@/entities/session';
-import { useActiveWorkspace } from '@/entities/workspace';
+import { usePersonalWorkspace } from '@/entities/workspace';
 import { createAppCreateNoteController } from '@/features/create-note';
 import { SignOutButton } from '@/features/auth';
 import { resolveBarFolderId, resolveCreateFolderId, showsCreateAction } from '@/pages/notes-list';
@@ -42,7 +42,7 @@ export function AppTabBarHost() {
   const insets = useSafeAreaInsets();
   const reportBottomInset = useReportAppBottomInset();
 
-  const workspace = useActiveWorkspace({
+  const workspace = usePersonalWorkspace({
     sessionState: session.state,
     sessionEpoch: session.epoch,
     auth: sessionAuth,

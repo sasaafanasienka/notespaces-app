@@ -10,7 +10,7 @@
 
 import { INITIAL_PROJECTION_SNAPSHOT, type ProjectionSnapshot } from '@/shared/lib/sync';
 
-import type { ActiveWorkspaceStatus, ActiveWorkspaceView } from './types';
+import type { PersonalWorkspaceStatus, PersonalWorkspaceView } from './types';
 
 /**
  * Единственное состояние сессии, при котором обновление проекции начинается
@@ -40,7 +40,7 @@ export function shouldResetProjection(sessionState: string): boolean {
 }
 
 /** Вход перевода: состояние сессии нужно только для «нечего показать» (AC7). */
-export interface ToActiveWorkspaceViewInput {
+export interface ToPersonalWorkspaceViewInput {
   readonly sessionState: string;
 }
 
@@ -58,10 +58,10 @@ export interface ToActiveWorkspaceViewInput {
  *    область определить нечем, и пользователь видит это, а не скелетоны;
  * 5. иначе → `resolving`.
  */
-export function toActiveWorkspaceView(
+export function toPersonalWorkspaceView(
   snapshot: ProjectionSnapshot,
-  input: ToActiveWorkspaceViewInput,
-): ActiveWorkspaceView {
+  input: ToPersonalWorkspaceViewInput,
+): PersonalWorkspaceView {
   const status = resolveStatus(snapshot, input);
 
   return {
@@ -77,8 +77,8 @@ export function toActiveWorkspaceView(
 
 function resolveStatus(
   snapshot: ProjectionSnapshot,
-  input: ToActiveWorkspaceViewInput,
-): ActiveWorkspaceStatus {
+  input: ToPersonalWorkspaceViewInput,
+): PersonalWorkspaceStatus {
   if (snapshot.workspaceId !== null) {
     return 'ready';
   }
@@ -101,8 +101,8 @@ function resolveStatus(
 }
 
 /** Вид до первого обновления: скелетоны, пока сессия позволяет начинать (AC6). */
-export function createInitialActiveWorkspaceView(
-  input: ToActiveWorkspaceViewInput,
-): ActiveWorkspaceView {
-  return toActiveWorkspaceView(INITIAL_PROJECTION_SNAPSHOT, input);
+export function createInitialPersonalWorkspaceView(
+  input: ToPersonalWorkspaceViewInput,
+): PersonalWorkspaceView {
+  return toPersonalWorkspaceView(INITIAL_PROJECTION_SNAPSHOT, input);
 }

@@ -71,8 +71,8 @@ const REMOVED_FUNCTIONS = [
 
 /** Модули выбора папки, которых больше не должно быть на диске (AC6). */
 const REMOVED_MODULES = [
-  name('activeWorkspace', 'Selection'),
-  name('activeWorkspace', 'Resolve'),
+  name('active', 'Workspace', 'Selection'),
+  name('active', 'Workspace', 'Resolve'),
   name('use', 'Workspace', 'Selection'),
 ] as const;
 

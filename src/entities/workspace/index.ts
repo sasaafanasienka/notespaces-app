@@ -4,7 +4,7 @@
  *
  * Срез отвечает на два вопроса и не смешивает их:
  * - «в каком workspace живут заметки этого пользователя и можно ли их читать» —
- *   `useActiveWorkspace` и движок проекции (E2-S3);
+ *   `usePersonalWorkspace` и движок проекции (E2-S3);
  * - «какие workspace'и вообще доступны, что в них можно делать и как создать
  *   общую область» — `useWorkspaceList`, `useCreateWorkspace`,
  *   `workspaceCapabilities` (E8-S1).
@@ -24,16 +24,16 @@
  */
 
 export {
-  createInitialActiveWorkspaceView,
+  createInitialPersonalWorkspaceView,
   isProjectionEnabled,
   PROJECTION_ENABLED_SESSION_STATE,
   shouldResetProjection,
-  toActiveWorkspaceView,
-} from './model/activeWorkspaceState';
-export type { ToActiveWorkspaceViewInput } from './model/activeWorkspaceState';
+  toPersonalWorkspaceView,
+} from './model/personalWorkspaceState';
+export type { ToPersonalWorkspaceViewInput } from './model/personalWorkspaceState';
 export { getProjectionRefresher, resetProjectionRefresher } from './model/projection';
 export { deviceAppState } from './model/deviceAppState';
-export { useActiveWorkspace } from './model/useActiveWorkspace';
+export { usePersonalWorkspace } from './model/usePersonalWorkspace';
 export {
   canStartWorkspaceMutation,
   createWorkspaceCreateController,
@@ -239,9 +239,9 @@ export {
   type UseAcceptInvitationResult,
 } from './model/useAcceptInvitation';
 export type {
-  ActiveWorkspaceAuth,
-  ActiveWorkspaceResult,
-  ActiveWorkspaceStatus,
-  ActiveWorkspaceView,
-  UseActiveWorkspaceOptions,
+  PersonalWorkspaceAuth,
+  PersonalWorkspaceResult,
+  PersonalWorkspaceStatus,
+  PersonalWorkspaceView,
+  UsePersonalWorkspaceOptions,
 } from './model/types';

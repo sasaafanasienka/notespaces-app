@@ -24,7 +24,7 @@ import { readFileSync } from 'node:fs';
  */
 
 const LIST_HOOK = new URL('../useNotesList.ts', import.meta.url);
-const WORKSPACE_HOOK = new URL('../../../workspace/model/useActiveWorkspace.ts', import.meta.url);
+const WORKSPACE_HOOK = new URL('../../../workspace/model/usePersonalWorkspace.ts', import.meta.url);
 
 function readSource(url: URL): string {
   return readFileSync(url, 'utf8');

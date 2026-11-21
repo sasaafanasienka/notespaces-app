@@ -7,7 +7,7 @@
  * идентификаторы обязаны существовать в разметке.
  *
  * Входы собираются литералами контракта, а не вызовами среза: публичный API
- * `entities/workspace` тянет React Native через `useActiveWorkspace`, а обход
+ * `entities/workspace` тянет React Native через `usePersonalWorkspace`, а обход
  * публичного API по прямому пути запрещён правилом Steiger (тот же приём, что в
  * `workspaceSettingsScreenState.test.ts`). Типы приходят из среза, поэтому форма
  * входа проверяется компилятором.

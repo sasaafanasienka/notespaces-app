@@ -17,7 +17,7 @@
  * а последней выбранной (AD-24, AD-41).
  */
 
-import type { ActiveWorkspaceStatus } from '@/entities/workspace';
+import type { PersonalWorkspaceStatus } from '@/entities/workspace';
 
 /** Режим того же экрана: обычный список или корзина (E6-S8, AC6). */
 export type NotesScopeMode = 'list' | 'trash';
@@ -138,7 +138,7 @@ export function folderFromRouteParams(input: {
 export function resolveNotesScopeId(input: {
   /** Идентификатор папки из маршрута; `null` — маршрут `/`. */
   readonly folderId: string | null;
-  /** Личная папка из проекции (`useActiveWorkspace`); `null` — ещё не найдена. */
+  /** Личная папка из проекции (`usePersonalWorkspace`); `null` — ещё не найдена. */
   readonly personalWorkspaceId: string | null;
   readonly mode: NotesScopeMode;
 }): string | null {
@@ -160,8 +160,8 @@ export function resolveNotesScopeId(input: {
  */
 export function resolveNotesWorkspaceStatus(input: {
   readonly folderId: string | null;
-  readonly status: ActiveWorkspaceStatus;
-}): ActiveWorkspaceStatus {
+  readonly status: PersonalWorkspaceStatus;
+}): PersonalWorkspaceStatus {
   return input.folderId === null ? input.status : 'ready';
 }
 
