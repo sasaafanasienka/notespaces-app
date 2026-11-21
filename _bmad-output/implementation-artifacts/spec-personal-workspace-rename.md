@@ -1,5 +1,5 @@
-﻿---
-title: 'РЎР»РѕРІР°СЂСЊ: СѓР±СЂР°С‚СЊ В«Р°РєС‚РёРІРЅСѓСЋ РѕР±Р»Р°СЃС‚СЊВ» РёР· РёРјС‘РЅ РјРѕРґСѓР»РµР№ Рё С‚РёРїРѕРІ'
+---
+title: 'Словарь: убрать «активную область» из имён модулей и типов'
 type: 'chore'
 created: '2026-11-19'
 status: 'done'
@@ -8,93 +8,93 @@ route: 'dispatch'
 review_loop_iteration: 0
 ---
 
-<frozen-after-approval reason="human-owned intent вЂ” do not modify unless user renegotiates">
+<frozen-after-approval reason="human-owned intent — do not modify unless user renegotiates">
 
 ## Intent
 
-**Problem:** РџРѕРІРµРґРµРЅРёСЏ В«Р°РєС‚РёРІРЅРѕР№ РѕР±Р»Р°СЃС‚РёВ» Р±РѕР»СЊС€Рµ РЅРµС‚, РЅРѕ РёРјРµРЅР° РїСЂРѕРґРѕР»Р¶Р°СЋС‚ РµРіРѕ РѕР±РµС‰Р°С‚СЊ: `useActiveWorkspace`, `activeWorkspaceState.ts`, `ActiveWorkspaceView/Status/Auth/Result/UseActiveWorkspaceOptions`, `toActiveWorkspaceView`, `createInitialActiveWorkspaceView`. РЎР»РµРґСѓСЋС‰РёР№ С‡РёС‚Р°С‚РµР»СЊ РёС‰РµС‚ СЃРѕСЃС‚РѕСЏРЅРёРµ, РєРѕС‚РѕСЂРѕРіРѕ РЅРµ СЃСѓС‰РµСЃС‚РІСѓРµС‚.
+**Problem:** Поведения «активной области» больше нет, но имена продолжают его обещать: `useActiveWorkspace`, `activeWorkspaceState.ts`, `ActiveWorkspaceView/Status/Auth/Result/UseActiveWorkspaceOptions`, `toActiveWorkspaceView`, `createInitialActiveWorkspaceView`. Следующий читатель ищет состояние, которого не существует.
 
-**Approach:** Р§РёСЃС‚РѕРµ РїРµСЂРµРёРјРµРЅРѕРІР°РЅРёРµ: С…СѓРє Рё РјРѕРґСѓР»СЊ РѕРїРёСЃС‹РІР°СЋС‚ Р»РёС‡РЅСѓСЋ РїР°РїРєСѓ РёР· РїСЂРѕРµРєС†РёРё, Р° РЅРµ В«Р°РєС‚РёРІРЅСѓСЋВ». РќРё РїРѕРІРµРґРµРЅРёСЏ, РЅРё СЃРёРіРЅР°С‚СѓСЂ, РЅРё SQL РЅРµ РјРµРЅСЏС‚СЊ.
+**Approach:** Чистое переименование: хук и модуль описывают личную папку из проекции, а не «активную». Ни поведения, ни сигнатур, ни SQL не менять.
 
 ## Boundaries & Constraints
 
 **Always:**
-- РџРµСЂРµРёРјРµРЅРѕРІР°РЅРёРµ Р±РµР· РёР·РјРµРЅРµРЅРёСЏ РїРѕРІРµРґРµРЅРёСЏ: С‚Рµ Р¶Рµ Р·РЅР°С‡РµРЅРёСЏ, С‚Рµ Р¶Рµ РїРµСЂРµС…РѕРґС‹ СЃС‚Р°С‚СѓСЃРѕРІ, С‚Рµ Р¶Рµ РѕС€РёР±РєРё.
-- РџСѓР±Р»РёС‡РЅРѕРµ API `entities/workspace` РѕСЃС‚Р°С‘С‚СЃСЏ РµРґРёРЅСЃС‚РІРµРЅРЅРѕР№ РґРІРµСЂСЊСЋ: РїРµСЂРµРёРјРµРЅРѕРІР°РЅРёСЏ РІРёРґРЅС‹ РІ РЅС‘Рј.
-- РљРѕРјРјРµРЅС‚Р°СЂРёРё, РєРѕС‚РѕСЂС‹Рµ СЃСЃС‹Р»Р°СЋС‚СЃСЏ РЅР° СЃС‚Р°СЂС‹Рµ СЃРёРјРІРѕР»С‹, РѕР±РЅРѕРІР»СЏСЋС‚СЃСЏ РІРјРµСЃС‚Рµ СЃ РєРѕРґРѕРј.
+- Переименование без изменения поведения: те же значения, те же переходы статусов, те же ошибки.
+- Публичное API `entities/workspace` остаётся единственной дверью: переименования видны в нём.
+- Комментарии, которые ссылаются на старые символы, обновляются вместе с кодом.
 
 **Never:**
-- РќРµ РјРµРЅСЏС‚СЊ `ProjectionSnapshot`, РґРІРёР¶РѕРє РїСЂРѕРµРєС†РёРё Рё РµС‘ РїРѕР»СЏ (`workspaceId`, `phase`, `revision`).
-- РќРµ С‚СЂРѕРіР°С‚СЊ `isProjectionEnabled`, `shouldResetProjection`, `PROJECTION_ENABLED_SESSION_STATE`: СЌС‚Рѕ РїСЂР°РІРёР»Р° РїСЂРѕС…РѕРґР°, Р° РЅРµ РїСЂРѕ В«Р°РєС‚РёРІРЅРѕСЃС‚СЊВ».
-- РќРµ В«СѓР»СѓС‡С€Р°С‚СЊВ» РїРѕРїСѓС‚РЅРѕ Р»РѕРіРёРєСѓ: РєСѓСЃРѕРє С‚РѕР»СЊРєРѕ РїСЂРѕ РёРјРµРЅР°.
+- Не менять `ProjectionSnapshot`, движок проекции и её поля (`workspaceId`, `phase`, `revision`).
+- Не трогать `isProjectionEnabled`, `shouldResetProjection`, `PROJECTION_ENABLED_SESSION_STATE`: это правила прохода, а не про «активность».
+- Не «улучшать» попутно логику: кусок только про имена.
 
 ## I/O & Edge-Case Matrix
 
 | Scenario | Input / State | Expected Output / Behavior | Error Handling |
 |---|---|---|---|
-| RENAMED_API | РёРјРїРѕСЂС‚ РёР· `@/entities/workspace` | `usePersonalWorkspace`, `toPersonalWorkspaceView` РґРѕСЃС‚СѓРїРЅС‹ | вЂ” |
-| OLD_NAMES | РїРѕРёСЃРє РїРѕ `ActiveWorkspace` | СЃРѕРІРїР°РґРµРЅРёР№ РЅРµС‚ | вЂ” |
-| SAME_BEHAVIOR | Р»СЋР±РѕР№ С‚РµСЃС‚ РїСЂРѕРµРєС†РёРё | СЂРµР·СѓР»СЊС‚Р°С‚ РїСЂРµР¶РЅРёР№ | вЂ” |
+| RENAMED_API | импорт из `@/entities/workspace` | `usePersonalWorkspace`, `toPersonalWorkspaceView` доступны | — |
+| OLD_NAMES | поиск по `ActiveWorkspace` | совпадений нет | — |
+| SAME_BEHAVIOR | любой тест проекции | результат прежний | — |
 
 </frozen-after-approval>
 
 ## Code Map
 
-- `src/entities/workspace/model/useActiveWorkspace.ts` в†’ `usePersonalWorkspace.ts`: `useActiveWorkspace` в†’ `usePersonalWorkspace`.
-- `src/entities/workspace/model/activeWorkspaceState.ts` в†’ `personalWorkspaceState.ts`: `toActiveWorkspaceView` в†’ `toPersonalWorkspaceView`, `createInitialActiveWorkspaceView` в†’ `createInitialPersonalWorkspaceView`, `ToActiveWorkspaceViewInput` в†’ `ToPersonalWorkspaceViewInput`.
-- `src/entities/workspace/model/types.ts`: `ActiveWorkspaceView` в†’ `PersonalWorkspaceView`, `ActiveWorkspaceStatus` в†’ `PersonalWorkspaceStatus`, `ActiveWorkspaceAuth` в†’ `PersonalWorkspaceAuth`, `ActiveWorkspaceResult` в†’ `PersonalWorkspaceResult`, `UseActiveWorkspaceOptions` в†’ `UsePersonalWorkspaceOptions`.
-- `src/entities/workspace/index.ts` вЂ” СЌРєСЃРїРѕСЂС‚С‹ Рё С‚РёРїС‹ РїРѕ РЅРѕРІС‹Рј РёРјРµРЅР°Рј.
-- РџРѕС‚СЂРµР±РёС‚РµР»Рё: `src/pages/notes-list/ui/NotesListPage.tsx`, `app/providers/AppTabBarHost.tsx`, `src/pages/workspaces/**`, `src/pages/notes-list/model/screenState.ts` (С‚РёРї СЃС‚Р°С‚СѓСЃР°), `src/entities/note/model/**` (РєРѕРјРјРµРЅС‚Р°СЂРёРё).
-- РўРµСЃС‚С‹: `src/entities/workspace/model/__tests__/activeWorkspaceState.test.ts` в†’ `personalWorkspaceState.test.ts`, С‚РµСЃС‚С‹, РёРјРїРѕСЂС‚РёСЂСѓСЋС‰РёРµ С‚РёРїС‹ СЃС‚Р°С‚СѓСЃР°.
+- `src/entities/workspace/model/useActiveWorkspace.ts` → `usePersonalWorkspace.ts`: `useActiveWorkspace` → `usePersonalWorkspace`.
+- `src/entities/workspace/model/activeWorkspaceState.ts` → `personalWorkspaceState.ts`: `toActiveWorkspaceView` → `toPersonalWorkspaceView`, `createInitialActiveWorkspaceView` → `createInitialPersonalWorkspaceView`, `ToActiveWorkspaceViewInput` → `ToPersonalWorkspaceViewInput`.
+- `src/entities/workspace/model/types.ts`: `ActiveWorkspaceView` → `PersonalWorkspaceView`, `ActiveWorkspaceStatus` → `PersonalWorkspaceStatus`, `ActiveWorkspaceAuth` → `PersonalWorkspaceAuth`, `ActiveWorkspaceResult` → `PersonalWorkspaceResult`, `UseActiveWorkspaceOptions` → `UsePersonalWorkspaceOptions`.
+- `src/entities/workspace/index.ts` — экспорты и типы по новым именам.
+- Потребители: `src/pages/notes-list/ui/NotesListPage.tsx`, `app/providers/AppTabBarHost.tsx`, `src/pages/workspaces/**`, `src/pages/notes-list/model/screenState.ts` (тип статуса), `src/entities/note/model/**` (комментарии).
+- Тесты: `src/entities/workspace/model/__tests__/activeWorkspaceState.test.ts` → `personalWorkspaceState.test.ts`, тесты, импортирующие типы статуса.
 
 ## Tasks & Acceptance
 
 **Execution:**
-- [x] `src/entities/workspace/model/{useActiveWorkspace.tsв†’usePersonalWorkspace.ts,activeWorkspaceState.tsв†’personalWorkspaceState.ts}` вЂ” РїРµСЂРµРёРјРµРЅРѕРІР°С‚СЊ С„Р°Р№Р»С‹ Рё СЃРёРјРІРѕР»С‹ вЂ” РјРѕРґСѓР»СЊ РЅР°Р·С‹РІР°РµС‚СЃСЏ С‚РµРј, С‡С‚Рѕ РґРµР»Р°РµС‚.
-- [x] `src/entities/workspace/model/types.ts`, `src/entities/workspace/index.ts` вЂ” РЅРѕРІС‹Рµ РёРјРµРЅР° С‚РёРїРѕРІ Рё СЌРєСЃРїРѕСЂС‚С‹ вЂ” РїСѓР±Р»РёС‡РЅРѕРµ API Р±РµР· В«Р°РєС‚РёРІРЅРѕСЃС‚РёВ».
-- [x] Р’СЃРµ РїРѕС‚СЂРµР±РёС‚РµР»Рё Рё РєРѕРјРјРµРЅС‚Р°СЂРёРё вЂ” РѕР±РЅРѕРІРёС‚СЊ РёРјРїРѕСЂС‚С‹ Рё СѓРїРѕРјРёРЅР°РЅРёСЏ вЂ” СЃСЃС‹Р»РѕРє РЅР° СЃС‚Р°СЂС‹Рµ РёРјРµРЅР° РЅРµ РѕСЃС‚Р°С‘С‚СЃСЏ.
-- [x] `src/entities/workspace/model/__tests__/activeWorkspaceState.test.ts` в†’ `personalWorkspaceState.test.ts` вЂ” С‚РµСЃС‚ СЂСЏРґРѕРј СЃ РЅРѕРІС‹Рј РјРѕРґСѓР»РµРј, РѕР¶РёРґР°РЅРёСЏ РЅРµ РјРµРЅСЏСЋС‚СЃСЏ.
+- [x] `src/entities/workspace/model/{useActiveWorkspace.ts→usePersonalWorkspace.ts,activeWorkspaceState.ts→personalWorkspaceState.ts}` — переименовать файлы и символы — модуль называется тем, что делает.
+- [x] `src/entities/workspace/model/types.ts`, `src/entities/workspace/index.ts` — новые имена типов и экспорты — публичное API без «активности».
+- [x] Все потребители и комментарии — обновить импорты и упоминания — ссылок на старые имена не остаётся.
+- [x] `src/entities/workspace/model/__tests__/activeWorkspaceState.test.ts` → `personalWorkspaceState.test.ts` — тест рядом с новым модулем, ожидания не меняются.
 
 **Acceptance Criteria:**
-- Given РёРјРїРѕСЂС‚ РёР· `@/entities/workspace`, when РёСЃРїРѕР»СЊР·СѓРµС‚СЃСЏ С…СѓРє, then РѕРЅ РЅР°Р·С‹РІР°РµС‚СЃСЏ `usePersonalWorkspace`.
-- Given РїРѕРёСЃРє `ActiveWorkspace|activeWorkspace` РїРѕ `src` Рё `app`, when РІС‹РїРѕР»РЅРµРЅ, then СЃРѕРІРїР°РґРµРЅРёР№ РЅРµС‚.
-- Given РїСЂРѕРіРѕРЅ С‚РµСЃС‚РѕРІ, when СЃСЂР°РІРЅРёР»Рё СЃ РїСЂРѕС€Р»С‹Рј, then РїРѕРІРµРґРµРЅРёРµ РЅРµ РёР·РјРµРЅРёР»РѕСЃСЊ (С‚Рµ Р¶Рµ РїСЂРѕРіРѕРЅС‹ Р·РµР»С‘РЅС‹Рµ).
+- Given импорт из `@/entities/workspace`, when используется хук, then он называется `usePersonalWorkspace`.
+- Given поиск `ActiveWorkspace|activeWorkspace` по `src` и `app`, when выполнен, then совпадений нет.
+- Given прогон тестов, when сравнили с прошлым, then поведение не изменилось (те же прогоны зелёные).
 
 ## Implementation Notes
 
-- РџРµСЂРµРёРјРµРЅРѕРІР°РЅРёРµ РјРµС…Р°РЅРёС‡РµСЃРєРѕРµ: `git mv` С‚СЂС‘С… С„Р°Р№Р»РѕРІ Рё Р·Р°РјРµРЅР° `ActiveWorkspace` в†’ `PersonalWorkspace` (СЃ `activeWorkspace` в†’ `personalWorkspace`) РІ 20 С„Р°Р№Р»Р°С… `src`/`app`; Р»РѕРіРёРєР°, СЃРёРіРЅР°С‚СѓСЂС‹, SQL Рё РїСЂР°РІРёР»Р° РїСЂРѕС…РѕРґР° (`PROJECTION_ENABLED_SESSION_STATE`, `isProjectionEnabled`, `shouldResetProjection`) РЅРµ С‚СЂРѕРЅСѓС‚С‹.
-- `src/entities/note/model/__tests__/projectionTriggerDeps.test.ts` РґРµСЂР¶РёС‚ РїСѓС‚СЊ Рє С„Р°Р№Р»Сѓ С…СѓРєР° вЂ” РѕР±РЅРѕРІР»С‘РЅ РІРјРµСЃС‚Рµ СЃ С„Р°Р№Р»РѕРј, РёРЅР°С‡Рµ СЃС‚СЂР°Р¶ С‡РёС‚Р°Р» Р±С‹ РЅРµСЃСѓС‰РµСЃС‚РІСѓСЋС‰РёР№ РїСѓС‚СЊ.
-- `src/test/__tests__/workspaceFoldersBoundary.test.ts` СЃРѕР±РёСЂР°РµС‚ РёРјРµРЅР° СѓРґР°Р»С‘РЅРЅС‹С… РјРѕРґСѓР»РµР№ РёР· С‡Р°СЃС‚РµР№; `name('activeWorkspace', вЂ¦)` СЂР°Р·Р±РёС‚Рѕ РЅР° `name('active', 'Workspace', вЂ¦)`, С‡С‚РѕР±С‹ СЃС‚СЂР°Р¶ РЅРµ СЃРѕРґРµСЂР¶Р°Р» СЃС‚Р°СЂСѓСЋ СЃС‚СЂРѕРєСѓ Рё РїСЂРё СЌС‚РѕРј РїСЂРѕРІРµСЂСЏР» С‚Рµ Р¶Рµ РёРјРµРЅР°.
-- Р”РѕР±Р°РІР»РµРЅ СЃС‚СЂР°Р¶ `src/test/__tests__/personalWorkspaceNaming.test.ts` (3 С‚РµСЃС‚Р°): РїСѓР±Р»РёС‡РЅС‹Р№ API РѕС‚РґР°С‘С‚ РЅРѕРІС‹Рµ РёРјРµРЅР°, СЃС‚Р°СЂРѕРіРѕ РёРјРµРЅРё РЅРµС‚ РЅРё РІ РѕРґРЅРѕРј С„Р°Р№Р»Рµ `src`/`app`, РїРµСЂРµРёРјРµРЅРѕРІР°РЅРЅС‹Рµ РјРѕРґСѓР»Рё РЅР° РґРёСЃРєРµ. Р­С‚Рѕ РїРѕРєСЂС‹С‚РёРµ СЃС‚СЂРѕРє РјР°С‚СЂРёС†С‹ `RENAMED_API` Рё `OLD_NAMES` С‚РµСЃС‚Р°РјРё (РЅРµ С‚РѕР»СЊРєРѕ РєРѕРјР°РЅРґРѕР№ `rg`).
+- Переименование механическое: `git mv` трёх файлов и замена `ActiveWorkspace` → `PersonalWorkspace` (с `activeWorkspace` → `personalWorkspace`) в 20 файлах `src`/`app`; логика, сигнатуры, SQL и правила прохода (`PROJECTION_ENABLED_SESSION_STATE`, `isProjectionEnabled`, `shouldResetProjection`) не тронуты.
+- `src/entities/note/model/__tests__/projectionTriggerDeps.test.ts` держит путь к файлу хука — обновлён вместе с файлом, иначе страж читал бы несуществующий путь.
+- `src/test/__tests__/workspaceFoldersBoundary.test.ts` собирает имена удалённых модулей из частей; `name('activeWorkspace', …)` разбито на `name('active', 'Workspace', …)`, чтобы страж не содержал старую строку и при этом проверял те же имена.
+- Добавлен страж `src/test/__tests__/personalWorkspaceNaming.test.ts` (3 теста): публичный API отдаёт новые имена, старого имени нет ни в одном файле `src`/`app`, переименованные модули на диске. Это покрытие строк матрицы `RENAMED_API` и `OLD_NAMES` тестами (не только командой `rg`).
 
 ## Spec Change Log
 
 ## Review Triage Log
 
-РЎР»РѕР№ РіСЂР°РЅРёС‡РЅС‹С… СЃР»СѓС‡Р°РµРІ РїСЂРѕРїСѓС‰РµРЅ РЅР°РјРµСЂРµРЅРЅРѕ: РёР·РјРµРЅРµРЅРёРµ РЅРµ РјРµРЅСЏРµС‚ РїРѕРІРµРґРµРЅРёСЏ (С‚РѕР»СЊРєРѕ РёРјРµРЅР° С„Р°Р№Р»РѕРІ Рё СЃРёРјРІРѕР»РѕРІ), РЅРѕРІС‹Рµ РІРµС‚РєРё Рё СЃРѕСЃС‚РѕСЏРЅРёСЏ РЅРµ РїРѕСЏРІР»СЏСЋС‚СЃСЏ вЂ” РїСЂРѕРІРµСЂСЏС‚СЊ РЅРµС‡РµРіРѕ.
+Слой граничных случаев пропущен намеренно: изменение не меняет поведения (только имена файлов и символов), новые ветки и состояния не появляются — проверять нечего.
 
-| РќР°С…РѕРґРєР° | Р’РµСЂРґРёРєС‚ | Р§С‚Рѕ СѓСЃС‚Р°РЅРѕРІР»РµРЅРѕ |
+| Находка | Вердикт | Что установлено |
 |---|---|---|
-| РќРѕРІС‹Р№ СЃС‚СЂР°Р¶ `personalWorkspaceNaming.test.ts` Рё СЃРїРµРєР° РѕС‚СЃСѓС‚СЃС‚РІСѓСЋС‚ РІ РґРёС„С„Рµ СЂРµРІСЊСЋ (blind 1вЂ“2) | false | Р”РёС„С„ СЃРЅСЏС‚ СЃ РѕС‚СЃР»РµР¶РёРІР°РµРјС‹С… С„Р°Р№Р»РѕРІ; СЃС‚СЂР°Р¶ Рё СЃРїРµРєР° вЂ” untracked РЅР° РјРѕРјРµРЅС‚ СЂРµРІСЊСЋ, РІ РєРѕРјРјРёС‚ РІС…РѕРґСЏС‚ (`git add -A`). CI РёС… РёСЃРїРѕР»РЅСЏРµС‚: 249 С„Р°Р№Р»РѕРІ |
-| Code Map СЃРїРµРєРё РѕР±РµС‰Р°РµС‚ РїСЂР°РІРєСѓ РєРѕРјРјРµРЅС‚Р°СЂРёРµРІ РІ `src/shared/lib/sync/projection.ts`, РєРѕС‚РѕСЂРѕР№ РЅРµ Р±С‹Р»Рѕ (blind 3) | low | **patch**: СЃС‚СЂРѕРєР° СѓР±СЂР°РЅР° РёР· Code Map вЂ” РІ РїСЂРѕРµРєС†РёРё СЃС‚Р°СЂРѕРµ РёРјСЏ СѓР¶Рµ РЅРµ РІСЃС‚СЂРµС‡Р°Р»РѕСЃСЊ |
-| Р”РѕРєСѓРјРµРЅС‚Р°С†РёСЏ РїРµСЂРµРёРјРµРЅРѕРІР°РЅРЅРѕРіРѕ С‚РёРїР° РїСЂРѕРґРѕР»Р¶Р°Р»Р° РѕР±РµС‰Р°С‚СЊ В«Р°РєС‚РёРІРЅС‹Р№ workspaceВ», Р° СЃС‚СЂРѕРєР° РЅРёР¶Рµ РЅР°Р·С‹РІР°Р»Р° РїРѕР»Рµ В«IdentifierВ» (blind 4) | medium | **patch**: РєРѕРјРјРµРЅС‚Р°СЂРёР№ РїРµСЂРµРїРёСЃР°РЅ (В«Р»РёС‡РЅР°СЏ РїР°РїРєР° РёР· РїСЂРѕРµРєС†РёРёВ»), РїРѕР»Рµ РїРѕРґРїРёСЃР°РЅРѕ РїРѕ-СЂСѓСЃСЃРєРё |
-| `PersonalWorkspaceAuth` вЂ” СЌС‚Рѕ РїРѕСЂС‚ СЃРµСЃСЃРёРё (`getAccessToken`/`refreshAccess`/`getEpoch`), Р° РЅРµ В«auth Р»РёС‡РЅРѕР№ РїР°РїРєРёВ»: Р·Р°РјРµРЅР° РїСЂРµС„РёРєСЃР° СЃРѕР·РґР°Р»Р° РЅРѕРІРѕРµ Р»РѕР¶РЅРѕРµ РѕР±РµС‰Р°РЅРёРµ (blind 5) | low | **defer**: РёРјСЏ СЃС‚РѕРёС‚ РїРѕРјРµРЅСЏС‚СЊ РЅР° В«auth РїСЂРѕРµРєС†РёРёВ», РЅРѕ СЌС‚Рѕ С‚СЂРѕРіР°РµС‚ РїСЏС‚СЊ РїРѕС‚СЂРµР±РёС‚РµР»РµР№ Рё С‚РµСЃС‚С‹ СЂР°РґРё РїРµСЂРµРёРјРµРЅРѕРІР°РЅРёСЏ СЂР°РґРё РїРµСЂРµРёРјРµРЅРѕРІР°РЅРёСЏ |
-| `personalWorkspaceState.ts` РЅРµ РґРµСЂР¶РёС‚ СЃРѕСЃС‚РѕСЏРЅРёСЏ: РґРІР° РїСЂРµРґРёРєР°С‚Р° СЃРµСЃСЃРёРё Рё РїРµСЂРµРІРѕРґ СЃРЅРёРјРєР° (blind 6) | low | **defer**: С„Р°Р№Р» РїРµСЂРµРёРјРµРЅРѕРІР°РЅ РІС‚РѕСЂРѕР№ СЂР°Р· Р·Р° СЃСѓС‚РєРё; `personalWorkspaceView.ts` вЂ” СЃР»РµРґСѓСЋС‰РёР№ С€Р°Рі, РєРѕРіРґР° СЂСЏРґРѕРј РїРѕСЏРІРёС‚СЃСЏ РЅР°СЃС‚РѕСЏС‰РµРµ СЃРѕСЃС‚РѕСЏРЅРёРµ |
-| РЎС‚СЂР°Р¶ РЅРµ РјРµС€Р°РµС‚ РІРѕСЃСЃРѕР·РґР°С‚СЊ СЃС‚Р°СЂС‹Рµ С„Р°Р№Р»С‹, Р° СЂР°Р·РґРµР»РµРЅРёРµ СЃС‚СЂРѕРє РІ `REMOVED_MODULES` вЂ” СЃРµРјР°РЅС‚РёС‡РµСЃРєРёР№ no-op (blind 7вЂ“8) | low | РћС‚РєР»РѕРЅРµРЅРѕ: РЅРѕРІС‹Р№ СЃС‚СЂР°Р¶ СЃРєР°РЅРёСЂСѓРµС‚ РІСЃРµ `.ts/.tsx` РїРѕРґ `src` Рё `app` РЅР° СЃС‚Р°СЂРѕРµ РёРјСЏ, РїРѕСЌС‚РѕРјСѓ РІРѕСЃСЃРѕР·РґР°РЅРёРµ С„Р°Р№Р»Р° СЃ РїСЂРµР¶РЅРёРј РёРјРµРЅРµРј РїР°РґР°РµС‚; СЂР°Р·РґРµР»РµРЅРёРµ СЃС‚СЂРѕРє РЅСѓР¶РЅРѕ Р»РёС€СЊ Р·Р°С‚РµРј, С‡С‚РѕР±С‹ СЂСѓС‡РЅРѕР№ `rg` РёР· СЃРїРµРєРё РѕСЃС‚Р°РІР°Р»СЃСЏ РїСѓСЃС‚С‹Рј |
-| РџРѕР»РѕР¶РёС‚РµР»СЊРЅР°СЏ РїСЂРѕРІРµСЂРєР° СЃС‚СЂР°Р¶Р° СЃРІРµСЂСЏРµС‚ С‚РѕС‡РЅС‹Р№ С‚РµРєСЃС‚ СЃС‚СЂРѕРєРё СЌРєСЃРїРѕСЂС‚Р° (blind 9) | low | **patch**: РїСѓС‚СЊ РјРѕРґСѓР»СЏ Рё РёРјСЏ СЃРёРјРІРѕР»Р° РїСЂРѕРІРµСЂСЏСЋС‚СЃСЏ РѕС‚РґРµР»СЊРЅРѕ вЂ” РїРµСЂРµС„РѕСЂРјР°С‚РёСЂРѕРІР°РЅРёРµ Р±Р»РѕРєР° СЌРєСЃРїРѕСЂС‚Р° Р±РѕР»СЊС€Рµ РЅРµ Р»РѕРјР°РµС‚ СЃС‚СЂР°Р¶ |
-| РЎС‚СЂР°Р¶ РґСѓР±Р»РёСЂСѓРµС‚ РѕР±С…РѕРґ С„Р°Р№Р»РѕРІ РёР· `workspaceFoldersBoundary` СЃРѕ СЃРІРѕРёРј РЅР°Р±РѕСЂРѕРј РёСЃРєР»СЋС‡РµРЅРёР№ (blind 10) | low | **defer**: РЅСѓР¶РµРЅ РѕР±С‰РёР№ `src/test/fsScan.ts`, РёРЅР°С‡Рµ РґРІР° РѕРїСЂРµРґРµР»РµРЅРёСЏ В«СЃС‚Р°СЂРѕРіРѕ РёРјРµРЅРёВ» СЂР°Р·РѕР№РґСѓС‚СЃСЏ |
-| РћР±РѕСЃРЅРѕРІР°РЅРёРµ В«`entities/workspace` С‚СЏРЅРµС‚ React NativeВ» РїСЂРѕРґСѓР±Р»РёСЂРѕРІР°РЅРѕ РІ РїСЏС‚Рё С‚РµСЃС‚Р°С… (blind 11) | low | РћС‚РєР»РѕРЅРµРЅРѕ: СЌС‚Рѕ РєРѕРјРјРµРЅС‚Р°СЂРёРё-РѕР±СЉСЏСЃРЅРµРЅРёСЏ РІ СЂР°Р·РЅС‹С… СЃСЂРµР·Р°С…; СЃРІРµСЃС‚Рё РёС… РІ РѕРґРЅСѓ Р·Р°РјРµС‚РєСѓ вЂ” СЂР°Р±РѕС‚Р° Р±РѕР»СЊС€Рµ РЅР°С…РѕРґРєРё |
-| РђСЂС‚РµС„Р°РєС‚ СЂРµРІСЊСЋ (`slice4-rename.diff`) РѕРєР°Р·Р°Р»СЃСЏ РІ UTF-16 (blind, РїСЂРёРјРµС‡Р°РЅРёРµ) | false | Р­С‚Рѕ С„Р°Р№Р» СЂРµРІСЊСЋ, СЃРѕР·РґР°РЅРЅС‹Р№ РїРµСЂРµРЅР°РїСЂР°РІР»РµРЅРёРµРј PowerShell, Р° РЅРµ РєРѕРґ; Рє РїСЂРѕРґСѓРєС‚Сѓ РѕС‚РЅРѕС€РµРЅРёСЏ РЅРµ РёРјРµРµС‚ |
+| Новый страж `personalWorkspaceNaming.test.ts` и спека отсутствуют в диффе ревью (blind 1–2) | false | Дифф снят с отслеживаемых файлов; страж и спека — untracked на момент ревью, в коммит входят (`git add -A`). CI их исполняет: 249 файлов |
+| Code Map спеки обещает правку комментариев в `src/shared/lib/sync/projection.ts`, которой не было (blind 3) | low | **patch**: строка убрана из Code Map — в проекции старое имя уже не встречалось |
+| Документация переименованного типа продолжала обещать «активный workspace», а строка ниже называла поле «Identifier» (blind 4) | medium | **patch**: комментарий переписан («личная папка из проекции»), поле подписано по-русски |
+| `PersonalWorkspaceAuth` — это порт сессии (`getAccessToken`/`refreshAccess`/`getEpoch`), а не «auth личной папки»: замена префикса создала новое ложное обещание (blind 5) | low | **defer**: имя стоит поменять на «auth проекции», но это трогает пять потребителей и тесты ради переименования ради переименования |
+| `personalWorkspaceState.ts` не держит состояния: два предиката сессии и перевод снимка (blind 6) | low | **defer**: файл переименован второй раз за сутки; `personalWorkspaceView.ts` — следующий шаг, когда рядом появится настоящее состояние |
+| Страж не мешает воссоздать старые файлы, а разделение строк в `REMOVED_MODULES` — семантический no-op (blind 7–8) | low | Отклонено: новый страж сканирует все `.ts/.tsx` под `src` и `app` на старое имя, поэтому воссоздание файла с прежним именем падает; разделение строк нужно лишь затем, чтобы ручной `rg` из спеки оставался пустым |
+| Положительная проверка стража сверяет точный текст строки экспорта (blind 9) | low | **patch**: путь модуля и имя символа проверяются отдельно — переформатирование блока экспорта больше не ломает страж |
+| Страж дублирует обход файлов из `workspaceFoldersBoundary` со своим набором исключений (blind 10) | low | **defer**: нужен общий `src/test/fsScan.ts`, иначе два определения «старого имени» разойдутся |
+| Обоснование «`entities/workspace` тянет React Native» продублировано в пяти тестах (blind 11) | low | Отклонено: это комментарии-объяснения в разных срезах; свести их в одну заметку — работа больше находки |
+| Артефакт ревью (`slice4-rename.diff`) оказался в UTF-16 (blind, примечание) | false | Это файл ревью, созданный перенаправлением PowerShell, а не код; к продукту отношения не имеет |
 
 ## Design Notes
 
-РџРѕС‡РµРјСѓ РїРµСЂРµРёРјРµРЅРѕРІР°РЅРёРµ, Р° РЅРµ СѓРґР°Р»РµРЅРёРµ: СЃР°Рј С…СѓРє РЅСѓР¶РµРЅ вЂ” РѕРЅ РЅР°С…РѕРґРёС‚ Р»РёС‡РЅСѓСЋ РїР°РїРєСѓ РёР· РїСЂРѕРµРєС†РёРё РґР»СЏ `/` Рё РґР»СЏ В«+В» РЅР° РґРѕРјР°С€РЅРµРј СЌРєСЂР°РЅРµ. РћР±РµС‰Р°РЅРёРµ РІ РёРјРµРЅРё РїСЂРѕСЃС‚Рѕ РґРѕР»Р¶РЅРѕ Р±С‹С‚СЊ С‡РµСЃС‚РЅС‹Рј: РЅРµ В«Р°РєС‚РёРІРЅР°СЏВ», Р° В«Р»РёС‡РЅР°СЏВ».
+Почему переименование, а не удаление: сам хук нужен — он находит личную папку из проекции для `/` и для «+» на домашнем экране. Обещание в имени просто должно быть честным: не «активная», а «личная».
 
 ## Verification
 
 **Commands:**
-- `npm run typecheck` вЂ” Р±РµР· РѕС€РёР±РѕРє.
-- `npm run lint` вЂ” Р±РµР· РїСЂРµРґСѓРїСЂРµР¶РґРµРЅРёР№.
-- `npm run steiger` вЂ” РіСЂР°РЅРёС†С‹ СЃР»РѕС‘РІ РЅРµ РЅР°СЂСѓС€РµРЅС‹.
-- `npm run test` вЂ” РІСЃРµ С„Р°Р№Р»С‹ Р·РµР»С‘РЅС‹Рµ.
-- `rg -n "ActiveWorkspace|activeWorkspace" src app` вЂ” РїСѓСЃС‚Рѕ.
+- `npm run typecheck` — без ошибок.
+- `npm run lint` — без предупреждений.
+- `npm run steiger` — границы слоёв не нарушены.
+- `npm run test` — все файлы зелёные.
+- `rg -n "ActiveWorkspace|activeWorkspace" src app` — пусто.
