@@ -19,21 +19,20 @@
  *   не содержит ни `workspace-delete`, ни `workspace-rename`, ни
  *   `workspace-invite`: страж `workspaceBoundary` проверяет это по разметке.
  *
- * С E8-S6 у строки появились ровно два новых поля разметки: бейдж активной
- * области (`workspace-active-badge`) и действие «сделать активным»
- * (`workspace-activate`). «Активировать» — не действие над областью, а фильтр
- * чтения списка заметок (AD-24, AD-37), поэтому оно доступно и у `PERSONAL`, и у
- * `SHARED` с ролью `MEMBER` — там, где в области можно работать (AC6).
+ * С E8-S7 у строки нет ни бейджа «активная», ни действия «сделать активной»:
+ * папка — место, а не режим. Строка только открывает маршрут
+ * `/workspace/<id>/notes?name=…`, и «активной» области в разметке не
+ * существует — иначе экран снова обещал бы состояние процесса, которого у
+ * процесса больше нет. Осталось одно поле `canOpen`: открывать есть что только
+ * там, где в области можно работать.
  */
 
 import { COPY } from '@/shared/config';
 
 import type {
-  ActiveWorkspace,
   WorkspaceCreateView,
   WorkspaceListState,
   WorkspaceRow,
-  WorkspaceSelection,
 } from '@/entities/workspace';
 
 /**
@@ -79,10 +78,6 @@ export const WORKSPACES_SCREEN_TEST_IDS = {
   back: 'workspaces-back',
   /** Вход в настройки общей области (E8-S2): переименование, удаление, restore. */
   settings: 'workspace-row-settings-open',
-  /** Бейдж активной области (E8-S6, AC7): виден ровно у неё. */
-  activeBadge: 'workspace-active-badge',
-  /** Действие «сделать активным» (E8-S6, AC6, AC7): только у `READY`-области. */
-  activate: 'workspace-activate',
   /** Сводка участников в строке списка. */
   members: 'workspace-members-summary',
   /** Кнопка меню строки (три точки). */
@@ -111,10 +106,6 @@ export const WORKSPACES_SCREEN_REQUIRED_TEST_IDS = [
   // Вход в настройки общей области (E8-S2, AC9): жизненный цикл живёт на
   // отдельном экране, а не в строке списка.
   'workspace-row-settings-open',
-  // Активный workspace (E8-S6, AC7): видно, что читает список заметок, и есть
-  // чем переключить.
-  'workspace-active-badge',
-  'workspace-activate',
 ] as const;
 
 /**
@@ -156,15 +147,6 @@ export const WORKSPACES_SCREEN_TEXTS = {
    * экран с одними пустыми действиями был бы обещанием, которого нет (AD-10).
    */
   settingsOpen: COPY.workspaces.settingsOpen,
-  /**
-   * Пометка активной области (E8-S6, AC1, AC7).
-   *
-   * Слово, а не цвет и не галочка: активность — состояние чтения, и оно обязано
-   * читаться без визуального сравнения оттенков.
-   */
-  activeBadge: COPY.workspaces.activeBadge,
-  /** Подпись действия «сделать активным» (E8-S6, AC7). */
-  activate: COPY.workspaces.activate,
 } as const;
 
 /** Что именно показывает экран. */
@@ -195,25 +177,15 @@ export interface WorkspacesScreenRow {
   /** Подпись входа в настройки; `null` — входа нет. */
   readonly settingsLabel: string | null;
   /**
-   * Область — активная: именно её строки читает список заметок (E8-S6, AC1).
+   * Область открывается: в ней можно работать (E8-S7, AC1).
    *
-   * Решение приходит из `resolveActiveWorkspace`, а не из сравнения в разметке:
-   * экран не знает ни правила «выбор → PERSONAL → `null`», ни жизненного цикла.
+   * Признак — `lifecycle === 'READY'`, как у остальных «готово»: право писать
+   * (`capabilities.canCreateNotes`) отвечает за создание заметки, а не за
+   * возможность открыть папку. `DELETING`/`TOMBSTONED` открывать некуда — список
+   * заметок там пуст по контракту, и папка, которая заведомо ничего не покажет,
+   * была бы ложным обещанием (AD-38).
    */
-  readonly isActive: boolean;
-  /** `testID` бейджа активной; `null` — область не активна (AC7). */
-  readonly activeBadgeTestID: string | null;
-  /**
-   * Чем станет выбор при нажатии «сделать активным»; `null` — действия нет.
-   *
-   * Готовое описание выбора, а не строка списка: разметка не собирает поля выбора
-   * руками, а хранилище принимает ровно то, что нужно для фильтра и подписи.
-   */
-  readonly activate: WorkspaceSelection | null;
-  /** `testID` действия; `null` — действия не показывается (AC6). */
-  readonly activateTestID: string | null;
-  /** Подпись действия; `null` — действия нет. */
-  readonly activateLabel: string | null;
+  readonly canOpen: boolean;
 }
 
 /** Форма создания в терминах разметки (AC3, AC4, AC5). */
@@ -261,19 +233,12 @@ export interface WorkspacesScreenView {
   readonly create: WorkspacesScreenCreateView;
 }
 
-/** Вход решения: список, форма и активный workspace (E8-S6, AC1, AC6). */
+/** Вход решения: список и форма создания (E8-S1, AC7, AC8). */
 export interface WorkspacesScreenInput {
   readonly list: WorkspaceListState;
   readonly form: WorkspaceCreateView;
   /** Форма создания раскрыта (эфемерное состояние экрана, AD-41). */
   readonly formOpen: boolean;
-  /**
-   * Активный workspace из `resolveActiveWorkspace`; `null` — не определён.
-   *
-   * Экран получает готовый ответ, а не список для повторного решения: вторая
-   * реализация правила «выбор → PERSONAL → `null`» разошлась бы с первой.
-   */
-  readonly active: ActiveWorkspace | null;
 }
 
 /** Подпись вида области для строки. */
@@ -308,23 +273,16 @@ function unsupportedTextOf(field: WorkspaceListState['unsupportedField']): strin
  * Собирает вид экрана (AC7, AC8).
  *
  * Список и форма независимы: `DEGRADED` оставляет список на экране (данные уже
- * прочитаны), но запрещает создание, и это два разных сообщения. Активный
- * workspace не зависит ни от того, ни от другого: он приходит из
- * `resolveActiveWorkspace` и только помечает строку (E8-S6, AC1).
+ * прочитаны), но запрещает создание, и это два разных сообщения. «Активной»
+ * области нет вовсе (E8-S7): строка либо открывает папку, либо не открывает —
+ * и это единственное решение, которое принимается здесь про неё.
  */
 export function workspacesScreenState(
   input: WorkspacesScreenInput,
 ): WorkspacesScreenView {
-  const { list, form, formOpen, active } = input;
-  const activeId = active === null ? null : active.id;
+  const { list, form, formOpen } = input;
 
   const rows: readonly WorkspacesScreenRow[] = list.rows.map((row) => {
-    const isActive = row.id === activeId;
-    // Действие «сделать активным» — ровно там, где в области можно работать:
-    // `canCreateNotes` — единственный предикат «распознана и `READY`» (AC6).
-    // У активной области действия нет: кнопка «выбрать уже выбранное» — шум.
-    const canActivate = !isActive && row.capabilities.canCreateNotes;
-
     return {
       id: row.id,
       name: row.name,
@@ -339,17 +297,9 @@ export function workspacesScreenState(
       settingsTestID:
         row.kind === 'shared' ? WORKSPACES_SCREEN_TEST_IDS.settings : null,
       settingsLabel: row.kind === 'shared' ? WORKSPACES_SCREEN_TEXTS.settingsOpen : null,
-      isActive,
-      activeBadgeTestID: isActive ? WORKSPACES_SCREEN_TEST_IDS.activeBadge : null,
-      activate: canActivate
-        ? {
-            workspaceId: row.id,
-            name: row.name,
-            kind: row.kind === 'personal' ? 'PERSONAL' : 'SHARED',
-          }
-        : null,
-      activateTestID: canActivate ? WORKSPACES_SCREEN_TEST_IDS.activate : null,
-      activateLabel: canActivate ? WORKSPACES_SCREEN_TEXTS.activate : null,
+      // «Готово» — это `lifecycle`, а не право писать: читать папку и создавать
+      // в ней заметку — разные вопросы (E8-S7).
+      canOpen: row.lifecycle === 'READY',
     };
   });
 

@@ -5,14 +5,14 @@
  * Что доказывается одним прогоном, а не шестью отдельными тестами:
  * 1. **Сценарий проходит целиком** — создать область, пригласить двух человек,
  *    принять приглашение вторым пользователем, увидеть область в его списке,
- *    сделать её активной и прочитать её заметки, переименовать, удалить (`202`,
+ *    открыть её папку и прочитать её заметки, переименовать, удалить (`202`,
  *    `DELETING`), пережить сагу и восстановить (`TOMBSTONED` → `200`).
  * 2. **Ни одной строки в outbox и ни одного лишнего запроса.** Каждый запрос ушёл
  *    ровно один раз; смоделированы только «сеть упала → тот же ключ и то же тело»
  *    и `401 → один refresh + одна переигровка»; `409 IDEMPOTENCY_KEY_REUSED`
  *    показан кодом и не повторён (AD-48).
  * 3. **Порядок AD-30 не изменён** — две сессии подряд, ровно один push и один pull
- *    за шаг, и переключение активной области не сбрасывает курсор.
+ *    за шаг, и открытие другой папки не сбрасывает курсор.
  * 4. **Данные не пострадали** — `COUNT(*)` и дайджест всех таблиц сессии совпадают
  *    до/после сценария области, личные заметки те же, `outbox` пуст,
  *    `access_revocations` пуст, барьер не поднимался (AD-32).
@@ -34,17 +34,6 @@ import { resetFenceForTests } from '@/shared/lib/content';
 import { SYNC_SESSION_PHASES, selectPersonalWorkspace } from '@/shared/lib/sync';
 
 import { createNotesList } from '@/entities/note/model/notesListState';
-import {
-  knownWorkspaceCandidates,
-  personalWorkspaceCandidateId,
-  resolveActiveWorkspace,
-  workspaceCandidates,
-} from '@/entities/workspace/model/activeWorkspaceResolve';
-import {
-  getWorkspaceSelection,
-  resetWorkspaceSelection,
-  selectWorkspace,
-} from '@/entities/workspace/model/activeWorkspaceSelection';
 import { createAcceptInvitationController } from '@/entities/workspace/model/useAcceptInvitation';
 import { createWorkspaceCreateController } from '@/entities/workspace/model/useCreateWorkspace';
 import { createWorkspaceListController } from '@/entities/workspace/model/useWorkspaceList';
@@ -55,6 +44,11 @@ import {
   describeWorkspaceSettingsFailure,
   WORKSPACE_SETTINGS_REASONS,
 } from '@/entities/workspace/model/workspaceSettingsState';
+import {
+  folderFromRouteParams,
+  resolveNotesScopeId,
+} from '@/pages/notes-list/model/folderRoute';
+import { resolveNotesFolderBadge } from '@/pages/notes-list/model/screenState';
 
 import {
   API_ORIGIN,
@@ -131,7 +125,6 @@ let scenario: Epic8Scenario | undefined;
 afterEach(async () => {
   await scenario?.close();
   scenario = undefined;
-  resetWorkspaceSelection();
   resetFenceForTests();
 });
 
@@ -481,29 +474,44 @@ async function runScenarioOnce(): Promise<ScenarioNumbers> {
   expect(listCall.headers['Authorization']).toBe(`Bearer ${TOKEN_B}`);
   expect(calls.slice(requestsBeforeList)).toHaveLength(1);
 
-  // --- Шаги 6–7: активная область — выбор, а не «первая подходящая»
-  const candidates = workspaceCandidates(listView.rows);
-  const personalWorkspaceId = personalWorkspaceCandidateId(candidates);
+  // --- Шаги 6–7: папка открывается маршрутом, а не выбором области
+  // (E8-S7): скоуп приходит из пути `/workspace/<id>/notes`, поэтому «первой
+  // подходящей» области не существует по построению. Папка строится из уже
+  // проверенной строки списка теми же чистыми функциями, что и на экране, а не
+  // собирается руками.
+  const sharedRow = listView.rows.find((row) => row.id === SHARED_WORKSPACE_ID);
 
-  expect(personalWorkspaceId).toBe(PERSONAL_ID);
+  expect(sharedRow).toBeDefined();
 
-  // До выбора активна личная область: это состояние по умолчанию (AD-10).
-  selectWorkspace({ workspaceId: SHARED_WORKSPACE_ID, name: RENAMED_NAME, kind: 'SHARED' });
-
-  const active = resolveActiveWorkspace({
-    selection: getWorkspaceSelection()?.workspaceId ?? null,
-    personalWorkspaceId,
-    workspaces: knownWorkspaceCandidates({
-      personalWorkspaceId,
-      selection: getWorkspaceSelection(),
-    }),
+  const folder = folderFromRouteParams({
+    pathname: `/workspace/${sharedRow?.id ?? ''}/notes`,
+    name: sharedRow?.name,
+    kind: sharedRow?.kind === 'personal' ? 'PERSONAL' : 'SHARED',
   });
 
-  expect(active?.id).toBe(SHARED_WORKSPACE_ID);
-  expect(active?.source).toBe('selection');
+  expect(folder?.id).toBe(SHARED_WORKSPACE_ID);
+  expect(folder?.kind).toBe('SHARED');
+
+  const folderScopeId = resolveNotesScopeId({
+    folderId: folder?.id ?? null,
+    personalWorkspaceId: PERSONAL_ID,
+    mode: 'list',
+  });
+
+  expect(folderScopeId).toBe(SHARED_WORKSPACE_ID);
+
+  // Подпись шапки — имя строки списка, а не выдуманное значение.
+  const folderBadge = resolveNotesFolderBadge({
+    directoryName: null,
+    routeName: folder?.name ?? null,
+    kind: folder?.kind ?? null,
+  });
+
+  expect(folderBadge.visible).toBe(true);
+  expect(folderBadge.label).toBe(sharedRow?.name);
 
   const notesInShared = createNotesList(
-    { workspaceId: active?.id ?? '', mode: 'list' },
+    { workspaceId: folderScopeId ?? '', mode: 'list' },
     async () => s.db,
   );
 
@@ -516,12 +524,12 @@ async function runScenarioOnce(): Promise<ScenarioNumbers> {
     notesInShared.dispose();
   }
 
-  // Переключение — фильтр чтения: курсор, очередь и строки не тронуты (AD-24, AD-36).
+  // Смена папки — фильтр чтения: курсор, очередь и строки не тронуты (AD-24, AD-36).
   expect(await s.readCursor()).toEqual(cursorBeforeSwitch);
   expect(await s.countOutbox()).toBe(0);
   expect(await s.countPersonalNotes()).toBe(3);
 
-  // --- Сессия 2: следующий pull идёт с того же курсора, что и до переключения
+  // --- Сессия 2: следующий pull идёт с того же курсора, что и до открытия папки
   s.script(
     pageOf({
       cursor: 'cursor-e8-3',

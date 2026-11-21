@@ -10,13 +10,13 @@ import type { SessionState } from '@/entities/session';
 import type { ActiveWorkspaceStatus } from '@/entities/workspace';
 import { COPY } from '@/shared/config';
 import {
-  NOTES_LIST_ACTIVE_WORKSPACE_TEXTS,
+  NOTES_LIST_FOLDER_TEXTS,
   NOTES_LIST_MIN_SKELETONS,
   NOTES_LIST_RESTART_MESSAGE,
   NOTES_LIST_RESTART_TITLE,
   formatNotesSyncStatus,
   resolveConflictSheet,
-  resolveNotesActiveWorkspace,
+  resolveNotesFolderBadge,
   resolveNotesListFlashItems,
   resolveNotesListScreen,
   resolveRowPress,
@@ -712,54 +712,61 @@ describe('корзина: режим экрана (E6-S8, AC6; AD-46)', () => {
     expect(resolveNotesListScreen({ ...base, listStatus: 'ready' }).kind).toBe('list');
   });
 });
-describe('заголовок активного workspace (E8-S6, AC1, AC7)', () => {
-  it('без активного workspace строки нет: экран покажет своё состояние', () => {
-    expect(resolveNotesActiveWorkspace(null)).toEqual({
+describe('бейдж папки в шапке списка (E8-S7, AC1–AC3)', () => {
+  it('ни имени, ни вида — бейджа нет: подписывать нечего (AC3)', () => {
+    expect(resolveNotesFolderBadge({ directoryName: null, routeName: null, kind: null })).toEqual({
       visible: false,
-      caption: null,
       label: null,
     });
   });
 
-  it('выбранная общая область подписывается своим именем (AC1)', () => {
-    const view = resolveNotesActiveWorkspace({
-      id: '01JSHAREDA0000000000000001',
-      name: 'Дача',
+  it('имя из справочника важнее параметра маршрута (AD-24)', () => {
+    const view = resolveNotesFolderBadge({
+      directoryName: 'Дача у озера',
+      routeName: 'Дача',
       kind: 'SHARED',
-      source: 'selection',
     });
 
     expect(view.visible).toBe(true);
-    expect(view.caption).toBe(NOTES_LIST_ACTIVE_WORKSPACE_TEXTS.caption);
+    expect(view.label).toBe('Дача у озера');
+  });
+
+  it('без справочника подписывает имя из маршрута (холодный переход)', () => {
+    const view = resolveNotesFolderBadge({
+      directoryName: null,
+      routeName: 'Дача',
+      kind: 'SHARED',
+    });
+
+    expect(view.visible).toBe(true);
     expect(view.label).toBe('Дача');
   });
 
-  it('имя личной области, выбранной пользователем, тоже показывается', () => {
-    const view = resolveNotesActiveWorkspace({
-      id: '01JPERSONAL000000000000001',
-      name: 'Мои заметки',
+  it('корень `/` без имени: подпись называет вид (AC1)', () => {
+    const view = resolveNotesFolderBadge({
+      directoryName: null,
+      routeName: null,
       kind: 'PERSONAL',
-      source: 'selection',
     });
 
-    expect(view.label).toBe('Мои заметки');
+    expect(view.visible).toBe(true);
+    expect(view.label).toBe(NOTES_LIST_FOLDER_TEXTS.personal);
   });
 
-  it('неизвестное имя не выдумывается: подпись называет вид (AC7)', () => {
-    const personal = resolveNotesActiveWorkspace({
-      id: '01JPERSONAL000000000000001',
-      name: null,
-      kind: 'PERSONAL',
-      source: 'personal',
-    });
-    const shared = resolveNotesActiveWorkspace({
-      id: '01JSHAREDA0000000000000001',
-      name: null,
+  it('вид общей области тоже подписывается, когда он известен (AC2)', () => {
+    const view = resolveNotesFolderBadge({
+      directoryName: null,
+      routeName: null,
       kind: 'SHARED',
-      source: 'personal',
     });
 
-    expect(personal.label).toBe(NOTES_LIST_ACTIVE_WORKSPACE_TEXTS.personal);
-    expect(shared.label).toBe(NOTES_LIST_ACTIVE_WORKSPACE_TEXTS.shared);
+    expect(view.label).toBe(NOTES_LIST_FOLDER_TEXTS.shared);
+  });
+
+  it('папка без имени и без вида не подписывается наугад (AC3)', () => {
+    // `/workspace/<id>/notes` без `?name=`/`?kind=` и с пустым справочником.
+    expect(resolveNotesFolderBadge({ directoryName: null, routeName: null, kind: null })).toEqual(
+      { visible: false, label: null },
+    );
   });
 });

@@ -31,9 +31,11 @@ import type {
   NotesListStatus,
 } from '@/entities/note';
 import type { SessionState } from '@/entities/session';
-import type { ActiveWorkspace, ActiveWorkspaceStatus } from '@/entities/workspace';
+import type { ActiveWorkspaceStatus } from '@/entities/workspace';
 import { COPY } from '@/shared/config';
 import type { ConflictSheetConflict } from '@/widgets/conflict-sheet';
+
+import type { NotesFolderKind } from './folderRoute';
 
 /**
  * Минимум скелетонов на первой загрузке (AC3).
@@ -353,70 +355,75 @@ export function resolveNotesListFlashItems(
 }
 
 /*
- * Активный workspace на экране списка (E8-S6, AC1, AC7; AD-24, AD-41, AD-50).
+ * Папка на экране списка (AD-24, AD-25, AD-41, AD-50).
  *
  * Решения принимаются здесь, а не в JSX: рендерера в стеке нет, поэтому «что
- * подписать» и «показывать ли строку заголовка» обязаны проверяться без экрана.
- * Порядок состояний `resolveNotesListScreen` этой секцией не трогается: активный
- * workspace — не новое состояние экрана, а данные, которые он показывает поверх
- * уже существующих.
+ * подписать в шапке» обязано проверяться без экрана. Порядок состояний
+ * `resolveNotesListScreen` этой секцией не трогается: подпись папки — не новое
+ * состояние экрана, а данные, которые он показывает поверх существующих.
  */
 
 /**
- * Подписи заголовка активного workspace (AC1, AC7).
+ * Подписи вида папки (AC1, AC2).
  *
- * «Активная область» — название строки, «Личная»/«Общая» — подпись вида, пока имя
- * неизвестно. Имя личной области в SQLite не хранится (AD-25), а отдельного
- * чтения ради подписи на экране заметок нет: пока пользователь не выбрал область
- * в списке, заголовок называет вид, а не выдуманное имя.
+ * Имя папки приходит из справочника имён в SQLite (`useWorkspaceDirectory`,
+ * миграция v8); параметр маршрута — запасной вариант для холодного перехода.
+ * Если известно только вид (корень `/` — личная папка), подпись называет вид, а
+ * не выдуманное имя.
  */
-export const NOTES_LIST_ACTIVE_WORKSPACE_TEXTS = {
-  caption: COPY.notes.activeWorkspaceCaption,
+export const NOTES_LIST_FOLDER_TEXTS = {
   personal: COPY.notes.personal,
   shared: COPY.notes.shared,
 } as const;
 
 /**
- * Что показывает заголовок активного workspace (AC1, AC7).
+ * Что показывает бейдж папки в шапке списка (AC1–AC3).
  *
- * Размеченное объединение, а не три `null`-поля: `visible: false` означает, что
- * рисовать нечего, и в этой ветке подписей нет вовсе — разметка не решает, что
+ * Размеченное объединение, а не два `null`-поля: `visible: false` означает, что
+ * рисовать нечего, и в этой ветке подписи нет вовсе — разметка не решает, что
  * подставить вместо пустой строки.
  */
-export type NotesActiveWorkspaceView =
+export type NotesFolderBadgeView =
   | {
       readonly visible: false;
-      readonly caption: null;
       readonly label: null;
     }
   | {
       readonly visible: true;
-      readonly caption: string;
       readonly label: string;
     };
 
 /**
- * Решает, что подписать в заголовке (AC1, AC7).
+ * Решает, что подписать в шапке (AC1–AC3).
  *
- * `active === null` — workspace не определён: строку не рисуем, экран покажет своё
- * существующее состояние (`notes-list-workspace-missing`, AC8).
+ * Порядок проверок — часть контракта:
+ * 1. имя из справочника → оно: это последнее прочитанное имя папки (AD-24);
+ * 2. иначе имя из параметра маршрута → оно: ссылка и переход из списка умеют
+ *    принести имя до чтения справочника;
+ * 3. иначе вид известен (корень `/` — личная папка) → подпись вида;
+ * 4. иначе бейджа нет: папка маршрута без имени и без вида честно не
+ *    подписывается, а не называется «Общая» наугад (AC3).
  */
-export function resolveNotesActiveWorkspace(
-  active: ActiveWorkspace | null,
-): NotesActiveWorkspaceView {
-  if (active === null) {
-    return { visible: false, caption: null, label: null };
+export function resolveNotesFolderBadge(input: {
+  readonly directoryName: string | null;
+  readonly routeName: string | null;
+  readonly kind: NotesFolderKind | null;
+}): NotesFolderBadgeView {
+  const name = input.directoryName ?? input.routeName;
+
+  if (name !== null) {
+    return { visible: true, label: name };
   }
 
-  return {
-    visible: true,
-    caption: NOTES_LIST_ACTIVE_WORKSPACE_TEXTS.caption,
-    label:
-      active.name ??
-      (active.kind === 'PERSONAL'
-        ? NOTES_LIST_ACTIVE_WORKSPACE_TEXTS.personal
-        : NOTES_LIST_ACTIVE_WORKSPACE_TEXTS.shared),
-  };
+  if (input.kind === 'PERSONAL') {
+    return { visible: true, label: NOTES_LIST_FOLDER_TEXTS.personal };
+  }
+
+  if (input.kind === 'SHARED') {
+    return { visible: true, label: NOTES_LIST_FOLDER_TEXTS.shared };
+  }
+
+  return { visible: false, label: null };
 }
 
 /*

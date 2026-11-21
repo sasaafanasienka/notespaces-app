@@ -1,33 +1,30 @@
 /**
- * Экран рабочых областей: список, создание общей области, роль, активный
- * workspace (E8-S1, E8-S6; AC7, AC8; AD-10, AD-11, AD-37, AD-38, AD-48, AD-50,
- * AD-51).
+ * Экран рабочих областей: список, создание общей области, роль, открытие папки
+ * (E8-S1, E8-S7; AC7, AC8; AD-10, AD-11, AD-37, AD-38, AD-48, AD-50, AD-51).
  *
  * Композиция срезов живёт здесь, потому что только странице разрешено
  * импортировать несколько срезов (AD-50):
  * - `entities/session` даёт состояние сессии и доступ к токену;
  * - `entities/workspace` — список (`useWorkspaceList`), форму создания
- *   (`useCreateWorkspace`), чистую модель ролей (`workspaceCapabilities`), выбор
- *   активной области (`useWorkspaceSelection`) и его резолв
- *   (`resolveActiveWorkspace`);
+ *   (`useCreateWorkspace`) и справочник имён (`useWorkspaceDirectory`);
  * - `shared/ui` — единственная дверь к разметке (AD-52).
  *
  * Что решает страница, а что — модель: видимость строк, пустота, отказ,
- * нераспознанное значение, доступность кнопки «Создать», бейдж активной области и
- * действие «сделать активным» приходят из `workspacesScreenState`. В JSX не
- * остаётся ни одного сравнения `kind`, `role`, `lifecycle` или «активна ли» —
- * иначе `PERSONAL` и `READY` защищались бы в разметке, а не в модели.
+ * нераспознанное значение, доступность кнопки «Создать» и возможность открыть
+ * папку приходят из `workspacesScreenState`. В JSX не остаётся ни одного
+ * сравнения `kind`, `role` или `lifecycle` — иначе `PERSONAL` и `READY`
+ * защищались бы в разметке, а не в модели.
  *
  * Чего здесь нет:
+ * - «активной области» (E8-S7): папка — место, а не режим, поэтому строка
+ *   только открывает маршрут `/workspace/<id>/notes?name=…`, а выбор папки не
+ *   хранится ни в SQLite, ни в модуле;
  * - сети при открытии **списка заметок**: список областей — отдельное
- *   состояние, а не замена активного workspace (AC8), поэтому `workspaceId` и
- *   `revision` списка заметок не трогаются;
+ *   состояние, а не фильтр списка заметок (AC8);
  * - действий над областью: переименование, удаление, восстановление, участники и
  *   приглашения — S2–S5. Для `PERSONAL` их не будет вовсе (AD-10), а здесь нет
  *   ни одного такого `testID` ни для одной области;
  * - кэша: закрыл экран — список забыт, следующий вход спрашивает сервер (AD-51).
- *   Выбор активной области — исключение по природе: это не список, а состояние
- *   процесса, и оно живёт до выхода из сессии (AD-41).
  */
 
 import { useRouter } from 'expo-router';
@@ -36,16 +33,9 @@ import { ScrollView } from 'react-native';
 
 import { sessionAuth, useSession } from '@/entities/session';
 import {
-  personalWorkspaceCandidateId,
-  reconcileWorkspaceSelection,
-  resolveActiveWorkspace,
-  selectWorkspace,
   useCreateWorkspace,
   useWorkspaceDirectory,
   useWorkspaceList,
-  useWorkspaceSelection,
-  workspaceCandidates,
-  type WorkspaceSelection,
 } from '@/entities/workspace';
 import { COPY } from '@/shared/config';
 import {
@@ -73,7 +63,7 @@ import { WorkspaceRowItem } from './WorkspaceRowItem';
 const LOADING_SKELETON_COUNT = 3;
 
 /**
- * Экран списка рабочых областей.
+ * Экран списка рабочих областей.
  *
  * `formOpen` — эфемерное состояние экрана (AD-41): «раскрыта ли форма» не
  * хранится ни в проекции, ни в очереди команд. Список и форма живут в
@@ -85,62 +75,11 @@ export function WorkspacesPage() {
 
   const list = useWorkspaceList({ auth: sessionAuth });
   const create = useCreateWorkspace({ auth: sessionAuth, sessionState: session.state });
-  const selection = useWorkspaceSelection();
   const directory = useWorkspaceDirectory();
 
   const [formOpen, setFormOpen] = useState(false);
 
-  /**
-   * Активный workspace (E8-S6, AC1, AC3).
-   *
-   * Личный id берётся из уже прочитанного списка: `useActiveWorkspace` здесь не
-   * монтируется, потому что он запустил бы полный проход проекции при открытии
-   * списка областей. Правило «ровно одна `PERSONAL` с `READY`» живёт в
-   * `personalWorkspaceCandidateId`, а сам резолв — в чистых функциях среза.
-   */
-  const candidates = useMemo(() => workspaceCandidates(list.rows), [list.rows]);
-  const personalWorkspaceId = useMemo(
-    () => personalWorkspaceCandidateId(candidates),
-    [candidates],
-  );
-  const selectedId = selection === null ? null : selection.workspaceId;
-  const active = useMemo(
-    () =>
-      resolveActiveWorkspace({
-        selection: selectedId,
-        personalWorkspaceId,
-        workspaces: candidates,
-      }),
-    [selectedId, personalWorkspaceId, candidates],
-  );
-
-  const view = workspacesScreenState({ list, form: create, formOpen, active });
-
-  /**
-   * Снятие мёртвого выбора (E8-S6, AC3).
-   *
-   * Решает тот же резолвер, применяет хранилище, а условие — авторитетность
-   * списка: после `loading`/`error`/`unsupported` о доступности области не
-   * известно ничего, и стирать по ним выбор значило бы терять его при каждом
-   * открытии экрана. `ready`/`empty` — полный прочитанный ответ сервера.
-   */
-  const listPhase = list.phase;
-  useEffect(() => {
-    if (listPhase !== 'ready' && listPhase !== 'empty') {
-      return;
-    }
-
-    reconcileWorkspaceSelection({
-      selection: selectedId,
-      personalWorkspaceId,
-      workspaces: candidates,
-    });
-  }, [listPhase, selectedId, personalWorkspaceId, candidates]);
-
-  /** Выбор активной области — единственное действие строки (E8-S6, AC1). */
-  const activate = useCallback((target: WorkspaceSelection) => {
-    selectWorkspace(target);
-  }, []);
+  const view = workspacesScreenState({ list, form: create, formOpen });
 
   /**
    * Успешное чтение списка обновляет справочник имён (миграция v8).
@@ -165,21 +104,23 @@ export function WorkspacesPage() {
   }, [rowsToRemember, rememberRows]);
 
   /**
-   * Открытие области: выбор (если она ещё не активна) и возврат к заметкам.
-   * Активную область не переписываем — иначе каждое нажатие дергало бы
-   * подписчиков выбора без изменения ответа.
+   * Открытие папки: маршрут с идентификатором, именем и видом области (E8-S7, AC1).
+   *
+   * Папка — место, а не режим: нажатие ничего не запоминает, а ведёт на
+   * `/workspace/<id>/notes?name=…&kind=…`. Имя и вид едут параметрами как
+   * подсказка на первый кадр: источник подписи — справочник имён в SQLite (v8),
+   * а параметр позволяет показать шапку раньше его чтения и работает для ссылки.
    */
   const openWorkspace = useCallback(
     (row: WorkspacesScreenRow) => {
-      if (!row.isActive) {
-        selectWorkspace({
+      router.push({
+        pathname: '/workspace/[workspaceId]/notes',
+        params: {
           workspaceId: row.id,
           name: row.name,
           kind: row.kind === 'personal' ? 'PERSONAL' : 'SHARED',
-        });
-      }
-
-      router.push('/');
+        },
+      });
     },
     [router],
   );
@@ -365,7 +306,6 @@ export function WorkspacesPage() {
                   auth={sessionAuth}
                   bordered={index < view.rows.length - 1}
                   onOpen={openWorkspace}
-                  onActivate={activate}
                   onOpenSettings={(workspaceId) => {
                     router.push(`/workspace/${workspaceId}`);
                   }}

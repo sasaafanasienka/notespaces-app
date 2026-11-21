@@ -50,6 +50,14 @@ export type AppTabBarProps = {
   /** Пункты меню «+»: что именно создать. */
   readonly createOptions: readonly AppTabBarItem[];
   readonly onCreate: (key: string) => void;
+  /**
+   * Показывать ли кнопку создания (E8-S7, AC5).
+   *
+   * `false` — на экране, где создавать некуда (корзина): кнопка не «мертвеет», а
+   * отсутствует вовсе, потому что подсказка «нажми и ничего не будет» хуже, чем
+   * её отсутствие. По умолчанию показывается: экраны без корзины её не прячут.
+   */
+  readonly showCreate?: boolean;
   readonly trashActive: boolean;
   readonly onTrash: () => void;
   /** Пункты бургера: синхронизация, настройки области и т. п. */
@@ -134,6 +142,7 @@ export function AppTabBar({
   onWorkspaces,
   createOptions,
   onCreate,
+  showCreate = true,
   trashActive,
   onTrash,
   menu,
@@ -206,15 +215,17 @@ export function AppTabBar({
           </Box>
         </BlurView>
 
-        <Pressable
-          onPress={() => setOpen('create')}
-          className="aspect-square items-center justify-center rounded-2xl bg-accent"
-          testID={testIDs?.create ?? 'app-tab-bar-create'}
-          accessibilityRole="button"
-          accessibilityLabel={COPY.common.create}
-        >
-          <Icon name="add" size={28} tone="on-accent" />
-        </Pressable>
+        {showCreate ? (
+          <Pressable
+            onPress={() => setOpen('create')}
+            className="aspect-square items-center justify-center rounded-2xl bg-accent"
+            testID={testIDs?.create ?? 'app-tab-bar-create'}
+            accessibilityRole="button"
+            accessibilityLabel={COPY.common.create}
+          >
+            <Icon name="add" size={28} tone="on-accent" />
+          </Pressable>
+        ) : null}
       </Box>
 
       <Modal

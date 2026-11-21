@@ -8,7 +8,6 @@ import {
 import { COPY } from "@/shared/config";
 import {
 	ActionIcon,
-	Badge,
 	Box,
 	ListRow,
 	Popover,
@@ -23,30 +22,31 @@ import {
 } from "../model/workspacesScreenState";
 
 /**
- * Строка списка областей (E8-S6, AC6, AC7).
+ * Строка списка областей (E8-S7, AC1).
  *
  * Почему компонент, а не разметка в `map`. Строке нужны два независимых
  * состояния: открытое меню и сводка участников (свой `GET` на общую область).
  * Хук нельзя вызвать в цикле, поэтому строка — компонент.
  *
- * Почему нажатие на текст открывает область, а три точки стоят рядом, а не
+ * Почему нажатие на текст открывает папку, а три точки стоят рядом, а не
  * внутри. Вложенные `Pressable` на Android отдают нажатие и внешнему: тап по
- * меню выбирал область и уводил на заметки. Поэтому кнопка меню — сосед
+ * меню открывал область и уводил на заметки. Поэтому кнопка меню — сосед
  * `Pressable` в одной строке, а не его потомок.
  *
- * Почему поповер, а не модальный лист. Действий два, и они принадлежат строке:
+ * Почему поповер, а не модальный лист. Действие одно и оно принадлежит строке:
  * меню должно появляться у самой кнопки, а не внизу экрана. `Popover` сам
  * решает, открыться вниз или вверх, если снизу не хватает места или там таб-бар.
  * `reservedBottom` — из `useAppBottomInset` (overlay-бар).
+ *
+ * Чего здесь нет: бейджа «активная» и пункта «сделать активной» (E8-S7). Папка —
+ * место, в которое зашли маршрутом, а не режим процесса, поэтому строка ничего
+ * не выбирает и не помечает: она открывает `/workspace/<id>/notes?name=…`.
  */
 export type WorkspaceRowItemProps = {
 	readonly row: WorkspacesScreenRow;
 	readonly currentUserId: string | null;
 	readonly auth: WorkspaceSessionAuth;
 	readonly onOpen: (row: WorkspacesScreenRow) => void;
-	readonly onActivate: (
-		target: NonNullable<WorkspacesScreenRow["activate"]>,
-	) => void;
 	readonly onOpenSettings: (workspaceId: string) => void;
 	/** У последнего элемента списка дивайдер не рисуем. */
 	readonly bordered?: boolean;
@@ -64,7 +64,6 @@ export function WorkspaceRowItem({
 	currentUserId,
 	auth,
 	onOpen,
-	onActivate,
 	onOpenSettings,
 	bordered = true,
 }: WorkspaceRowItemProps) {
@@ -81,20 +80,10 @@ export function WorkspaceRowItem({
 		currentUserId,
 	});
 
-	const activate = row.activate;
-	const canOpen = activate !== null || row.isActive;
+	// Открывать есть что только там, где в области можно работать: решение
+	// пришло из модели строки, а не из `lifecycle` в разметке (AD-38).
+	const canOpen = row.canOpen;
 	const items: MenuItem[] = [];
-
-	if (activate !== null) {
-		items.push({
-			key: "activate",
-			label: row.activateLabel ?? COPY.workspaces.activate,
-			testID: row.activateTestID ?? undefined,
-			onPress: () => {
-				onActivate(activate);
-			},
-		});
-	}
 
 	if (row.settingsTestID !== null) {
 		items.push({
@@ -122,7 +111,7 @@ export function WorkspaceRowItem({
 					className="flex-1"
 					accessibilityRole="button"
 					accessibilityLabel={`${COPY.workspaces.openA11y}: ${row.name}`}
-					accessibilityState={{ disabled: !canOpen, selected: row.isActive }}
+					accessibilityState={{ disabled: !canOpen }}
 				>
 					<Box gap="xs">
 						<Text variant="subtitle">{row.name}</Text>
@@ -136,17 +125,6 @@ export function WorkspaceRowItem({
 								{membersText}
 							</Text>
 						)}
-
-						{row.isActive ? (
-							<Box className="flex-row">
-								<Badge
-									tone="accent"
-									testID={row.activeBadgeTestID ?? undefined}
-								>
-									{COPY.workspaces.activeBadge}
-								</Badge>
-							</Box>
-						) : null}
 					</Box>
 				</Pressable>
 

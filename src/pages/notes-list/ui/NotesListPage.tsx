@@ -22,13 +22,7 @@ import {
   type NotesListMode,
 } from '@/entities/note';
 import { SessionNotice, sessionAuth, useSession } from '@/entities/session';
-import {
-  knownWorkspaceCandidates,
-  resolveActiveWorkspace,
-  useActiveWorkspace,
-  useWorkspaceDirectory,
-  useWorkspaceSelection,
-} from '@/entities/workspace';
+import { useActiveWorkspace, useWorkspaceDirectory } from '@/entities/workspace';
 import { DeleteNoteButton, RestoreNoteButton, trashItemView } from '@/features/delete-note';
 import { COPY } from '@/shared/config';
 import {
@@ -46,11 +40,16 @@ import {
 import { ConflictSheet } from '@/widgets/conflict-sheet';
 
 import {
+  resolveNotesScopeId,
+  resolveNotesWorkspaceStatus,
+  type NotesFolder,
+} from '../model/folderRoute';
+import {
   NOTES_LIST_RESTART_MESSAGE,
   NOTES_LIST_RESTART_TITLE,
   formatNotesSyncStatus,
   resolveConflictSheet,
-  resolveNotesActiveWorkspace,
+  resolveNotesFolderBadge,
   resolveNotesListFlashItems,
   resolveNotesListScreen,
   resolveRowPress,
@@ -80,16 +79,18 @@ import { NotesListError } from './NotesListError';
  * сессии. Экран рисуется из SQLite (AD-24), поэтому корзина в `DEGRADED` — не
  * ошибка, а данные с баннером.
  *
- * Активный workspace (E8-S6) — фильтр этого чтения: страница получает его из
- * `resolveActiveWorkspace` и передаёт его `workspace_id` в `useNotesList`,
- * `useNoteContentPrefetch` и создание заметки. Переключение не сбрасывает ни
- * курсор, ни очередь, ни строки: чистка сессии и сброс движка проекции здесь не
- * вызываются вовсе (AD-24, AD-37).
+ * Скоуп этого чтения — папка маршрута (E8-S7): `/` читает личную папку из
+ * проекции, `/workspace/<id>/notes?name=…` — ту, что назвал маршрут, корзина не
+ * читает папку вовсе. Страница получает папку пропсом `folder` и передаёт её
+ * `workspace_id` в `useNotesList` и `useNoteContentPrefetch`; создания заметки
+ * здесь нет — «+» живёт в нижнем баре и берёт папку из того же маршрута. Смена
+ * папки ничего не сбрасывает: ни курсор, ни очередь, ни строки — чистка сессии и
+ * сброс движка проекции здесь не вызываются вовсе (AD-24, AD-37).
  *
  * Состояния (E6-S8, AC6) решает чистое ядро `model/screenState.ts`, а не JSX:
  * `trash-empty` — состояние, а не ошибка, а `testID`-контракт
- * (`notes-trash-open`, `notes-trash-list`, `note-restore`, `notes-trash-empty`)
- * проверяется статическим стражем.
+ * (`notes-trash-open`, `notes-trash-list`, `note-restore`, `notes-trash-empty`,
+ * `notes-folder`, `notes-folder-label`) проверяется статическим стражем.
  */
 
 /** Сколько скелетонов висит в хвосте, пока читается следующая страница. */
@@ -109,8 +110,8 @@ if (
  * как называется её кнопка, а второй словарь идентификаторов разошёлся бы с тем,
  * что проверяет `src/test/__tests__/notesListBoundary.test.ts`.
  */
-const NOTES_ACTIVE_WORKSPACE_TEST_ID = 'notes-active-workspace';
-const NOTES_ACTIVE_WORKSPACE_LABEL_TEST_ID = 'notes-active-workspace-label';
+const NOTES_FOLDER_TEST_ID = 'notes-folder';
+const NOTES_FOLDER_LABEL_TEST_ID = 'notes-folder-label';
 const NOTES_TRASH_LIST_TEST_ID = 'notes-trash-list';
 const NOTES_TRASH_EMPTY_TEST_ID = 'notes-trash-empty';
 const NOTE_RESTORE_TEST_ID = 'note-restore';
@@ -154,9 +155,15 @@ export type NotesListPageProps = {
    * layout и ведёт на маршрут.
    */
   readonly initialMode?: NotesListMode;
+  /**
+   * Папка маршрута (E8-S7). `undefined` — корень `/`, то есть личная папка из
+   * проекции. Папка не хранится ни в SQLite, ни в модуле как «выбор»: перезапуск
+   * процесса не должен «вспоминать», где пользователь был (AD-24, AD-41).
+   */
+  readonly folder?: NotesFolder;
 };
 
-export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {}) {
+export function NotesListPage({ initialMode = 'list', folder }: NotesListPageProps = {}) {
   const session = useSession();
   const router = useRouter();
 
@@ -169,43 +176,41 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
   });
 
   /**
-   * Активный workspace — выбор пользователя, а не следствие резолва (E8-S6, AC1,
-   * AC3, AC5).
+   * Режим экрана (E6-S8, AC6; E8-S7, AC5).
    *
-   * Кандидаты — то, что экран действительно знает без второго онлайн-чтения:
-   * личная область из проекции и сделанный в этом процессе выбор. Правило
-   * «выбор → PERSONAL → `null`» живёт в `resolveActiveWorkspace`; страница не
-   * решает его повторно и никогда не берёт «первую из списка».
-   *
-   * Переключение — фильтр чтения: здесь меняется только `workspaceId`, который
-   * получает `useNotesList`, поэтому ни курсор, ни очередь, ни строки не трогаются
-   * (AD-24, AD-37).
+   * `list`/`trash` — два маршрута одного экрана. Режим нужен до первого чтения
+   * строк: корзина папку не читает вовсе, и от этого зависит и `workspaceId`, и
+   * подпись в шапке.
    */
-  const selection = useWorkspaceSelection();
-  const active = useMemo(
-    () =>
-      resolveActiveWorkspace({
-        selection: selection === null ? null : selection.workspaceId,
-        personalWorkspaceId: workspace.workspaceId,
-        workspaces: knownWorkspaceCandidates({
-          personalWorkspaceId: workspace.workspaceId,
-          selection,
-        }),
-      }),
-    [selection, workspace.workspaceId],
-  );
-  const activeWorkspaceId = active === null ? null : active.id;
-  const activeHeader = useMemo(() => resolveNotesActiveWorkspace(active), [active]);
+  const [mode] = useState<NotesListMode>(initialMode);
 
   /**
-   * Состояние резолва workspace для экрана (E8-S6, AC8).
+   * Скоуп чтения — папка маршрута, а не «активная область» (E8-S7, AC1–AC5).
    *
-   * `workspace-missing` означает «workspace не определён», а не «ничего не
-   * выбрано»: если активный workspace известен, он определён, даже когда личный
-   * не резолвится (например, `WORKSPACE_AMBIGUOUS` при явно выбранной общей
-   * области — выбирать тогда есть что).
+   * Правило живёт в `model/folderRoute.ts`, потому что рендерера в стеке нет:
+   * «папка маршрута → личная папка → `null`» и «корзина папку не читает» обязаны
+   * проверяться на входах и выходах чистой функции. Страница не берёт «первую из
+   * списка»: списка областей у неё нет вовсе.
    */
-  const workspaceStatus = active === null ? workspace.status : 'ready';
+  const folderId = folder?.id ?? null;
+  const scopeWorkspaceId = resolveNotesScopeId({
+    folderId,
+    personalWorkspaceId: workspace.workspaceId,
+    mode,
+  });
+
+  /**
+   * Состояние резолва workspace для экрана (E8-S7, AC1, AC4).
+   *
+   * Папка маршрута известна по построению — `ready`, даже когда личная папка не
+   * резолвится. Корень `/` остаётся единственным местом, где `missing`/`error`
+   * проекции ещё показываются. Правило живёт в `model/folderRoute.ts`: решения
+   * не принимаются в разметке.
+   */
+  const workspaceStatus = resolveNotesWorkspaceStatus({
+    folderId,
+    status: workspace.status,
+  });
 
   /**
    * Снимок синхронизации и открытый лист конфликта (E6-S6, AC5–AC7; E6-S7, AC3).
@@ -225,29 +230,45 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
   const [openEntityId, setOpenEntityId] = useState<string | null>(null);
 
   /**
-   * Режим экрана и локальная ревизия (E6-S8, AC6).
+   * Локальная ревизия (E6-S8, AC6).
    *
-   * Режим — `list`/`trash`: корзина читается из той же SQLite, поэтому сеть её не
-   * ломает. Локальная ревизия растёт после каждого действия пользователя:
-   * постановка команды не меняет проекцию, и без неё строка не появилась бы или
-   * не исчезла бы до следующего pull.
+   * Растёт после каждого действия пользователя: постановка команды не меняет
+   * проекцию, и без неё строка не появилась бы или не исчезла бы до следующего
+   * pull.
    */
-  const [mode] = useState<NotesListMode>(initialMode);
   const [localRevision, setLocalRevision] = useState(0);
 
   /**
-   * Справочник имён папок для строки корзины (миграция v8).
+   * Справочник имён папок (миграция v8).
    *
    * Корзина одна на устройство: её строки приходят из разных областей, а
    * «Восстановить» возвращает заметку именно в свою папку — поэтому имя папки
    * обязано быть видно рядом с типом. Имена читаются из локальной таблицы, а не
-   * из `GET /workspaces` (AD-36): корзина рисуется офлайн, и сетевой запрос на
-   * её отрисовку не нужен. `enabled` — только в корзине: обычный список имён не
-   * показывает и платить чтением на каждый рост версии не должен.
+   * из `GET /workspaces` (AD-36): экран рисуется офлайн.
+   *
+   * С E8-S7 справочник нужен и обычному списку: шапка папки подписывается именем
+   * из него, иначе холодный старт на `/workspace/<id>/notes` показывал бы бейдж
+   * без подписи, хотя имя уже лежит на диске. Корень `/` имён не показывает, но
+   * чтение одно и то же — платить отдельным режимом незачем.
    */
   const directory = useWorkspaceDirectory({
-    enabled: initialMode === 'trash',
+    enabled: initialMode === 'trash' || folder !== undefined,
     revision: workspace.revision + localRevision + syncStatus.runs,
+  });
+
+  /**
+   * Что подписать в шапке (E8-S7, AC2, AC3).
+   *
+   * Порядок источников: справочник имён из SQLite (v8) → параметр маршрута →
+   * вид папки. Справочник — основной: он переживает холодный старт и перезапуск,
+   * а `?name=` приходит из ссылки и служит подсказкой до его чтения. У корня `/`
+   * параметра нет, и подпись называет вид — «Личная».
+   */
+  const homeFolderKind = workspace.workspaceId === null ? null : 'PERSONAL';
+  const folderBadge = resolveNotesFolderBadge({
+    directoryName: folder === undefined ? null : (directory.names.get(folder.id) ?? null),
+    routeName: folder?.name ?? null,
+    kind: folder === undefined ? homeFolderKind : folder.kind,
   });
 
   const bumpLocalRevision = useCallback(() => {
@@ -355,9 +376,9 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
 
   const { rows, drafts, status, hasMore, loadingMore, error, failureKind, loadMore, retry } =
     useNotesList({
-      // Корзина читает `TOMBSTONED` всех папок: область ей не нужна, и ждать её
-      // резолва экран больше не обязан (E6-S8, AC6).
-      workspaceId: mode === 'trash' ? null : activeWorkspaceId,
+      // Корзина читает `TOMBSTONED` всех папок: папка ей не нужна, и ждать её
+      // резолва экран больше не обязан (E6-S8, AC6; E8-S7, AC5).
+      workspaceId: scopeWorkspaceId,
       mode,
       // Рост версии проекции перезапускает чтение: после входа и после pull
       // строки появляются уже после того, как список прочитал пустую базу, а
@@ -468,9 +489,9 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
   // корзине префетча нет вовсе: `TOMBSTONED` не показывается в обычном списке и
   // не попадает в его окно (E6-S8, AC7). Локальный hydrate идёт и в DEGRADED.
   const prefetch = useNoteContentPrefetch(prefetchSeedIds, {
-    // Корзина не привязана к области: префетчу там нечего делать, а окно
-    // строится только для списка (E6-S8, AC7).
-    workspaceId: mode === 'trash' ? null : activeWorkspaceId,
+    // Корзина не привязана к папке: префетчу там нечего делать, а окно
+    // строится только для списка (E6-S8, AC7; E8-S7, AC5).
+    workspaceId: scopeWorkspaceId,
     auth: sessionAuth,
     enabled: session.state === 'AUTHENTICATED' && mode === 'list',
     revision: workspace.revision,
@@ -702,15 +723,15 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
   return (
     <Screen testID="notes-list-screen">
       <Box padding="md" gap="sm">
-        {/* Шапка workspace+sync — только у списка. В корзине сверху только
-            заголовок: корзина общая для всех папок, и подписывать её активной
-            областью значило бы обещать фильтр, которого нет. */}
+        {/* Шапка папки и синхронизации — только у списка. В корзине сверху
+            только заголовок: корзина общая для всех папок, и подписывать её
+            папкой значило бы обещать фильтр, которого нет. */}
         {inTrash ? null : (
           <Box className="flex-row items-center justify-between">
-            {activeHeader.visible ? (
-              <Box testID={NOTES_ACTIVE_WORKSPACE_TEST_ID}>
-                <Badge testID={NOTES_ACTIVE_WORKSPACE_LABEL_TEST_ID}>
-                  {activeHeader.label}
+            {folderBadge.visible ? (
+              <Box testID={NOTES_FOLDER_TEST_ID}>
+                <Badge testID={NOTES_FOLDER_LABEL_TEST_ID}>
+                  {folderBadge.label}
                 </Badge>
               </Box>
             ) : (

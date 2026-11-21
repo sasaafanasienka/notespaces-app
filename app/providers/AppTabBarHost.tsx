@@ -1,18 +1,14 @@
 import { usePathname, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { syncNow } from '@/entities/note';
 import { sessionAuth, useSession } from '@/entities/session';
-import {
-  knownWorkspaceCandidates,
-  resolveActiveWorkspace,
-  useActiveWorkspace,
-  useWorkspaceSelection,
-} from '@/entities/workspace';
+import { useActiveWorkspace } from '@/entities/workspace';
 import { createAppCreateNoteController } from '@/features/create-note';
 import { SignOutButton } from '@/features/auth';
+import { resolveBarFolderId, resolveCreateFolderId, showsCreateAction } from '@/pages/notes-list';
 import { COPY } from '@/shared/config';
 import { Box, Text, useReportAppBottomInset } from '@/shared/ui';
 import { AppTabBar } from '@/widgets/app-tab-bar';
@@ -51,30 +47,39 @@ export function AppTabBarHost() {
     sessionEpoch: session.epoch,
     auth: sessionAuth,
   });
-  const selection = useWorkspaceSelection();
-  // То же правило выбора, что у страницы списка: выбор → PERSONAL → null.
-  const active = useMemo(
-    () =>
-      resolveActiveWorkspace({
-        selection: selection === null ? null : selection.workspaceId,
-        personalWorkspaceId: workspace.workspaceId,
-        workspaces: knownWorkspaceCandidates({
-          personalWorkspaceId: workspace.workspaceId,
-          selection,
-        }),
-      }),
-    [selection, workspace.workspaceId],
-  );
-  const activeWorkspaceId = active === null ? null : active.id;
+
+  /**
+   * Папки текущего экрана — из пути (E8-S7, AC4, AC5).
+   *
+   * Бар не хранит состояние, и идентификатор берётся одним способом — из
+   * `usePathname`: параметры ссылки подделываются, а второй источник разошёлся бы
+   * с маршрутом.
+   *
+   * Папок две, и это разные вопросы:
+   * - `barFolderId` — чьи настройки открывает меню: `/workspace/<id>…` — эта
+   *   папка, `/` — личная, остальное — ничего;
+   * - `createFolderId` — где создаётся заметка: `/workspace/<id>/notes` — эта
+   *   папка, настройки области её не дают (там возможен `DELETING`/`TOMBSTONED`),
+   *   а на любом другом экране создание идёт в личную папку, а не в мёртвую
+   *   кнопку.
+   */
+  const barFolderId = resolveBarFolderId({
+    pathname,
+    personalWorkspaceId: workspace.workspaceId,
+  });
+  const createFolderId = resolveCreateFolderId({
+    pathname,
+    personalWorkspaceId: workspace.workspaceId,
+  });
 
   const [createError, setCreateError] = useState<string | null>(null);
 
   const createNote = useCallback(async () => {
-    if (activeWorkspaceId === null) return;
+    if (createFolderId === null) return;
 
     setCreateError(null);
 
-    const controller = createAppCreateNoteController({ workspaceId: activeWorkspaceId });
+    const controller = createAppCreateNoteController({ workspaceId: createFolderId });
 
     try {
       const created = await controller.run();
@@ -89,7 +94,7 @@ export function AppTabBarHost() {
     } finally {
       controller.dispose();
     }
-  }, [activeWorkspaceId, router]);
+  }, [createFolderId, router]);
 
   const visible = !(session.restoring || session.needsSignIn);
 
@@ -132,6 +137,9 @@ export function AppTabBarHost() {
             label: COPY.notes.newNote,
             hint: COPY.notes.textHint,
             icon: 'document-text-outline',
+            // Личная папка ещё не найдена (резолв/`missing`): создавать некуда,
+            // и пункт честно недоступен, а не молчит после нажатия.
+            disabled: createFolderId === null,
           },
           {
             key: 'checklist',
@@ -141,9 +149,14 @@ export function AppTabBarHost() {
             disabled: true,
           },
         ]}
-        onCreate={() => {
+        // Ключ разбирается здесь: бар отдаёт то, что выбрал пользователь, а
+        // поддерживается пока один вид заметки — текстовая.
+        onCreate={(key) => {
+          if (key !== 'note') return;
+
           void createNote();
         }}
+        showCreate={showsCreateAction(pathname)}
         trashActive={inTrash}
         onTrash={() => router.push(inTrash ? '/' : '/trash')}
         menu={[
@@ -159,13 +172,13 @@ export function AppTabBarHost() {
             key: 'settings',
             label: COPY.notes.workspaceSettings,
             icon: 'settings-outline',
-            disabled: activeWorkspaceId === null,
+            disabled: barFolderId === null,
             onPress: () => {
-              if (activeWorkspaceId === null) return;
+              if (barFolderId === null) return;
 
               router.push({
                 pathname: '/workspace/[workspaceId]',
-                params: { workspaceId: activeWorkspaceId },
+                params: { workspaceId: barFolderId },
               });
             },
           },

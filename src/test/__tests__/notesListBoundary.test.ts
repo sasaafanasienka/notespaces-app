@@ -67,8 +67,8 @@ function projectPath(file: string): string {
   return relative(PROJECT_ROOT, file).replaceAll('\\', '/');
 }
 
-describe('разметка корзины (AC6)', () => {
-  it('объявляет четыре контрактных testID в странице', () => {
+describe('разметка корзины и шапки папки (AC6; E8-S7, AC2)', () => {
+  it('объявляет контрактные testID в странице', () => {
     const page = read(NOTES_LIST_PAGE);
     const host = read(APP_TAB_BAR_HOST);
 
@@ -76,6 +76,18 @@ describe('разметка корзины (AC6)', () => {
     // layout-хосте, а список, восстановление и пустое состояние — на странице.
     for (const testID of ['notes-trash-list', 'note-restore', 'notes-trash-empty']) {
       expect(page).toContain(testID);
+    }
+
+    // Бейдж папки — часть разметки списка (E8-S7): шапка подписана именем из
+    // маршрута или видом папки, и это тот же `testID`-контракт.
+    for (const testID of ['notes-folder', 'notes-folder-label']) {
+      expect(page).toContain(`'${testID}'`);
+    }
+
+    // Старых идентификаторов «активной области» нет: их возврат не должен
+    // проходить молча мимо стража (E8-S7).
+    for (const oldTestID of ['notes-active-workspace', 'notes-active-workspace-label']) {
+      expect(page).not.toContain(oldTestID);
     }
 
     expect(host).toContain('notes-trash-open');
