@@ -5,6 +5,11 @@ import { Modal, Pressable, View } from 'react-native';
 import { COPY } from '@/shared/config';
 import { Box, Icon, Text, useAppBlurTarget, type IconName } from '@/shared/ui';
 
+import {
+  type CreateOption,
+  type CreateOptionKey,
+} from '../model/createOptions';
+
 /**
  * AppTabBar — нижний таб-бар приложения (AD-50: виджет, не страница).
  *
@@ -47,9 +52,14 @@ export type AppTabBarProps = {
   readonly canGoBack: boolean;
   readonly onBack: () => void;
   readonly onWorkspaces: () => void;
-  /** Пункты меню «+»: что именно создать. */
-  readonly createOptions: readonly AppTabBarItem[];
-  readonly onCreate: (key: string) => void;
+  /**
+   * Пункты меню «+»: что именно создать.
+   *
+   * Тип пунктов — модель, а не общий `AppTabBarItem`: ключ пункта объявлен
+   * объединением, поэтому бар не может отдать хосту ключ, которого тот не знает.
+   */
+  readonly createOptions: readonly CreateOption[];
+  readonly onCreate: (key: CreateOptionKey) => void;
   /**
    * Показывать ли кнопку создания (E8-S7, AC5).
    *
@@ -154,20 +164,20 @@ export function AppTabBar({
 
   const close = useCallback(() => setOpen(null), []);
 
-  const items = open === 'create' ? createOptions : menu;
-
-  const choose = useCallback(
-    (item: AppTabBarItem) => {
+  const chooseCreate = useCallback(
+    (item: CreateOption) => {
       setOpen(null);
-      if (item.disabled === true) return;
-      if (open === 'create') {
-        onCreate(item.key);
-        return;
-      }
-      item.onPress?.();
+      if (item.disabled) return;
+      onCreate(item.key);
     },
-    [onCreate, open],
+    [onCreate],
   );
+
+  const chooseMenu = useCallback((item: AppTabBarItem) => {
+    setOpen(null);
+    if (item.disabled === true) return;
+    item.onPress?.();
+  }, []);
 
   return (
     <>
@@ -253,14 +263,25 @@ export function AppTabBar({
             testID={open === 'create' ? testIDs?.createMenu : testIDs?.burgerMenu}
           >
             <Box className="gap-1 bg-surface-glass p-2">
-              {items.map((item) => (
-                <MenuRow
-                  key={item.key}
-                  item={item}
-                  onPress={() => choose(item)}
-                  testID={item.key}
-                />
-              ))}
+              {/* Два вида пунктов — два типа ключей: «создать» отдаёт ключ модели,
+                  бургер — своё действие. Общий `item.key` смешал бы их. */}
+              {open === 'create'
+                ? createOptions.map((item) => (
+                    <MenuRow
+                      key={item.key}
+                      item={item}
+                      onPress={() => chooseCreate(item)}
+                      testID={item.key}
+                    />
+                  ))
+                : menu.map((item) => (
+                    <MenuRow
+                      key={item.key}
+                      item={item}
+                      onPress={() => chooseMenu(item)}
+                      testID={item.key}
+                    />
+                  ))}
 
               {open === 'burger' && menuFooter !== undefined ? (
                 <Box className="mt-1 gap-1 border-t border-border pt-2">{menuFooter}</Box>

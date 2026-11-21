@@ -163,7 +163,9 @@ describe('разметка экрана (AC5)', () => {
     const page = read(NOTE_VIEW_PAGE);
 
     expect(page).toContain('note-schedule-open');
-    expect(page).toContain("pathname: '/note/[noteId]/schedule'");
+    // Адрес берётся из реестра маршрутов (`shared/config`), а не литералом:
+    // литерал пережил бы переименование файла маршрута.
+    expect(page).toContain('pathname: NOTE_SCHEDULE_ROUTE');
   });
 });
 

@@ -24,7 +24,7 @@ import {
 import { SessionNotice, sessionAuth, useSession } from '@/entities/session';
 import { usePersonalWorkspace, useWorkspaceDirectory } from '@/entities/workspace';
 import { DeleteNoteButton, RestoreNoteButton, trashItemView } from '@/features/delete-note';
-import { COPY } from '@/shared/config';
+import { COPY, NOTE_ROUTE, ROUTES } from '@/shared/config';
 import {
   AppBottomPadded,
   Badge,
@@ -59,7 +59,7 @@ import {
   toConflictSheetConflict,
   type NotesListFlashItem,
 } from '../model/screenState';
-import { folderName, resolveNoteRowLabel } from '../model/workspaceLabel';
+import { folderName, resolveNoteRowBadge } from '../model/workspaceLabel';
 import { NotesListEmpty } from './NotesListEmpty';
 import { NotesListError } from './NotesListError';
 
@@ -432,7 +432,7 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
         return;
       }
 
-      router.push({ pathname: '/note/[noteId]', params: { noteId } });
+      router.push({ pathname: NOTE_ROUTE, params: { noteId } });
     },
     [router, states.states],
   );
@@ -622,7 +622,7 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
           onPress={mode === 'trash' ? undefined : openNote}
           hideSync={mode === 'trash'}
           metaCaption={trashMeta}
-          workspaceLabel={resolveNoteRowLabel({
+          workspaceBadge={resolveNoteRowBadge({
             mode,
             workspaceId: item.note.workspaceId,
             folders: directory.folders,
@@ -855,14 +855,14 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
                     label: COPY.notes.folderUnavailableBack,
                     testID: NOTES_FOLDER_UNAVAILABLE_BACK_TEST_ID,
                     onPress: () => {
-                      router.replace('/workspaces');
+                      router.replace(ROUTES.workspaces);
                     },
                   },
                   {
                     label: COPY.notes.folderUnavailableTrash,
                     testID: NOTES_FOLDER_UNAVAILABLE_TRASH_TEST_ID,
                     onPress: () => {
-                      router.replace('/trash');
+                      router.replace(ROUTES.trash);
                     },
                   },
                 ]}

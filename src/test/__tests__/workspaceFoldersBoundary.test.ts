@@ -205,8 +205,8 @@ describe('недоступная папка и подпись для незря�
   it('действия уходят через replace: системный «назад» не возвращает на мёртвый экран', () => {
     const page = pageCode();
 
-    expect(page).toContain("router.replace('/workspaces')");
-    expect(page).toContain("router.replace('/trash')");
+    expect(page).toContain('router.replace(ROUTES.workspaces)');
+    expect(page).toContain('router.replace(ROUTES.trash)');
     // Действия идут пропсом действия, а не слотом повтора: у состояния
     // `canRetry: false` кнопка «Повторить» обещала бы несуществующий повтор.
     expect(page).toContain('actions={[');
@@ -231,7 +231,16 @@ describe('недоступная папка и подпись для незря�
 
     expect(host).toContain('resolveCreateFolderAvailability(');
     expect(host).toContain('isNotesFolderPath(pathname)');
-    expect(host).toContain('disabled: !createFolder.canCreate');
+    // «Какие пункты создания доступны» решает модель виджета, а не хост: в
+    // разметке остаётся передача данных, и правило проверяется без рендера.
+    expect(host).toContain('resolveCreateOptions({');
+    // Видимость «+» — производное от пунктов, а не второе поле ответа.
+    expect(host).toContain('showsCreateButton(createOptions)');
+    expect(host).not.toContain('createOptions.visible');
+    // Обработчик объявлен по каждому ключу модели: третий пункт не появится
+    // молча, потому что `Record<CreateOptionKey, …>` не даст его пропустить.
+    expect(host).toContain('Record<CreateOptionKey, () => void>');
+    expect(host).toContain('createCommands[key]()');
     // Справочник импортируется из публичного API страницы, а не из её модели:
     // второе разбирание маршрута в `app` дало бы второй словарь путей (AD-50).
     const statement = importsOf(host).find((entry) =>
@@ -241,3 +250,49 @@ describe('недоступная папка и подпись для незря�
     expect(statement?.from).toBe('@/pages/notes-list');
   });
 });
+
+/*
+ * Бейдж папки строки (AC3): решение модели, а не разметки.
+ *
+ * Рендерера нет, поэтому доказывается тем, что видно по исходникам: страница
+ * зовёт `resolveNoteRowBadge`, строка рисует готовые пропсы и не собирает
+ * подпись сама. Реверт к прежней форме (строка сама обрезает имя) роняет тест.
+ */
+describe('бейдж папки строки собирается моделью', () => {
+  const ROW = 'src/entities/note/ui/NoteListRow.tsx';
+
+  function pageCode(): string {
+    return stripComments(readFileSync(join(PROJECT_ROOT, NOTES_LIST_PAGE), 'utf8'));
+  }
+
+  it('страница передаёт строке готовые пропсы бейджа', () => {
+    expect(pageCode()).toContain('workspaceBadge={resolveNoteRowBadge({');
+  });
+
+  it('строка рисует пропсы и не решает про имя, иконку или подпись', () => {
+    const row = stripComments(readFileSync(join(PROJECT_ROOT, ROW), 'utf8'));
+
+    for (const reference of [
+      'workspaceBadge.visible',
+      'workspaceBadge.label',
+      'workspaceBadge.icon',
+      'workspaceBadge.accessibilityLabel',
+    ]) {
+      expect(row, reference).toContain(reference);
+    }
+
+    // Ни обрезки, ни сборки подписи, ни литерала иконки: это дело модели.
+    expect(row).not.toContain('workspaceLabel');
+    expect(row).not.toContain("folder-outline");
+    expect(row).not.toContain('folderA11y');
+    expect(row).not.toContain('slice(');
+  });
+
+  it('страж не вакуумен: строка существует и действительно читается', () => {
+    const raw = readFileSync(join(PROJECT_ROOT, ROW), 'utf8');
+
+    expect(raw).toContain('NoteListRow');
+    expect(raw).not.toBe(stripComments(raw));
+  });
+});
+

@@ -16,6 +16,7 @@
 import { COPY } from '@/shared/config';
 import type { NoteProjection, NoteTypeValue } from '@/shared/lib/storage';
 import type { EntitySyncState } from '@/shared/lib/sync';
+import type { IconName } from '@/shared/ui';
 
 /** Подпись неизвестного типа: значение enum, которого сборка не знает (AD-38). */
 const UNKNOWN_TYPE_LABEL = COPY.notes.unknownType;
@@ -377,3 +378,27 @@ export function resolveNoteListContentState(
 
   return resolveNoteRowContentState({ unavailable: false, hasSnapshot: input.hasKey });
 }
+
+/**
+ * Готовые пропсы бейджа папки в строке списка (AC3).
+ *
+ * Бейдж рисуется по данным, а не по решению, принятому в разметке: «есть ли
+ * подпись», «каким текстом» и «что прочтёт скринридер» — ответы модели строки,
+ * поэтому у компонента нет ни обрезки, ни сборки подписи. Тип объявлен в срезе
+ * строки, а решение принимает страница: `entities` не имеет права знать
+ * `pages` (AD-50).
+ */
+export type NoteRowWorkspaceBadge =
+  | { readonly visible: false }
+  | {
+      readonly visible: true;
+      /** Подпись бейджа: имя, обрезанное по ширине метки. */
+      readonly label: string;
+      /** Подпись для скринридера: полное имя, а не обрезанное. */
+      readonly accessibilityLabel: string;
+      /** Иконка вида метки: папка отличается от типа заметки. */
+      readonly icon: IconName;
+    };
+
+/** Бейджа нет: строке нечего подписывать (обычный список, папка не в справочнике). */
+export const HIDDEN_NOTE_ROW_BADGE: NoteRowWorkspaceBadge = { visible: false };

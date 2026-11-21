@@ -37,6 +37,20 @@ export {
 } from './env';
 export { PROTOCOL_LIMITS, type ProtocolLimitName } from './realtime';
 export {
+  FOLDER_NOTES_ROUTE,
+  FOLDER_SETTINGS_ROUTE,
+  NOTE_ROUTE,
+  NOTE_SCHEDULE_ROUTE,
+  ROUTES,
+  folderIdFromPath,
+  folderNotesTarget,
+  isFolderId,
+  isFolderNotesPath,
+  routePathname,
+  type FolderKindParam,
+  type FolderNotesTargetInput,
+} from './routes';
+export {
   REALTIME_BACKOFF_INITIAL_MS,
   REALTIME_BACKOFF_MAX_MS,
   REALTIME_CLOCK_SKEW_MS,

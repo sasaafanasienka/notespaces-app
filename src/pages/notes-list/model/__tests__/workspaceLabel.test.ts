@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
+import { COPY } from '@/shared/config';
 import type { WorkspaceFolder, WorkspaceFolders } from '@/entities/workspace';
 
-import { folderLabel, folderName, resolveNoteRowLabel } from '../workspaceLabel';
+import {
+  FOLDER_BADGE_LABEL_MAX_LENGTH,
+  FOLDER_NAME_MAX_LENGTH,
+  folderLabel,
+  folderName,
+  resolveNoteRowBadge,
+  resolveNoteRowLabel,
+  truncateLabel,
+} from '../workspaceLabel';
 
 /**
  * Подпись папки: два ответа одной карты (миграция v8, AD-24).
@@ -100,5 +109,120 @@ describe('folderName: шапка экрана называет папку нез
     expect(folderName(folder('  Работа  '))).toBe('Работа');
     expect(folderName(folder('   '))).toBeNull();
     expect(folderName(undefined)).toBeNull();
+  });
+});
+
+/*
+ * Пределы подписи (LONG_NAME, AC3).
+ *
+ * Два числа и один помощник: имя ограничено контрактом (120), подпись бейджа —
+ * шириной метки (24). Связь закреплена тестом, чтобы «подпись» не оказалась
+ * внезапно длиннее имени и не совпала с ним.
+ */
+describe('пределы подписи', () => {
+  it('подпись бейджа короче имени: метка живёт в ряду, а имя — в справочнике', () => {
+    expect(FOLDER_BADGE_LABEL_MAX_LENGTH).toBeLessThan(FOLDER_NAME_MAX_LENGTH);
+  });
+
+  it('предел бейджа не больше половины имени: иначе ряд ломался бы так же', () => {
+    expect(FOLDER_BADGE_LABEL_MAX_LENGTH * 2).toBeLessThanOrEqual(FOLDER_NAME_MAX_LENGTH);
+  });
+});
+
+describe('truncateLabel: обрезка по кодовым точкам', () => {
+  it('короткое имя не меняется', () => {
+    expect(truncateLabel('Дача', 24)).toBe('Дача');
+    expect(truncateLabel('я'.repeat(24), 24)).toBe('я'.repeat(24));
+  });
+
+  it('длинное имя обрезается многоточием в пределах лимита', () => {
+    const label = truncateLabel('Очень длинное имя папки, которое не помещается', 24);
+
+    expect(Array.from(label)).toHaveLength(24);
+    expect(label.endsWith('…')).toBe(true);
+    expect(label.startsWith('Очень длинное имя папки')).toBe(true);
+  });
+
+  it('эмодзи на границе обрезки не разрезается: режем по кодовым точкам', () => {
+    // Двадцать три знака до эмодзи: обрезка по единицам UTF-16 разрезала бы пару
+    // и оставила в подписи половину символа.
+    const label = truncateLabel(`${'я'.repeat(22)}😀${'я'.repeat(5)}`, 24);
+
+    expect(Array.from(label)).toHaveLength(24);
+    expect(label).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(label).not.toMatch(/(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    expect(Array.from(label)[22]).toBe('😀');
+    expect(label.endsWith('…')).toBe(true);
+  });
+
+  it('предел в один знак отдаёт только многоточие', () => {
+    expect(truncateLabel('Дача', 1)).toBe('…');
+  });
+});
+
+/*
+ * Бейдж строки (AC3, E8-S7): единственный владелец решения.
+ *
+ * Проверяется то, что видно пользователю и скринридеру: имя, обрезка, иконка и
+ * полная подпись для незрячих. Компонент строки этих решений не принимает.
+ */
+describe('resolveNoteRowBadge: пропсы бейджа папки', () => {
+  it('trash + папка READY → видимый бейдж с обрезанной подписью и иконкой папки', () => {
+    expect(
+      resolveNoteRowBadge({ mode: 'trash', workspaceId: 'ws-work', folders: FOLDERS }),
+    ).toEqual({
+      visible: true,
+      label: 'Работа',
+      accessibilityLabel: COPY.notes.folderA11y('Работа'),
+      icon: 'folder-outline',
+    });
+  });
+
+  it('длинное имя обрезается в подписи, а скринридер читает полное', () => {
+    const long = 'Очень длинное имя папки, которое не помещается в бейдж';
+    const badge = resolveNoteRowBadge({
+      mode: 'trash',
+      workspaceId: 'ws-long',
+      folders: folders([['ws-long', folder(long)]]),
+    });
+
+    expect(badge.visible).toBe(true);
+
+    if (!badge.visible) return;
+
+    expect(Array.from(badge.label).length).toBeLessThanOrEqual(FOLDER_BADGE_LABEL_MAX_LENGTH);
+    expect(badge.label).not.toBe(long);
+    // Многоточие — про ширину, а не про смысл: вслух читается полное имя.
+    expect(badge.accessibilityLabel).toBe(COPY.notes.folderA11y(long));
+    expect(badge.label).not.toContain('…'.repeat(2));
+  });
+
+  it('обычный список и неизвестная папка — бейджа нет', () => {
+    expect(
+      resolveNoteRowBadge({ mode: 'list', workspaceId: 'ws-work', folders: FOLDERS }),
+    ).toEqual({ visible: false });
+    expect(
+      resolveNoteRowBadge({ mode: 'trash', workspaceId: 'ws-unknown', folders: FOLDERS }),
+    ).toEqual({ visible: false });
+  });
+
+  it('удалённая папка бейджа не получает: имя обещало бы `Restore`', () => {
+    expect(
+      resolveNoteRowBadge({
+        mode: 'trash',
+        workspaceId: 'ws-gone',
+        folders: folders([['ws-gone', folder('Архив', 'TOMBSTONED')]]),
+      }),
+    ).toEqual({ visible: false });
+  });
+
+  it('пустое имя не даёт видимого бейджа: пустая пилюля — дыра в вёрстке', () => {
+    expect(
+      resolveNoteRowBadge({
+        mode: 'trash',
+        workspaceId: 'ws-blank',
+        folders: folders([['ws-blank', folder('   ')]]),
+      }),
+    ).toEqual({ visible: false });
   });
 });

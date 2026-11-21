@@ -31,9 +31,11 @@ import {
 } from '@/shared/ui';
 
 import {
+  HIDDEN_NOTE_ROW_BADGE,
   formatNoteRow,
   formatNoteType,
   type NoteRowContentState,
+  type NoteRowWorkspaceBadge,
 } from '../model/noteRowFormat';
 import type { NoteSyncState } from '../model/useNoteSyncState';
 
@@ -57,10 +59,12 @@ import type { NoteSyncState } from '../model/useNoteSyncState';
  * владелец `menuOpen`, а не страница.
  *
  * В корзине страница даёт `metaCaption` (срок purge) в ряду с бейджем типа; sync
- * там не показывают. Имя папки приходит пропом `workspaceLabel` из справочника
+ * там не показывают. Бейдж папки приходит пропсом `workspaceBadge` из справочника
  * имён (`entities/workspace`): в корзине у строки два бейджа — тип и папка.
- * Папки нет в справочнике — бейджа нет (пустая строка не рисуется): выдуманное
- * имя обещало бы то, чего приложение ещё не знает.
+ * Готовит его страница: подпись уже обрезана по ширине метки, иконка называет вид
+ * метки, а подпись для скринридера собрана из полного имени. Папки нет в
+ * справочнике — `visible: false`, и бейджа нет: выдуманное имя обещало бы то,
+ * чего приложение ещё не знает.
  *
  * `exiting` — optimistic delete: сначала opacity → 0, затем height → 0, потом
  * `onExitComplete` (перечитать список). Без этого FlashList просто выкинул бы
@@ -87,12 +91,13 @@ export type NoteListRowProps = {
   /** Подпись после бейджей в том же ряду (срок до purge). */
   readonly metaCaption?: string | null;
   /**
-   * Имя папки строки из справочника папок (корзина).
+   * Готовые пропсы бейджа папки: подпись, её ширина и подпись для скринридера.
    *
-   * `undefined`/`null`/пустая строка — бейджа папки нет: справочник её не знает
-   * (холодный старт офлайн), папка больше не `READY` или подпись здесь не нужна.
+   * Решение принято страницей (`resolveNoteRowBadge`), а не этой разметкой:
+   * строка не обрезает имя и не решает, есть ли бейдж. `visible: false` —
+   * обычный список или папки нет в справочнике.
    */
-  readonly workspaceLabel?: string | null;
+  readonly workspaceBadge?: NoteRowWorkspaceBadge;
   /** Скрыть sync-notice (корзина). */
   readonly hideSync?: boolean;
   /** Нижний дивайдер; у последнего элемента списка — `false`. */
@@ -127,7 +132,7 @@ export const NoteListRow = memo(function NoteListRow({
   sync,
   menu,
   metaCaption = null,
-  workspaceLabel = null,
+  workspaceBadge = HIDDEN_NOTE_ROW_BADGE,
   hideSync = false,
   bordered = true,
   exiting = false,
@@ -241,9 +246,15 @@ export const NoteListRow = memo(function NoteListRow({
 
               <Box className="flex-row flex-wrap items-center" gap="sm">
                 <Badge testID="note-row-type">{formatNoteType(note.type)}</Badge>
-                {workspaceLabel === null ? null : (
-                  <Badge testID="note-row-workspace">{workspaceLabel}</Badge>
-                )}
+                {workspaceBadge.visible ? (
+                  <Badge
+                    testID="note-row-workspace"
+                    icon={workspaceBadge.icon}
+                    accessibilityLabel={workspaceBadge.accessibilityLabel}
+                  >
+                    {workspaceBadge.label}
+                  </Badge>
+                ) : null}
                 {metaCaption === null || metaCaption === '' ? null : (
                   <Text variant="hint" tone="muted" testID="note-row-meta">
                     {metaCaption}

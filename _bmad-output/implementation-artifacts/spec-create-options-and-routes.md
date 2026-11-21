@@ -2,9 +2,10 @@
 title: 'Мелочи, которые видит пользователь: бейдж папки, меню создания и реестр маршрутов'
 type: 'refactor'
 created: '2026-11-21'
-status: 'draft'
+status: 'done'
 route: 'dispatch'
 review_loop_iteration: 0
+baseline_commit: '65b9d7a41f85f5a780e95084f8004d3c38e041e1'
 ---
 
 <frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
@@ -52,12 +53,12 @@ review_loop_iteration: 0
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `src/shared/config/routes.ts` — реестр путей и разбор — один источник для бара, страницы и маршрута.
-- [ ] `src/pages/notes-list/model/folderRoute.ts`, `app/providers/AppTabBarHost.tsx`, `src/pages/workspaces/ui/WorkspacesPage.tsx` — звать реестр — литералы уходят из трёх мест.
-- [ ] `src/widgets/app-tab-bar/model/createOptions.ts` — чистая функция пунктов создания — «доступно/нет» проверяется без рендера.
-- [ ] `app/providers/AppTabBarHost.tsx` — разметка без решений — хост только передаёт данные.
-- [ ] `src/entities/note/ui/NoteListRow.tsx` — иконка и обрезка бейджа папки — строка не ломается длинным именем.
-- [ ] Тесты — матрица: папка есть/нет, длинное имя, сборка и разбор пути.
+- [x] `src/shared/config/routes.ts` — реестр путей и разбор — один источник для бара, страницы и маршрута.
+- [x] `src/pages/notes-list/model/folderRoute.ts`, `app/providers/AppTabBarHost.tsx`, `src/pages/workspaces/ui/WorkspacesPage.tsx` — звать реестр — литералы уходят из трёх мест.
+- [x] `src/widgets/app-tab-bar/model/createOptions.ts` — чистая функция пунктов создания — «доступно/нет» проверяется без рендера.
+- [x] `app/providers/AppTabBarHost.tsx` — разметка без решений — хост только передаёт данные.
+- [x] `src/entities/note/ui/NoteListRow.tsx` — иконка и обрезка бейджа папки — строка не ломается длинным именем.
+- [x] Тесты — матрица: папка есть/нет, длинное имя, сборка и разбор пути.
 
 **Acceptance Criteria:**
 - Given папка задана, when меню создания открыто, then «Заметка» доступна; given папки нет, then кнопки создания нет.
@@ -71,6 +72,23 @@ review_loop_iteration: 0
 ## Spec Change Log
 
 ## Review Triage Log
+
+| Находка | Вердикт | Что установлено |
+|---|---|---|
+| `folderIdFromPath('/workspace/notes')` возвращал `'notes'`, а приёмка требует `null`; тест подменял вход двойным слешем (blind 1) | high | **patch**: форма идентификатора проверяется (Ulid, 26 символов Crockford), фикстуры переведены на Ulid-подобные id |
+| `routePathname('/trash/')` не срезал хвостовой слеш — «+» появлялся в корзине (blind 2) | high | **patch**: хвостовой слеш нормализуется, кейсы `/trash/` и `/workspace/<id>/notes/` добавлены |
+| Реестр не был единственным строителем адреса: `ROUTES.folderNotes` не звал продовый код, страница собирала адрес шаблоном, `kind` в билдер не влезал (blind 4; verification-gap, other) | medium | **patch**: один `folderNotesTarget({id,name,kind})` → `{ pathname, params }`, неиспользуемый строковый вариант удалён; навигации заметки и расписания тоже в реестре |
+| Экран приёма приглашения пушил литерал `'/workspaces'` (verification-gap 2) | medium | **patch**: через `ROUTES.workspaces` + утверждение в `invitationBoundary.test.ts` |
+| Страж «литералы не расползаются» был слеп к шаблонным строкам и к `'/workspaces'`, а `collectSources` вопреки докстрингу сканировал тесты (blind 3; verification-gap 3) | medium | **patch**: сканируются места навигации (`router.push/replace/navigate`, `pathname:`), бэктики учтены, тесты исключены, добавлены самопроверки стража |
+| Тест «шаблоны совпадают с каталогом `app/workspace`» не читал каталог (verification-gap 4) | medium | **patch**: `existsSync` на семь объявленных маршрутов |
+| Обрезка резала UTF-16 и могла разрезать суррогатную пару; правило «пустое имя → null» оказалось в двух местах (blind 7, 9) | medium | **patch**: владелец один (`pages/notes-list/model/workspaceLabel.ts`), резка по кодовым точкам, кейс с эмодзи, связь пределов 24 и 120 записана |
+| Подпись для скринридера собиралась из обрезанного текста — читалось многоточие (blind 10; verification-gap, other) | medium | **patch**: в подпись идёт полное имя |
+| Решение о бейдже строки жило в разметке и не проверялось (verification-gap 1) | medium | **patch**: `resolveNoteRowBadge` рядом с `resolveNoteRowLabel`, строка только рисует пропсы; страж запрещает строке собирать подпись самой (AD-50: функция живёт в `pages`, зовёт её страница) |
+| `visible` дублировал `items.length > 0` и допускал недостижимое состояние; ключ пункта был `string` (blind 12) | low | **patch**: производный `showsCreateButton`, объединение ключей и исчерпывающая обработка в хосте |
+| Тон иконки бейджа выводился тернарником мимо карт тонов, размер — голым числом (blind 13) | low | **patch**: карта тонов и токен размера |
+| «+» теперь исчезает вместо недоступного пункта, в том числе пока личная папка резолвится (blind 11) | low | **defer**: так требует матрица спеки («пунктов нет, кнопка не рисуется»), но кратковременное появление кнопки после холодного старта стоит пересмотреть вместе с состоянием загрузки папки |
+| Проверка «литералы не расползаются» остаётся текстовой и держится за форму вызовов (blind 14) | low | **defer**: надёжный вариант — правило линтера по AST, это отдельная работа |
+| Уборка: `showsCreateAction` в публичном API, дублирующие матрицы, устаревший литерал в `scheduleBoundary` (blind 15) | low | **patch**: `showsCreateAction` убран из API, матрица сокращена до сверки с реестром, литерал обновлён |
 
 ## Design Notes
 

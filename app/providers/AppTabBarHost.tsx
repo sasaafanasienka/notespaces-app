@@ -12,11 +12,21 @@ import {
   isNotesFolderPath,
   resolveBarFolderId,
   resolveCreateFolderAvailability,
-  showsCreateAction,
 } from '@/pages/notes-list';
-import { COPY } from '@/shared/config';
+import {
+  COPY,
+  FOLDER_SETTINGS_ROUTE,
+  NOTE_ROUTE,
+  ROUTES,
+  routePathname,
+} from '@/shared/config';
 import { Box, Text, useReportAppBottomInset } from '@/shared/ui';
-import { AppTabBar } from '@/widgets/app-tab-bar';
+import {
+  AppTabBar,
+  resolveCreateOptions,
+  showsCreateButton,
+  type CreateOptionKey,
+} from '@/widgets/app-tab-bar';
 
 /**
  * Глобальный нижний бар (AD-50: `app` — слой композиции).
@@ -103,6 +113,19 @@ export function AppTabBarHost() {
   });
   const { canCreate: canCreateNote, folderId: createFolderId } = createFolder;
 
+  /**
+   * Пункты меню создания (AC1, AC5).
+   *
+   * Решение живёт в модели виджета (`resolveCreateOptions`) и проверяется без
+   * рендера: бар только передаёт данные. Пустой список и означает «кнопки нет» —
+   * отдельного признака видимости нет, поэтому «кнопка есть, а пунктов нет»
+   * невозможно.
+   */
+  const createOptions = resolveCreateOptions({
+    folderId: createFolder.folderId,
+    canCreate: createFolder.canCreate,
+  });
+
   const [createError, setCreateError] = useState<string | null>(null);
 
   const createNote = useCallback(async () => {
@@ -120,7 +143,7 @@ export function AppTabBarHost() {
       } else {
         // Сразу в редактор: заметка создана для того, чтобы в ней писать, а не
         // чтобы найти её в списке. Список обновится при возврате (фокус).
-        router.push({ pathname: '/note/[noteId]', params: { noteId: created } });
+        router.push({ pathname: NOTE_ROUTE, params: { noteId: created } });
       }
     } finally {
       controller.dispose();
@@ -137,7 +160,23 @@ export function AppTabBarHost() {
 
   if (!visible) return null;
 
-  const inTrash = pathname === '/trash';
+  /**
+   * Что делает каждый пункт меню создания (AC1, AC5).
+   *
+   * `Record` по объединению ключей, а не `switch` со `string`: третий пункт,
+   * добавленный в модель, не скомпилируется без обработчика здесь — молча
+   * ничего не делающий пункт не появится.
+   */
+  const createCommands: Readonly<Record<CreateOptionKey, () => void>> = {
+    note: () => {
+      void createNote();
+    },
+    // Второй вид заметки объявлен в меню недоступным (AD-38): обработчика нет,
+    // и это сказано здесь, а не пропущено молча.
+    checklist: () => {},
+  };
+
+  const inTrash = routePathname(pathname) === ROUTES.trash;
 
   return (
     <View
@@ -161,35 +200,16 @@ export function AppTabBarHost() {
         onBack={() => {
           if (router.canGoBack()) router.back();
         }}
-        onWorkspaces={() => router.push('/workspaces')}
-        createOptions={[
-          {
-            key: 'note',
-            label: COPY.notes.newNote,
-            hint: COPY.notes.textHint,
-            icon: 'document-text-outline',
-            // Папки нет или она недоступна: создавать некуда, и пункт честно
-            // недоступен, а не молчит после нажатия (AC1, AC5).
-            disabled: !createFolder.canCreate,
-          },
-          {
-            key: 'checklist',
-            label: COPY.notes.checklistHint,
-            hint: COPY.notes.soon,
-            icon: 'checkbox-outline',
-            disabled: true,
-          },
-        ]}
-        // Ключ разбирается здесь: бар отдаёт то, что выбрал пользователь, а
-        // поддерживается пока один вид заметки — текстовая.
+        onWorkspaces={() => router.push(ROUTES.workspaces)}
+        createOptions={createOptions}
+        // Ключ приходит из модели, и обработчик объявлен на каждый ключ: бар
+        // отдаёт выбор пользователя, хост не разбирает строки.
         onCreate={(key) => {
-          if (key !== 'note') return;
-
-          void createNote();
+          createCommands[key]();
         }}
-        showCreate={showsCreateAction(pathname)}
+        showCreate={showsCreateButton(createOptions)}
         trashActive={inTrash}
-        onTrash={() => router.push(inTrash ? '/' : '/trash')}
+        onTrash={() => router.push(inTrash ? ROUTES.notes : ROUTES.trash)}
         menu={[
           {
             key: 'sync',
@@ -208,7 +228,7 @@ export function AppTabBarHost() {
               if (barFolderId === null) return;
 
               router.push({
-                pathname: '/workspace/[workspaceId]',
+                pathname: FOLDER_SETTINGS_ROUTE,
                 params: { workspaceId: barFolderId },
               });
             },

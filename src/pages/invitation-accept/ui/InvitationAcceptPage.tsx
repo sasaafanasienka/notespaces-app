@@ -24,7 +24,7 @@ import { ScrollView } from 'react-native';
 
 import { sessionAuth, useSession } from '@/entities/session';
 import { invitationLinkNotice, useAcceptInvitation } from '@/entities/workspace';
-import { COPY } from '@/shared/config';
+import { COPY, ROUTES } from '@/shared/config';
 import { Box, Button, Input, Screen, Text, useAppScrollPaddingBottom } from '@/shared/ui';
 
 import {
@@ -109,9 +109,10 @@ export function InvitationAcceptPage({
   });
 
   const openWorkspaces = useCallback(() => {
-    // Список областей — экран E8-S1. Активный workspace здесь не переключается:
+    // Список областей — экран E8-S1, адрес берётся из реестра маршрутов: строка
+    // пути не повторяется на экране. Активный workspace здесь не переключается:
     // это E8-S6, и приём не имеет права менять выбор пользователя.
-    router.push('/workspaces');
+    router.push(ROUTES.workspaces);
   }, [router]);
 
   const scrollBottomPad = useAppScrollPaddingBottom();

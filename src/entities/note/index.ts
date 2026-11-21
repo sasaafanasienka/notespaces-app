@@ -53,6 +53,7 @@ export type { NotesListResult, UseNotesListOptions } from './model/types';
 export type { NotesListFailureKind, NotesListMode, NotesListStatus } from './model/types';
 export { NOTES_PAGE_SIZE } from './model/types';
 export {
+  HIDDEN_NOTE_ROW_BADGE,
   NOTE_ROW_CONTENT_NOTICES,
   NOTE_ROW_SYNC_NOTICES,
   formatNoteContentNotice,
@@ -66,6 +67,7 @@ export type {
   NoteRowContentState,
   NoteRowSyncNotice,
   NoteRowView,
+  NoteRowWorkspaceBadge,
   ResolveNoteRowContentStateInput,
 } from './model/noteRowFormat';
 /*

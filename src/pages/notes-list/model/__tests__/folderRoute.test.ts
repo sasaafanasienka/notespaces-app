@@ -9,8 +9,9 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { ROUTES } from '@/shared/config';
+
 import {
-  FOLDER_NAME_MAX_LENGTH,
   folderFromRouteParams,
   folderKindFromDirectory,
   isNotesFolderPath,
@@ -23,11 +24,16 @@ import {
   resolveScreenFolderState,
   routeParamValue,
   showsCreateAction,
-  workspaceIdFromPath,
 } from '../folderRoute';
+import { FOLDER_NAME_MAX_LENGTH } from '../workspaceLabel';
 
-const PERSONAL = '01JPERSONAL000000000000001';
-const SHARED = '01JSHAREDA0000000000000001';
+/*
+ * Идентификаторы — формы Ulid из контракта: разбор пути проверяет её, поэтому
+ * фикстура с `ws-…` превратила бы папочный маршрут в «не папку».
+ */
+const PERSONAL = '01J8E8PERS0000000000000001';
+const SHARED = '01J8E8SHAR0000000000000002';
+const DYING = '01J8E8G0NE0000000000000003';
 const NOTES_PATH = `/workspace/${SHARED}/notes`;
 
 describe('параметр маршрута (AD-25)', () => {
@@ -52,18 +58,12 @@ describe('параметр маршрута (AD-25)', () => {
   });
 });
 
-describe('путь → идентификатор папки (AC1, AC2)', () => {
-  it('берётся динамический сегмент `/workspace/<id>…`', () => {
-    expect(workspaceIdFromPath(NOTES_PATH)).toBe(SHARED);
-    expect(workspaceIdFromPath(`/workspace/${SHARED}`)).toBe(SHARED);
-  });
-
-  it('непапочные пути и пустой сегмент — `null`', () => {
-    for (const pathname of ['/', '/trash', '/workspaces', `/note/${SHARED}`, '/workspace/', '/workspace//notes']) {
-      expect(workspaceIdFromPath(pathname), pathname).toBeNull();
-    }
-  });
-});
+/*
+ * Разбор «путь → идентификатор папки» переехал в реестр маршрутов
+ * (`shared/config/routes.ts`) и проверяется там же: у бара, страницы и маршрута
+ * один словарь путей (AD-50). Здесь остаются правила экрана — какие маршруты
+ * считаются папочными и что из этого следует.
+ */
 
 describe('папка маршрута из пути и параметров (AC1–AC3)', () => {
   it('идентификатор — из пути, имя и вид — из параметров', () => {
@@ -112,7 +112,7 @@ describe('папка маршрута из пути и параметров (AC1
 
   it('непапочный путь папки не даёт', () => {
     expect(folderFromRouteParams({ pathname: '/', name: 'Дача' })).toBeNull();
-    expect(folderFromRouteParams({ pathname: '/trash', name: 'Дача' })).toBeNull();
+    expect(folderFromRouteParams({ pathname: ROUTES.trash, name: 'Дача' })).toBeNull();
   });
 });
 
@@ -186,7 +186,7 @@ describe('папка нижнего бара (AC4–AC6)', () => {
   });
 
   it('вне папки настроек области нет', () => {
-    for (const pathname of ['/trash', '/workspaces', `/note/${SHARED}`]) {
+    for (const pathname of [ROUTES.trash, '/workspaces', `/note/${SHARED}`]) {
       expect(
         resolveBarFolderId({ pathname, personalWorkspaceId: PERSONAL }),
         pathname,
@@ -228,7 +228,9 @@ describe('папка создания заметки (AC4, AC5)', () => {
   });
 
   it('CREATE_IN_TRASH: на `/trash` создания нет вовсе', () => {
-    expect(showsCreateAction('/trash')).toBe(false);
+    expect(showsCreateAction(ROUTES.trash)).toBe(false);
+    // Хвостовой слеш — тот же экран: без нормализации «+» появился бы в корзине.
+    expect(showsCreateAction(`${ROUTES.trash}/`)).toBe(false);
   });
 
   it('на остальных экранах создание показывается', () => {
@@ -419,7 +421,7 @@ describe('состояние папки для экрана (AC1, AC2)', () => {
  */
 describe('доступность создания заметки (AC4, AC5)', () => {
   const folders = new Map([
-    ['ws-dying', { lifecycle: 'DELETING' }],
+    [DYING, { lifecycle: 'DELETING' }],
     [PERSONAL, { lifecycle: 'READY' }],
   ]);
 
@@ -437,12 +439,12 @@ describe('доступность создания заметки (AC4, AC5)', ()
 
   it('на экране заметок удаляемой папки создания нет', () => {
     const view = resolveCreateFolderAvailability({
-      pathname: `/workspace/ws-dying/notes`,
+      pathname: `/workspace/${DYING}/notes`,
       personalWorkspaceId: PERSONAL,
       folders,
     });
 
-    expect(view.folderId).toBe('ws-dying');
+    expect(view.folderId).toBe(DYING);
     expect(view.folderState).toBe('gone');
     expect(view.canCreate).toBe(false);
   });
@@ -461,7 +463,7 @@ describe('доступность создания заметки (AC4, AC5)', ()
 
   it('настройки области создают в личную папку, а не в папку маршрута', () => {
     const view = resolveCreateFolderAvailability({
-      pathname: `/workspace/ws-dying`,
+      pathname: `/workspace/${DYING}`,
       personalWorkspaceId: PERSONAL,
       folders,
     });
@@ -473,7 +475,7 @@ describe('доступность создания заметки (AC4, AC5)', ()
 
   it('в корзине создания нет вовсе', () => {
     const view = resolveCreateFolderAvailability({
-      pathname: '/trash',
+      pathname: ROUTES.trash,
       personalWorkspaceId: PERSONAL,
       folders,
     });
@@ -506,31 +508,12 @@ describe('вид папки из справочника (AC3, AD-38)', () => {
   });
 });
 
-describe('путь экрана заметок папки (AC4, AC5)', () => {
-  it('`/workspace/<id>/notes` — папочный путь', () => {
+describe('предикат экрана заметок папки (AC4, AC5)', () => {
+  it('решает реестр: страница только называет его своим именем', () => {
+    // Формы путей (пустой id, лишний сегмент, `notes` вместо Ulid, хвостовой
+    // слеш) целиком проверены в `shared/config/__tests__/routes.test.ts`; здесь —
+    // что правило экрана и правило реестра не разошлись.
     expect(isNotesFolderPath(NOTES_PATH)).toBe(true);
-  });
-
-  it('настройки области и чужие маршруты — не он', () => {
-    for (const pathname of [
-      '/',
-      '/trash',
-      '/workspaces',
-      `/workspace/${SHARED}`,
-      `/workspace/${SHARED}/notes/`,
-      `/note/${SHARED}`,
-    ]) {
-      expect(isNotesFolderPath(pathname), pathname).toBe(false);
-    }
-  });
-
-  it('пустой идентификатор и лишний сегмент — не папка', () => {
-    for (const pathname of [
-      '/workspace//notes',
-      `/workspace/${SHARED}/notes/extra`,
-      '/workspace/notes',
-    ]) {
-      expect(isNotesFolderPath(pathname), pathname).toBe(false);
-    }
+    expect(isNotesFolderPath(`/workspace/${SHARED}`)).toBe(false);
   });
 });

@@ -259,6 +259,17 @@ describe('слои и токены (AD-50, AD-52, AD-53)', () => {
       expect(`${specifier}: ${allowed}`).toBe(`${specifier}: true`);
     }
   });
+
+  it('переход в список областей идёт через реестр маршрутов', () => {
+    const page = read(ACCEPT_PAGE);
+
+    // Адрес берётся из реестра (`shared/config`): литерал на экране разошёлся бы
+    // с объявлением маршрута и пережил бы его переименование.
+    expect(page).toContain('router.push(ROUTES.workspaces)');
+    expect(page).not.toContain("'/workspaces'");
+    expect(page).not.toContain('`/workspaces`');
+    expect(page).not.toContain('pathname:');
+  });
 });
 
 describe('секрет не утекает (AC5; AD-13, AD-39)', () => {

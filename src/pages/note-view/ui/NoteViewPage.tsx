@@ -42,7 +42,7 @@ import {
   checklistCheckAction,
   checklistReorderReason,
 } from '@/features/edit-checklist';
-import { COPY } from '@/shared/config';
+import { COPY, NOTE_SCHEDULE_ROUTE } from '@/shared/config';
 import { Box, Button, Screen, Text, useAppScrollPaddingBottom } from '@/shared/ui';
 import { EditorHost } from '@/widgets/editor-host';
 
@@ -240,7 +240,10 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
           <Button
             size="sm"
             onPress={() => {
-              router.push({ pathname: '/note/[noteId]/schedule', params: { noteId } });
+              router.push({
+                pathname: NOTE_SCHEDULE_ROUTE,
+                params: { noteId },
+              });
             }}
             testID="note-schedule-open"
             accessibilityLabel={COPY.noteView.openScheduleA11y}

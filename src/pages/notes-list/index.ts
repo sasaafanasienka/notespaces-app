@@ -21,8 +21,6 @@ export {
   resolveNotesWorkspaceStatus,
   resolveScreenFolderState,
   routeParamValue,
-  showsCreateAction,
-  workspaceIdFromPath,
   type CreateFolderAvailability,
   type FolderLifecycleEntries,
   type FolderLifecycleEntry,

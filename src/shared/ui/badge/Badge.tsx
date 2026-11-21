@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 
 import { Box } from '../box';
+import { Icon, type IconName } from '../icon';
 import { Text } from '../text';
 
 /**
@@ -26,6 +27,27 @@ const TEXT_TONE: Record<BadgeTone, 'default' | 'on-accent'> = {
   accent: 'on-accent',
 };
 
+/**
+ * Тон иконки для каждого тона метки.
+ *
+ * Карта, а не тернарник: новый тон (`danger`, `success`) обязан получить решение
+ * здесь, а не унаследовать `muted` молча. `on-accent` — потому что значок стоит
+ * на акцентной заливке и обязан читаться вместе с текстом.
+ */
+const ICON_TONE: Record<BadgeTone, 'muted' | 'on-accent'> = {
+  neutral: 'muted',
+  accent: 'on-accent',
+};
+
+/**
+ * Размер значка метки.
+ *
+ * Меньше минимального `ActionIcon` (16): пилюля — не кнопка, и значок в ней не
+ * задаёт высоту строки, а лишь называет вид метки. Число одно на все бейджи,
+ * чтобы «иконка чуть другого размера» не появилась на месте вызова.
+ */
+const ICON_SIZE = 12;
+
 export type BadgeProps = {
   readonly children: ReactNode;
   readonly tone?: BadgeTone;
@@ -38,18 +60,41 @@ export type BadgeProps = {
    * элемент с ролью: без этого читаются дочерние тексты, а не подпись (AD-52).
    */
   readonly accessibilityLabel?: string;
+  /**
+   * Иконка перед подписью.
+   *
+   * Нужна там, где бейджей в строке несколько и они разной природы: в корзине
+   * рядом стоят тип заметки и папка, и одинаковые пилюли без иконки читались бы
+   * как одно поле. Форма остаётся одна — значок лишь называет вид метки.
+   */
+  readonly icon?: IconName;
 };
 
-export function Badge({ children, tone = 'neutral', testID, accessibilityLabel }: BadgeProps) {
+export function Badge({
+  children,
+  tone = 'neutral',
+  testID,
+  accessibilityLabel,
+  icon,
+}: BadgeProps) {
   return (
     <Box
-      className={`self-start rounded-full px-2 py-0.5 ${CONTAINER[tone]}`}
+      className={`flex-row items-center gap-1 self-start rounded-full px-2 py-0.5 ${CONTAINER[tone]}`}
       testID={testID}
       accessible={accessibilityLabel !== undefined}
       accessibilityRole={accessibilityLabel === undefined ? undefined : 'text'}
       accessibilityLabel={accessibilityLabel}
     >
-      <Text variant="hint" weight="medium" tone={TEXT_TONE[tone]} numberOfLines={1}>
+      {icon === undefined ? null : (
+        <Icon name={icon} size={ICON_SIZE} tone={ICON_TONE[tone]} />
+      )}
+      <Text
+        variant="hint"
+        weight="medium"
+        tone={TEXT_TONE[tone]}
+        numberOfLines={1}
+        className="shrink"
+      >
         {children}
       </Text>
     </Box>

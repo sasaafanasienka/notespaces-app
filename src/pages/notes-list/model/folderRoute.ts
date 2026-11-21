@@ -18,20 +18,17 @@
  */
 
 import type { PersonalWorkspaceStatus } from '@/entities/workspace';
+import {
+  ROUTES,
+  folderIdFromPath,
+  isFolderNotesPath,
+  routePathname,
+} from '@/shared/config';
+
+import { FOLDER_NAME_MAX_LENGTH, truncateLabel } from './workspaceLabel';
 
 /** Режим того же экрана: обычный список или корзина (E6-S8, AC6). */
 export type NotesScopeMode = 'list' | 'trash';
-
-/**
- * Предел длины подписи папки.
- *
- * То же число, что `WORKSPACE_NAME_MAX_LENGTH` у имени области: подпись — это и
- * есть имя области, и обрезать его иначе, чем принимает сервер, значило бы
- * показывать разное. Своя константа, а не импорт значения из
- * `entities/workspace`: публичный API среза тянет `react-native`
- * (`deviceAppState`), а перевод маршрута обязан проверяться в тестах без RN.
- */
-export const FOLDER_NAME_MAX_LENGTH = 120;
 
 /** Вид папки — значения контракта, а не локальное переименование (AD-38). */
 export type NotesFolderKind = 'PERSONAL' | 'SHARED';
@@ -76,8 +73,8 @@ export function routeParamValue(value: string | string[] | undefined): string | 
  *
  * Параметр приходит из ссылки и не является доверенным текстом: пробелы по
  * краям не должны становиться частью подписи, пустое имя — не имя вовсе, а
- * слишком длинное обрезается до `FOLDER_NAME_MAX_LENGTH`, чтобы `?name=` не мог
- * раздуть шапку и бейдж.
+ * слишком длинное обрезается по `FOLDER_NAME_MAX_LENGTH` тем же помощником, что
+ * бейдж строки, — чтобы `?name=` не мог раздуть шапку и не разрезал эмодзи.
  */
 function folderNameFromParam(value: string | string[] | undefined): string | null {
   const raw = routeParamValue(value);
@@ -87,9 +84,7 @@ function folderNameFromParam(value: string | string[] | undefined): string | nul
     return null;
   }
 
-  return name.length > FOLDER_NAME_MAX_LENGTH
-    ? name.slice(0, FOLDER_NAME_MAX_LENGTH)
-    : name;
+  return truncateLabel(name, FOLDER_NAME_MAX_LENGTH);
 }
 
 /**
@@ -127,7 +122,7 @@ export function folderFromRouteParams(input: {
   readonly name?: string | string[];
   readonly kind?: string | string[];
 }): NotesFolder | null {
-  const id = workspaceIdFromPath(input.pathname);
+  const id = folderIdFromPath(input.pathname);
 
   if (id === null) {
     return null;
@@ -323,13 +318,15 @@ export function resolveBarFolderId(input: {
   readonly pathname: string;
   readonly personalWorkspaceId: string | null;
 }): string | null {
-  const fromPath = workspaceIdFromPath(input.pathname);
+  const fromPath = folderIdFromPath(input.pathname);
 
   if (fromPath !== null) {
     return fromPath;
   }
 
-  return input.pathname === '/' ? input.personalWorkspaceId : null;
+  return routePathname(input.pathname) === ROUTES.notes
+    ? input.personalWorkspaceId
+    : null;
 }
 
 /**
@@ -346,7 +343,7 @@ export function resolveCreateFolderId(input: {
   readonly personalWorkspaceId: string | null;
 }): string | null {
   return isNotesFolderPath(input.pathname)
-    ? workspaceIdFromPath(input.pathname)
+    ? folderIdFromPath(input.pathname)
     : input.personalWorkspaceId;
 }
 
@@ -358,7 +355,7 @@ export function resolveCreateFolderId(input: {
  * экране нет.
  */
 export function showsCreateAction(pathname: string): boolean {
-  return pathname !== '/trash';
+  return routePathname(pathname) !== ROUTES.trash;
 }
 
 /** Решение бара о создании: куда, в каком состоянии папка и можно ли. */
@@ -405,40 +402,13 @@ export function resolveCreateFolderAvailability(input: {
 }
 
 /**
- * Идентификатор папки из пути `/workspace/<id>…`; `null` — путь не папочный.
- *
- * Путь разбирается здесь, а не угадывается по параметрам: `/workspace/<id>`
- * объявлен каталогом `app/workspace`, и второй способ понять, «где мы»,
- * разошёлся бы с файловой системой маршрутов. Идентификатор уже декодирован
- * маршрутизатором, поэтому `decodeURIComponent` не нужен.
- */
-export function workspaceIdFromPath(pathname: string): string | null {
-  const segments = pathname.split('/');
-
-  if (segments[1] !== 'workspace') {
-    return null;
-  }
-
-  const raw = segments[2];
-
-  return raw === undefined || raw === '' ? null : raw;
-}
-
-/**
  * Путь именно экрана заметок папки: `/workspace/<id>/notes`.
  *
  * Экспортируется ради нижнего бара: состояние папки нужно проверять только там,
- * где заметка создаётся в папку маршрута, и второе разбирание пути в `app` дало бы
- * второй словарь маршрутов.
+ * где заметка создаётся в папку маршрута. Сам разбор пути живёт в реестре
+ * маршрутов (`shared/config`), чтобы у бара, страницы и маршрута был один
+ * словарь путей (AD-50).
  */
 export function isNotesFolderPath(pathname: string): boolean {
-  const segments = pathname.split('/');
-
-  return (
-    segments.length === 4 &&
-    segments[1] === 'workspace' &&
-    segments[2] !== undefined &&
-    segments[2] !== '' &&
-    segments[3] === 'notes'
-  );
+  return isFolderNotesPath(pathname);
 }

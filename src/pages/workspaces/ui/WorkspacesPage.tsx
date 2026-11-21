@@ -37,7 +37,11 @@ import {
   useWorkspaceDirectory,
   useWorkspaceList,
 } from '@/entities/workspace';
-import { COPY } from '@/shared/config';
+import {
+  COPY,
+  FOLDER_SETTINGS_ROUTE,
+  folderNotesTarget,
+} from '@/shared/config';
 import {
   ActionIcon,
   Box,
@@ -115,17 +119,20 @@ export function WorkspacesPage() {
    * `/workspace/<id>/notes?name=…&kind=…`. Имя и вид едут параметрами как
    * подсказка на первый кадр: источник подписи — справочник папок в SQLite (v8),
    * а параметр позволяет показать шапку раньше его чтения и работает для ссылки.
+   *
+   * Адрес собирает реестр (`folderNotesTarget`), а не эта страница: шаблон пути и
+   * состав параметров объявлены один раз, поэтому переименование маршрута не
+   * ищется по экранам.
    */
   const openWorkspace = useCallback(
     (row: WorkspacesScreenRow) => {
-      router.push({
-        pathname: '/workspace/[workspaceId]/notes',
-        params: {
-          workspaceId: row.id,
+      router.push(
+        folderNotesTarget({
+          id: row.id,
           name: row.name,
           kind: row.kind === 'personal' ? 'PERSONAL' : 'SHARED',
-        },
-      });
+        }),
+      );
     },
     [router],
   );
@@ -312,7 +319,10 @@ export function WorkspacesPage() {
                   bordered={index < view.rows.length - 1}
                   onOpen={openWorkspace}
                   onOpenSettings={(workspaceId) => {
-                    router.push(`/workspace/${workspaceId}`);
+                    router.push({
+                      pathname: FOLDER_SETTINGS_ROUTE,
+                      params: { workspaceId },
+                    });
                   }}
                 />
               ))}
