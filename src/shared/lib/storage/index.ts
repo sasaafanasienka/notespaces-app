@@ -62,6 +62,8 @@ export {
 } from './repositories/schedulesRepository';
 export {
   listAll as listWorkspaceDirectory,
+  replaceFromAuthoritativeList as replaceWorkspaceDirectory,
+  toDirectoryInputs,
   upsertMany as upsertWorkspaceDirectory,
   type WorkspaceDirectoryInput,
   type WorkspaceDirectoryRecord,

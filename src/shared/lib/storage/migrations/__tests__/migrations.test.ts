@@ -788,7 +788,7 @@ describe('storage migrations', () => {
     expect(versions[0]?.user_version).toBe(7);
 
     // Живая заметка и удалённая (корзина) — ровно те строки, которые v8 не имеет
-    // права ни потерять, ни переписать: справочник имён добавляется рядом.
+    // права ни потерять, ни переписать: справочник папок добавляется рядом.
     await raw.driver.run(
       `INSERT INTO notes (
         id, workspace_id, title, type, lifecycle,

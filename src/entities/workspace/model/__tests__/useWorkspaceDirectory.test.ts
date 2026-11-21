@@ -1,18 +1,23 @@
 /**
- * Справочник имён областей на слое сущности (миграция v8; AD-24, AD-37).
+ * Справочник папок на слое сущности (миграция v8; AD-24, AD-37).
  *
  * Проверяются требования, которые нельзя увидеть без SDK: рендерера в стеке
  * нет, поэтому всё, что можно проверить без него, живёт в контроллере без React.
  * «Какую подпись получает строка» решает страница
  * (`pages/notes-list/model/workspaceLabel.ts`) — её правило покрыто отдельным
- * тестом, а здесь проверяется карта имён, которую она получает.
+ * тестом, а здесь проверяется карта папок, которую она получает, и запись
+ * справочника авторитетным списком.
  *
  * Покрытие матрицы:
- * - KNOWN_FOLDER — три папки в справочнике дают три имени по своим `id`;
- * - UNKNOWN_FOLDER — папки нет в справочнике → в карте её нет, выдуманного имени
- *   не появляется (решение «бейджа нет» — тест страницы);
+ * - KNOWN_FOLDER — три папки в справочнике дают три записи по своим `id`;
+ * - DELETED_FOLDER — жизненный цикл доезжает до карты, а решение «бейджа нет»
+ *   принимает тест страницы;
  * - RENAME — повторная запись с тем же `id` и новым именем показывает новое имя,
- *   а не второе;
+ *   а не вторую строку;
+ * - LEFT_FOLDER — папки нет в авторитетном списке → её строка удалена, остальные
+ *   не тронуты; удаление делает замена в хранилище (как у прохода проекции), а
+ *   экран только дописывает; `null` (данных нет) не удаляет ничего, `[]`
+ *   (папок не осталось) вычищает справочник;
  * - LOGOUT — покрыт `shared/lib/session/__tests__/wipe.test.ts`: таблица входит в
  *   `SESSION_SCOPED_TABLES`;
  * - UPGRADE_V7 — покрыт тестом миграций v7→v8.
@@ -20,15 +25,18 @@
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { listWorkspaceDirectory, upsertWorkspaceDirectory } from '@/shared/lib/storage';
+import type { Workspace } from '@/shared/api';
+import {
+  listWorkspaceDirectory,
+  replaceWorkspaceDirectory,
+  toDirectoryInputs,
+  type Db,
+} from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
-import type { Db } from '@/shared/lib/storage';
 
 import {
-  createWorkspaceDirectoryController,
   createAppWorkspaceDirectoryController,
-  toWorkspaceDirectoryInputs,
-  type WorkspaceDirectorySourceRow,
+  createWorkspaceDirectoryController,
 } from '../useWorkspaceDirectory';
 
 let db: Db | undefined;
@@ -38,11 +46,31 @@ afterEach(async () => {
   db = undefined;
 });
 
+/** Контрактная папка: то, что приходит из `GET /workspaces` (E8-S1). */
+function workspace(
+  id: string,
+  name: string,
+  kind: Workspace['kind'] = 'SHARED',
+  lifecycle: Workspace['lifecycle'] = 'READY',
+): Workspace {
+  return {
+    id,
+    kind,
+    lifecycle,
+    name,
+    role: 'OWNER',
+    ownerId: '01K8E9J6DGNQ4X2ZH4T7W3C5YM',
+    version: 1,
+    createdAt: '2026-11-16T09:00:00Z',
+    updatedAt: '2026-11-16T09:00:00Z',
+  };
+}
+
 /** Три папки так, как их видит экран областей (E8-S1). */
-const THREE_FOLDERS: readonly WorkspaceDirectorySourceRow[] = [
-  { id: 'ws-a', name: 'Работа', kind: 'personal', lifecycle: 'READY' },
-  { id: 'ws-b', name: 'Дом', kind: 'shared', lifecycle: 'READY' },
-  { id: 'ws-c', name: 'Архив', kind: 'shared', lifecycle: 'READY' },
+const THREE_FOLDERS: readonly Workspace[] = [
+  workspace('ws-a', 'Работа', 'PERSONAL'),
+  workspace('ws-b', 'Дом'),
+  workspace('ws-c', 'Архив'),
 ];
 
 /** Контроллер на настоящей базе: тот же путь, что у приложения. */
@@ -53,86 +81,142 @@ async function openController() {
   return createAppWorkspaceDirectoryController({ openDatabase: async () => database });
 }
 
-describe('useWorkspaceDirectory: имена папок офлайн (v8)', () => {
-  it('KNOWN_FOLDER: три папки в справочнике → у строки корзины имя своей папки', async () => {
+describe('useWorkspaceDirectory: папки офлайн (v8)', () => {
+  it('KNOWN_FOLDER: три папки в справочнике → у строки корзины папка своего id', async () => {
     const controller = await openController();
 
     await controller.remember(THREE_FOLDERS);
     const view = controller.getView();
 
-    expect(view.error).toBeNull();
-    expect(view.names.size).toBe(3);
-    expect(view.names.get('ws-b')).toBe('Дом');
-    expect(view.names.get('ws-a')).toBe('Работа');
+    expect(view.folders.size).toBe(3);
+    expect(view.folders.get('ws-b')).toEqual({
+      name: 'Дом',
+      kind: 'SHARED',
+      lifecycle: 'READY',
+    });
+    expect(view.folders.get('ws-a')?.name).toBe('Работа');
     // Имена переживают перезапуск: они в SQLite, а не в памяти процесса.
     const rows = await listWorkspaceDirectory((db as Db).driver);
     expect(rows.map((row) => row.name).sort()).toEqual(['Архив', 'Дом', 'Работа'].sort());
   });
 
-  it('UNKNOWN_FOLDER: папки нет в справочнике → у строки нет имени', async () => {
+  it('DELETED_FOLDER: жизненный цикл доезжает до карты, а не теряется по дороге', async () => {
     const controller = await openController();
 
-    await controller.remember(THREE_FOLDERS);
-    const view = controller.getView();
-
-    // Справочник отдаёт карту «id → имя»: решение «рисовать ли бейдж» принимает
-    // страница (`pages/notes-list/model/workspaceLabel.ts`) и проверяется своим
-    // тестом. Здесь важно, что неизвестной папки в карте нет вовсе — выдуманного
-    // имени движок не подставляет.
-    expect(view.names.get('ws-unknown')).toBeUndefined();
-    expect(view.names.has('')).toBe(false);
-  });
-
-  it('RENAME: повторная запись того же id отдаёт новое имя, а не второй строкой', async () => {
-    const controller = await openController();
-
-    await controller.remember(THREE_FOLDERS);
     await controller.remember([
-      { id: 'ws-b', name: 'Дом 2', kind: 'shared', lifecycle: 'READY' },
+      workspace('ws-gone', 'Удалённая', 'SHARED', 'TOMBSTONED'),
+      workspace('ws-dying', 'Удаляется', 'SHARED', 'DELETING'),
     ]);
 
     const view = controller.getView();
 
-    expect(view.names.get('ws-b')).toBe('Дом 2');
-    expect(view.names.size).toBe(3);
+    // Карта называет состояние честно: решение «бейджа нет» принимает страница
+    // (`workspaceLabel.ts`), потому что бейдж — её правило, а не справочника.
+    expect(view.folders.get('ws-gone')?.lifecycle).toBe('TOMBSTONED');
+    expect(view.folders.get('ws-dying')?.lifecycle).toBe('DELETING');
+  });
+
+  it('UNKNOWN_FOLDER: папки нет в справочнике → в карте её нет', async () => {
+    const controller = await openController();
+
+    await controller.remember(THREE_FOLDERS);
+    const view = controller.getView();
+
+    // Справочник отдаёт карту «id → папка»: выдуманной записи он не подставляет,
+    // а «рисовать ли бейдж» решает страница и проверяется своим тестом.
+    expect(view.folders.get('ws-unknown')).toBeUndefined();
+    expect(view.folders.has('')).toBe(false);
+  });
+
+  it('RENAMED: повторная запись того же id отдаёт новое имя, а не второй строкой', async () => {
+    const controller = await openController();
+
+    await controller.remember(THREE_FOLDERS);
+    // Полный ответ сервера после переименования: тот же набор папок, у «Дома»
+    // новое имя. Сокращать набор нельзя — это уже удаление, а не переименование.
+    await controller.remember([
+      workspace('ws-a', 'Работа', 'PERSONAL'),
+      workspace('ws-b', 'Дом 2'),
+      workspace('ws-c', 'Архив'),
+    ]);
+
+    const view = controller.getView();
+
+    expect(view.folders.get('ws-b')?.name).toBe('Дом 2');
+    expect(view.folders.size).toBe(3);
     const rows = await listWorkspaceDirectory((db as Db).driver);
     expect(rows.filter((row) => row.id === 'ws-b')).toHaveLength(1);
   });
 
-  it('записывает только известные области и не выдумывает имена', async () => {
+  it('LEFT_FOLDER: авторитетный список сократился (замена в хранилище, как у прохода) → строка удалена', async () => {
     const controller = await openController();
 
-    await controller.remember([]);
-    const view = controller.getView();
+    await controller.remember(THREE_FOLDERS);
+    // Удаление принадлежит проходу проекции: он заменяет справочник полным
+    // ответом сервера. Контроллер обязан прочитать это, а не держать свою копию.
+    await replaceWorkspaceDirectory(
+      (db as Db).driver,
+      toDirectoryInputs(
+        THREE_FOLDERS.filter((folder) => folder.id !== 'ws-c'),
+        '2026-11-19T00:00:00.000Z',
+      ),
+    );
+    await controller.refresh();
 
-    // Пустой список — не «очистить»: справочник остаётся пустым и без ошибки.
-    expect(view.names.size).toBe(0);
-    expect(view.error).toBeNull();
+    const view = controller.getView();
+    expect(view.folders.has('ws-c')).toBe(false);
+    expect(view.folders.size).toBe(2);
+
+    const rows = await listWorkspaceDirectory((db as Db).driver);
+    expect(rows.map((row) => row.id)).toEqual(['ws-a', 'ws-b']);
+    // Остальные строки не тронуты: имена те же, а не перезаписанные догадкой.
+    expect(rows.map((row) => row.name)).toEqual(['Работа', 'Дом']);
+  });
+
+  it('запись экрана только дописывает: удалённую проходом папку она не возвращает', async () => {
+    const controller = await openController();
+
+    await controller.remember([workspace('ws-a', 'Работа', 'PERSONAL')]);
+    await controller.remember([workspace('ws-b', 'Дом')]);
+
+    // Второй писатель не удаляет и не соревнуется с проходом: обе строки целы.
+    const ids = (await listWorkspaceDirectory((db as Db).driver)).map((row) => row.id);
+
+    expect(ids).toEqual(['ws-a', 'ws-b']);
+  });
+
+  it('пустой авторитетный список вычищает справочник: папок не осталось', async () => {
+    const controller = await openController();
+
+    await controller.remember(THREE_FOLDERS);
+    await controller.remember([]);
+
+    const view = controller.getView();
+    expect(view.folders.size).toBe(0);
     expect(await listWorkspaceDirectory((db as Db).driver)).toEqual([]);
   });
 
-  it('переводит вид строки экрана в enum контракта и сохраняет незнакомое значение', () => {
-    expect(
-      toWorkspaceDirectoryInputs(
-        [
-          { id: 'ws-a', name: 'Работа', kind: 'personal', lifecycle: 'READY' },
-          { id: 'ws-b', name: 'Дом', kind: 'shared', lifecycle: 'TOMBSTONED' },
-          { id: 'ws-c', name: 'Будущее', kind: 'TEAM', lifecycle: 'ARCHIVED' },
-        ],
-        '2026-11-19T00:00:00.000Z',
-      ),
-    ).toEqual([
-      { id: 'ws-a', name: 'Работа', kind: 'PERSONAL', lifecycle: 'READY', updatedAt: '2026-11-19T00:00:00.000Z' },
-      { id: 'ws-b', name: 'Дом', kind: 'SHARED', lifecycle: 'TOMBSTONED', updatedAt: '2026-11-19T00:00:00.000Z' },
-      { id: 'ws-c', name: 'Будущее', kind: 'TEAM', lifecycle: 'ARCHIVED', updatedAt: '2026-11-19T00:00:00.000Z' },
-    ]);
+  it('«данных нет» (null) не трогает справочник: список не читался', async () => {
+    const controller = await openController();
+
+    await controller.remember(THREE_FOLDERS);
+    await controller.remember(null);
+
+    const view = controller.getView();
+    expect(view.folders.size).toBe(3);
+    expect(await listWorkspaceDirectory((db as Db).driver)).toHaveLength(3);
   });
 
-  it('отказ записи не стирает уже прочитанные имена (кеш, а не истина)', async () => {
-    const rows: WorkspaceDirectorySourceRow[] = [...THREE_FOLDERS];
+  it('отказ записи не стирает уже прочитанные папки (кеш, а не истина)', async () => {
     const controller = createWorkspaceDirectoryController({
       read: async () => [
-        { id: 'ws-a', name: 'Работа', kind: 'PERSONAL', lifecycle: 'READY', updatedAt: '2026-11-19T00:00:00.000Z' },
+        {
+          id: 'ws-a',
+          name: 'Работа',
+          kind: 'PERSONAL',
+          lifecycle: 'READY',
+          updatedAt: '2026-11-19T00:00:00.000Z',
+        },
       ],
       write: async () => {
         throw new Error('disk I/O error');
@@ -140,15 +224,14 @@ describe('useWorkspaceDirectory: имена папок офлайн (v8)', () =>
     });
 
     await controller.refresh();
-    await controller.remember(rows);
+    await controller.remember(THREE_FOLDERS);
 
     const view = controller.getView();
-    expect(view.names.size).toBe(1);
-    expect(view.names.get('ws-a')).toBe('Работа');
-    expect(view.error).not.toBeNull();
+    expect(view.folders.size).toBe(1);
+    expect(view.folders.get('ws-a')?.name).toBe('Работа');
   });
 
-  it('отказ чтения не обнуляет карту имён, прочитанную раньше', async () => {
+  it('отказ чтения не обнуляет карту, прочитанную раньше', async () => {
     let fail = false;
     const controller = createWorkspaceDirectoryController({
       read: async () => {
@@ -157,7 +240,13 @@ describe('useWorkspaceDirectory: имена папок офлайн (v8)', () =>
         }
 
         return [
-          { id: 'ws-a', name: 'Работа', kind: 'PERSONAL', lifecycle: 'READY', updatedAt: '2026-11-19T00:00:00.000Z' },
+          {
+            id: 'ws-a',
+            name: 'Работа',
+            kind: 'PERSONAL',
+            lifecycle: 'READY',
+            updatedAt: '2026-11-19T00:00:00.000Z',
+          },
         ];
       },
       write: async () => undefined,
@@ -167,23 +256,30 @@ describe('useWorkspaceDirectory: имена папок офлайн (v8)', () =>
     fail = true;
     await controller.refresh();
 
-    const view = controller.getView();
-    expect(view.names.get('ws-a')).toBe('Работа');
-    expect(view.error).not.toBeNull();
+    expect(controller.getView().folders.get('ws-a')?.name).toBe('Работа');
   });
 
   it('запись идёт через репозиторий, а не мимо него: строки видны в таблице', async () => {
     const database = await openTestDatabase();
     db = database;
 
-    await upsertWorkspaceDirectory(
-      database.driver,
-      toWorkspaceDirectoryInputs(THREE_FOLDERS),
-    );
+    const controller = createAppWorkspaceDirectoryController({
+      openDatabase: async () => database,
+    });
+    await controller.remember([
+      workspace('ws-a', 'Работа', 'PERSONAL'),
+      workspace('ws-b', 'Дом', 'SHARED', 'TOMBSTONED'),
+    ]);
 
-    const controller = createAppWorkspaceDirectoryController({ openDatabase: async () => database });
-    await controller.refresh();
+    // Не «карта знает три папки», а «в таблице лежат контрактные значения»:
+    // бейдж корзины гейтится по `lifecycle` именно из этой строки, поэтому
+    // проверяется она, а не совпадение размеров.
+    const rows = await listWorkspaceDirectory(database.driver);
 
-    expect(controller.getView().names.size).toBe(3);
+    expect(rows.map((row) => ({ id: row.id, kind: row.kind, lifecycle: row.lifecycle }))).toEqual([
+      { id: 'ws-a', kind: 'PERSONAL', lifecycle: 'READY' },
+      { id: 'ws-b', kind: 'SHARED', lifecycle: 'TOMBSTONED' },
+    ]);
+    expect(controller.getView().folders.get('ws-b')?.lifecycle).toBe('TOMBSTONED');
   });
 });

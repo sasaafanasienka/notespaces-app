@@ -56,16 +56,15 @@ export {
 export {
   createAppWorkspaceDirectoryController,
   createWorkspaceDirectoryController,
-  toWorkspaceDirectoryInputs,
-  toWorkspaceNames,
+  toWorkspaceFolders,
   useWorkspaceDirectory,
   type UseWorkspaceDirectoryOptions,
   type WorkspaceDirectoryController,
   type WorkspaceDirectoryControllerDeps,
   type WorkspaceDirectoryResult,
-  type WorkspaceDirectorySourceRow,
   type WorkspaceDirectoryView,
-  type WorkspaceNames,
+  type WorkspaceFolder,
+  type WorkspaceFolders,
 } from './model/useWorkspaceDirectory';
 export {
   createWorkspaceListController,
@@ -74,6 +73,7 @@ export {
   type WorkspaceListController,
   type WorkspaceListControllerDeps,
   type WorkspaceListResultView,
+  type WorkspaceListView,
 } from './model/useWorkspaceList';
 export {
   createWorkspaceApiClient,

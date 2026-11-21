@@ -27,6 +27,7 @@
  * там, где в области можно работать.
  */
 
+import { isRestorableLifecycle } from '@/shared/api';
 import { COPY } from '@/shared/config';
 
 import type {
@@ -179,7 +180,7 @@ export interface WorkspacesScreenRow {
   /**
    * Область открывается: в ней можно работать (E8-S7, AC1).
    *
-   * Признак — `lifecycle === 'READY'`, как у остальных «готово»: право писать
+   * Признак — `isRestorableLifecycle`, как у остальных «готово»: право писать
    * (`capabilities.canCreateNotes`) отвечает за создание заметки, а не за
    * возможность открыть папку. `DELETING`/`TOMBSTONED` открывать некуда — список
    * заметок там пуст по контракту, и папка, которая заведомо ничего не покажет,
@@ -299,7 +300,7 @@ export function workspacesScreenState(
       settingsLabel: row.kind === 'shared' ? WORKSPACES_SCREEN_TEXTS.settingsOpen : null,
       // «Готово» — это `lifecycle`, а не право писать: читать папку и создавать
       // в ней заметку — разные вопросы (E8-S7).
-      canOpen: row.lifecycle === 'READY',
+      canOpen: isRestorableLifecycle(row.lifecycle),
     };
   });
 

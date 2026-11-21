@@ -795,8 +795,6 @@ export const COPY = {
     notesSyncRead: 'Could not read the sync state',
     occurrenceRead: 'Could not read dates',
     scheduleRead: 'Could not read the schedule',
-    workspaceDirectoryRead: 'Could not read folder names',
-    workspaceDirectoryWrite: 'Could not save folder names',
     notesRefresh: 'Could not refresh notes',
     network: 'A server connection is required.',
     aborted: 'The request was cancelled.',

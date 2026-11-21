@@ -57,7 +57,7 @@ import {
   toConflictSheetConflict,
   type NotesListFlashItem,
 } from '../model/screenState';
-import { resolveNoteRowLabel } from '../model/workspaceLabel';
+import { folderName, resolveNoteRowLabel } from '../model/workspaceLabel';
 import { NotesListEmpty } from './NotesListEmpty';
 import { NotesListError } from './NotesListError';
 
@@ -239,11 +239,11 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
   const [localRevision, setLocalRevision] = useState(0);
 
   /**
-   * Справочник имён папок (миграция v8).
+   * Справочник папок (миграция v8).
    *
    * Корзина одна на устройство: её строки приходят из разных областей, а
    * «Восстановить» возвращает заметку именно в свою папку — поэтому имя папки
-   * обязано быть видно рядом с типом. Имена читаются из локальной таблицы, а не
+   * обязано быть видно рядом с типом. Папки читаются из локальной таблицы, а не
    * из `GET /workspaces` (AD-36): экран рисуется офлайн.
    *
    * С E8-S7 справочник нужен и обычному списку: шапка папки подписывается именем
@@ -259,14 +259,19 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
   /**
    * Что подписать в шапке (E8-S7, AC2, AC3).
    *
-   * Порядок источников: справочник имён из SQLite (v8) → параметр маршрута →
+   * Порядок источников: справочник папок из SQLite (v8) → параметр маршрута →
    * вид папки. Справочник — основной: он переживает холодный старт и перезапуск,
    * а `?name=` приходит из ссылки и служит подсказкой до его чтения. У корня `/`
    * параметра нет, и подпись называет вид — «Личная».
+   *
+   * Имя берётся через `folderName`, а не `folderLabel`: шапка называет папку,
+   * в которую пользователь уже вошёл, и удаление её на другом устройстве не
+   * должно оставить шапку без подписи. Ограничение `READY` живёт в бейдже строки
+   * корзины (`folderLabel`), где имя обещает `Restore`.
    */
   const homeFolderKind = workspace.workspaceId === null ? null : 'PERSONAL';
   const folderBadge = resolveNotesFolderBadge({
-    directoryName: folder === undefined ? null : (directory.names.get(folder.id) ?? null),
+    directoryName: folder === undefined ? null : folderName(directory.folders.get(folder.id)),
     routeName: folder?.name ?? null,
     kind: folder === undefined ? homeFolderKind : folder.kind,
   });
@@ -592,7 +597,7 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
           workspaceLabel={resolveNoteRowLabel({
             mode,
             workspaceId: item.note.workspaceId,
-            names: directory.names,
+            folders: directory.folders,
           })}
           bordered={bordered}
           exiting={exitingIds.has(noteId)}
@@ -642,7 +647,7 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
       beginDeleteExit,
       cancelDeleteExit,
       finalizeDeleteExit,
-      directory.names,
+      directory.folders,
     ],
   );
 
@@ -795,7 +800,7 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
             extraData={{
               previews: prefetch.previews,
               exitingIds,
-              workspaceNames: directory.names,
+              workspaceFolders: directory.folders,
             }}
             testID={inTrash ? NOTES_TRASH_LIST_TEST_ID : 'notes-list'}
           />

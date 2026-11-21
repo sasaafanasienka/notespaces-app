@@ -99,6 +99,53 @@ describe('новый проход на каждый экран (AC2)', () => {
   });
 });
 
+describe('контрактные строки рядом с состоянием (v8)', () => {
+  it('ready отдаёт items: из них пишется справочник папок', async () => {
+    const controller = createWorkspaceListController({
+      load: async () => applied([workspace('01JWS1', 'Дача')]),
+    });
+
+    await controller.open();
+
+    // Справочник хранит `kind` контракта и `lifecycle`, поэтому пишется из этих
+    // строк, а не из `rows` экрана (там `kind` уже `personal`/`shared`).
+    expect(controller.getView().items.map((item) => item.id)).toEqual(['01JWS1']);
+    expect(controller.getView().items[0]).toMatchObject({
+      kind: 'SHARED',
+      lifecycle: 'READY',
+    });
+  });
+
+  it('items пусты до первого прохода: справочник не пишется догадкой', async () => {
+    const controller = createWorkspaceListController({
+      load: async () => applied([workspace('01JWS1')]),
+    });
+
+    expect(controller.getView().items).toEqual([]);
+  });
+
+  it('items и rows — одно представление одного ответа: те же id в том же порядке', async () => {
+    const items = [
+      workspace('01JWS1', 'Личное'),
+      workspace('01JWS2', 'Команда'),
+      workspace('01JWS3', 'Архив'),
+    ];
+    const controller = createWorkspaceListController({ load: async () => applied(items) });
+
+    await controller.open();
+
+    const view = controller.getView();
+
+    // Экран читает `rows`, справочник папок пишет `items`. Разъехавшийся набор
+    // или порядок подписал бы строку корзины не той папкой, поэтому инвариант
+    // проверяется, а не подразумевается.
+    expect(view.items.map((item) => item.id)).toEqual(view.rows.map((row) => row.id));
+    // `rows` отбрасывает незнакомые значения, `items` — нет (AD-38): на известном
+    // наборе они совпадают по длине, и это тоже часть инварианта.
+    expect(view.items).toHaveLength(view.rows.length);
+  });
+});
+
 describe('single-flight (AC2)', () => {
   it('два одновременных прохода дают один запрос', async () => {
     let calls = 0;

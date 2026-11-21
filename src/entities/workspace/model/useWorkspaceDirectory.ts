@@ -1,5 +1,5 @@
 /**
- * Справочник имён областей на экране: чтение офлайн и запись свежего списка
+ * Справочник папок на экране: чтение офлайн и запись свежего списка
  * (AD-24, AD-37, AD-41, AD-50).
  *
  * Зачем отдельный срез модели. Имя папки нужно **строке списка**, а не экрану
@@ -9,55 +9,64 @@
  * данных), поэтому источник — локальная таблица `workspaces` (миграция v8), а
  * этот модуль — единственная дверь к ней на слое сущностей.
  *
+ * Почему в карте папка целиком, а не одно имя. Справочник пишет `name`, `kind` и
+ * `lifecycle`, и решение «рисовать ли бейдж» зависит от жизненного цикла: имя
+ * папки, которая уже удаляется или удалена, обещало бы `Restore` в папку, куда
+ * вернуться нельзя. Поэтому наружу уходит запись целиком (имя + вид + цикл), а
+ * не одна строка: спрашивать таблицу второй раз ради `lifecycle` значило бы
+ * завести второе чтение того же справочника.
+ *
  * Почему контроллер без React. Рендерера в закреплённом стеке нет, поэтому всё,
  * что можно проверить без него, живёт в контроллере: чтение справочника, сборка
- * карты имён, запись прочитанного списка областей и решение «есть ли бейдж».
- * Хук — тонкая обвязка `useSyncExternalStore`, как у снимка расписания
+ * карты папок и запись прочитанного списка областей. Хук — тонкая обвязка
+ * `useSyncExternalStore`, как у снимка расписания
  * (`entities/schedule/model/useNoteSchedule.ts`).
  *
  * Чего здесь нет и почему:
  * - сети: проход проекции читает `GET /workspaces` сам (`shared/lib/sync`), а
  *   экран областей пишет справочник своим успешным чтением;
- * - второго кэша: карта имён — это и есть прочитанная таблица (AD-51);
+ * - второго кэша: карта папок — это и есть прочитанная таблица (AD-51);
+ * - перевода строк: «контрактная папка → вход справочника» живёт в хранилище
+ *   (`shared/lib/storage`, `toDirectoryInputs`), а экран областей отдаёт сюда
+ *   контрактные строки, а не своё представление;
  * - прав, ролей и участников: справочник отвечает ровно на вопрос «как
- *   называется папка» (AD-11 не расширяется);
+ *   называется папка и можно ли в неё вернуться» (AD-11 не расширяется);
  * - собственного таймера очистки: удаление строк — дело wipe сессии (AD-37) и
- *   барьера авторизации (AD-32), а не чтения.
+ *   барьера авторизации (AD-32), а не чтения. Прунинг покинутых папок — дело
+ *   прохода проекции: у него полный авторитетный список и гарды эпохи/прохода,
+ *   поэтому экран только дописывает и не соревнуется с ним за удаление.
  */
 
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 
-import { COPY } from '@/shared/config';
+import type { Workspace } from '@/shared/api';
 import {
   listWorkspaceDirectory,
   openAppDatabase,
+  replaceWorkspaceDirectory,
+  toDirectoryInputs,
   upsertWorkspaceDirectory,
   type SqlDriver,
-  type WorkspaceDirectoryInput,
   type WorkspaceDirectoryRecord,
 } from '@/shared/lib/storage';
 
-/** Имена областей по их идентификатору. */
-export type WorkspaceNames = ReadonlyMap<string, string>;
-
-/** Что видит строка списка: карта имён плюс состояние чтения. */
-export interface WorkspaceDirectoryView {
-  /** `workspaceId → name`; папки, которой здесь нет, бейдж не получит. */
-  readonly names: WorkspaceNames;
-  /** Идёт первое чтение: до него «имени нет» — не факт, а ещё не прочитано. */
-  readonly loading: boolean;
-  /** Текст отказа чтения; `null` — чтение прошло. Без имён и адресов (AD-39). */
-  readonly error: string | null;
+/** Папка справочника в том виде, в каком её видит решение о бейдже. */
+export interface WorkspaceFolder {
+  /** Имя области последним известным ответом сервера. */
+  readonly name: string;
+  /** `PERSONAL`/`SHARED` контракта; неизвестное значение доезжает как есть (AD-38). */
+  readonly kind: string;
+  /** `READY`/`DELETING`/`TOMBSTONED`; неизвестное значение — как есть (AD-38). */
+  readonly lifecycle: string;
 }
 
-/** Строка списка областей, достаточная, чтобы записать справочник (E8-S1). */
-export interface WorkspaceDirectorySourceRow {
-  readonly id: string;
-  readonly name: string;
-  /** Вид строки в представлении экрана: `personal`/`shared` (не контракт). */
-  readonly kind: string;
-  /** Жизненный цикл контракта: `READY`/`DELETING`/`TOMBSTONED`. */
-  readonly lifecycle: string;
+/** Папки по их идентификатору. */
+export type WorkspaceFolders = ReadonlyMap<string, WorkspaceFolder>;
+
+/** Что видит строка списка: карта папок. */
+export interface WorkspaceDirectoryView {
+  /** `workspaceId → папка`; папки, которой здесь нет, бейдж не получит. */
+  readonly folders: WorkspaceFolders;
 }
 
 /**
@@ -67,79 +76,42 @@ export interface WorkspaceDirectorySourceRow {
  * наружу она не отдаётся вовсе: подписчик, поменявший карту, поменял бы
  * состояние движка в обход `refresh`.
  */
-const NO_NAMES: WorkspaceNames = new Map<string, string>();
+const NO_FOLDERS: WorkspaceFolders = new Map<string, WorkspaceFolder>();
 
 /** Начальное представление; тоже внутреннее — наружу уходит только снимок. */
-const EMPTY_VIEW: WorkspaceDirectoryView = {
-  names: NO_NAMES,
-  loading: true,
-  error: null,
-};
+const EMPTY_VIEW: WorkspaceDirectoryView = { folders: NO_FOLDERS };
 
-/** Текст отказа чтения: без значений полей и без payload (AD-39). */
-const READ_FAILURE_TEXT = COPY.errors.workspaceDirectoryRead;
-
-/** Текст отказа записи: «не сохранились имена», не «не прочитались» (AD-39). */
-const WRITE_FAILURE_TEXT = COPY.errors.workspaceDirectoryWrite;
-
-/**
- * Вид строки экрана → `kind` контракта, который лежит в справочнике.
- *
- * Переводятся только два известных значения: список областей не создаёт строк с
- * незнакомым `kind` (он отвечает `Unsupported`, AD-38), поэтому «угадывать
- * третий вариант» здесь нечего. Незнакомое значение сохраняется как пришло —
- * справочник не отбрасывает данные, которых не понимает.
- */
-function contractKind(kind: string): string {
-  if (kind === 'personal') {
-    return 'PERSONAL';
-  }
-
-  if (kind === 'shared') {
-    return 'SHARED';
-  }
-
-  return kind;
-}
-
-/**
- * Строки экрана → вход справочника (единственный перевод вида строки).
- *
- * `updatedAt` — метка записи, одна на весь снятый список: часы живут здесь, а не
- * в репозитории (в хранилище даты не разбираются и не форматируются).
- */
-export function toWorkspaceDirectoryInputs(
-  rows: readonly WorkspaceDirectorySourceRow[],
-  updatedAt: string = new Date().toISOString(),
-): readonly WorkspaceDirectoryInput[] {
-  return rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    kind: contractKind(row.kind),
-    lifecycle: row.lifecycle,
-    updatedAt,
-  }));
-}
-
-/** Карта имён из прочитанных строк справочника. */
-export function toWorkspaceNames(
+/** Карта папок из прочитанных строк справочника. */
+export function toWorkspaceFolders(
   records: readonly WorkspaceDirectoryRecord[],
-): WorkspaceNames {
-  const names = new Map<string, string>();
+): WorkspaceFolders {
+  const folders = new Map<string, WorkspaceFolder>();
 
   for (const record of records) {
-    names.set(record.id, record.name);
+    folders.set(record.id, {
+      name: record.name,
+      kind: record.kind,
+      lifecycle: record.lifecycle,
+    });
   }
 
-  return names;
+  return folders;
 }
 
-/** Зависимости контроллера: ровно три подменяемые точки. */
+/** Зависимости контроллера: ровно две подменяемые точки. */
 export interface WorkspaceDirectoryControllerDeps {
   /** Читает весь справочник из локальной базы; сети не касается. */
   readonly read: () => Promise<readonly WorkspaceDirectoryRecord[]>;
-  /** Записывает прочитанный список областей (обновляет существующие строки). */
-  readonly write: (rows: readonly WorkspaceDirectoryInput[]) => Promise<void>;
+  /**
+   * Дописывает справочник авторитетным списком областей.
+   *
+   * `null` — «списка нет» (`loading`/`error`/`unsupported`): справочник не
+   * трогается. Непустой список дописывается (`upsertMany`): удаление по разнице
+   * списков принадлежит проходу проекции, у которого полный ответ и гарды
+   * эпохи/прохода на месте. Пустой список — «папок не осталось»: единственный
+   * случай, когда экран обязан вычистить справочник, и он это делает заменой.
+   */
+  readonly write: (workspaces: readonly Workspace[]) => Promise<void>;
 }
 
 /** Контроллер справочника; React не нужен. */
@@ -148,37 +120,35 @@ export interface WorkspaceDirectoryController {
   subscribe(listener: () => void): () => void;
   /** Перечитывает справочник (после записи, роста версии проекции, входа). */
   refresh(): Promise<void>;
-  /** Записывает прочитанный список областей и перечитывает карту имён. */
-  remember(rows: readonly WorkspaceDirectorySourceRow[]): Promise<void>;
+  /**
+   * Дописывает прочитанный список областей и перечитывает карту папок.
+   *
+   * `null`/`undefined` — «данных нет»: список не читался, справочник не
+   * трогается. `[]` — «папок не осталось»: справочник вычищается. Разница
+   * значима: первое — не факт об областях, второе — факт.
+   */
+  remember(workspaces: readonly Workspace[] | null | undefined): Promise<void>;
   dispose(): void;
-}
-
-function viewOf(
-  records: readonly WorkspaceDirectoryRecord[],
-  loading: boolean,
-  error: string | null,
-): WorkspaceDirectoryView {
-  return { names: toWorkspaceNames(records), loading, error };
 }
 
 /**
  * Создаёт контроллер справочника.
  *
  * Контроллер не знает ни базы, ни страницы: он получает чтение и запись портами,
- * поэтому тест проверяет «три папки → три имени» без рендера и без сети.
+ * поэтому тест проверяет «две папки → две записи в карте» без рендера и без сети.
  *
  * Отказ записи не стирает прочитанную карту: справочник — кеш имён (AD-24), и
  * неудавшаяся запись означает «новое имя не сохранилось», а не «имён больше
  * нет». Отказ чтения так же не обнуляет карту — показывать «имени нет» вместо
- * уже прочитанного имени было бы ложью о локальных данных.
+ * уже прочитанного имени было бы ложью о локальных данных. Текста ошибки у
+ * справочника нет намеренно: бейдж папки — не то место, где пользователю
+ * говорят про диск, а решения о показе ошибки у потребителей не было.
  */
 export function createWorkspaceDirectoryController(
   deps: WorkspaceDirectoryControllerDeps,
 ): WorkspaceDirectoryController {
   const listeners = new Set<() => void>();
   let records: readonly WorkspaceDirectoryRecord[] = [];
-  let loading = true;
-  let error: string | null = null;
   let disposed = false;
   /**
    * Поколение чтений: растёт на каждый `refresh`.
@@ -192,7 +162,7 @@ export function createWorkspaceDirectoryController(
   let view: WorkspaceDirectoryView = EMPTY_VIEW;
 
   const emit = (): void => {
-    view = viewOf(records, loading, error);
+    view = { folders: toWorkspaceFolders(records) };
 
     for (const listener of listeners) {
       listener();
@@ -223,32 +193,25 @@ export function createWorkspaceDirectoryController(
         if (disposed || seq !== generation) return;
 
         records = next;
-        loading = false;
-        error = null;
       } catch {
-        if (disposed || seq !== generation) return;
-
-        loading = false;
-        error = READ_FAILURE_TEXT;
+        // Отказ чтения оставляет карту как была: она — последнее, что справочник
+        // действительно узнал, а не догадка о том, что папок нет.
+        return;
       }
 
       emit();
     },
 
-    async remember(rows: readonly WorkspaceDirectorySourceRow[]): Promise<void> {
-      if (disposed || rows.length === 0) return;
+    async remember(workspaces: readonly Workspace[] | null | undefined): Promise<void> {
+      // `null`/`undefined` — «данных нет», а не «папок нет»: стереть справочник
+      // по непрочитанному списку значило бы потерять имена, которые сервер
+      // подтверждал. Пустой массив до записи доходит: это авторитетный ответ.
+      if (disposed || workspaces === null || workspaces === undefined) return;
 
       try {
-        await deps.write(toWorkspaceDirectoryInputs(rows));
+        await deps.write(workspaces);
       } catch {
-        if (disposed) return;
-
-        loading = false;
-        // Отказ ЗАПИСИ — не отказ чтения: у причины своё сообщение, иначе
-        // пользователь искал бы сеть или базу там, где не сохранились имена.
-        error = WRITE_FAILURE_TEXT;
-        emit();
-
+        // Справочник остаётся прежним: имена — кеш, а не истина.
         return;
       }
 
@@ -267,9 +230,9 @@ export function createWorkspaceDirectoryController(
 /**
  * Сборка контроллера с настоящими точками чтения и записи.
  *
- * Отдельная функция, потому что проводку «карта имён из таблицы, запись —
- * upsertMany справочника» нужно проверять без рендерера: хук и тест зовут одну
- * сборку, а не её копию.
+ * Отдельная функция, потому что проводку «карта папок из таблицы, запись —
+ * дописывание авторитетного списка» нужно проверять без рендерера: хук и тест
+ * зовут одну сборку, а не её копию.
  */
 export function createAppWorkspaceDirectoryController(input: {
   readonly openDatabase?: () => Promise<{ readonly driver: SqlDriver }>;
@@ -282,10 +245,23 @@ export function createAppWorkspaceDirectoryController(input: {
 
       return listWorkspaceDirectory(db.driver);
     },
-    write: async (rows) => {
+    write: async (workspaces) => {
       const db = await openDatabase();
+      // Метку сверки ставит вызывающий: часов у хранилища нет, а у одного
+      // снятого списка обязана быть одна метка на все строки.
+      const inputs = toDirectoryInputs(workspaces, new Date().toISOString());
 
-      await upsertWorkspaceDirectory(db.driver, rows);
+      // Непустой список только дописывается: прунинг по разнице списков —
+      // дело прохода проекции, а второй удаляющий писатель гонялся бы с ним за
+      // одни и те же строки. Пустой список — «папок не осталось», и это
+      // единственный случай, когда экран обязан вычистить справочник.
+      if (inputs.length === 0) {
+        await replaceWorkspaceDirectory(db.driver, inputs);
+
+        return;
+      }
+
+      await upsertWorkspaceDirectory(db.driver, inputs);
     },
   });
 }
@@ -302,23 +278,21 @@ export interface UseWorkspaceDirectoryOptions {
   /**
    * Нужно ли читать справочник на этом экране.
    *
-   * Имена папок нужны корзине; обычный список живёт без них и не должен платить
+   * Папки нужны корзине; корень списка заметок живёт без них и не должен платить
    * запросом на каждый рост версии проекции. `false` — карта остаётся пустой,
-   * бейджа папки нет, ошибки нет: «не спрашивали» — не «не прочиталось».
+   * бейджа папки нет.
    */
   readonly enabled?: boolean;
 }
 
-/** Результат хука: карта имён, состояние чтения и два действия. */
+/** Результат хука: карта папок и запись прочитанного списка областей. */
 export interface WorkspaceDirectoryResult extends WorkspaceDirectoryView {
-  /** Перечитывает справочник вручную. */
-  readonly reload: () => void;
-  /** Записывает прочитанный список областей (успешное чтение экрана областей). */
-  readonly remember: (rows: readonly WorkspaceDirectorySourceRow[]) => void;
+  /** Дописывает прочитанный список областей; `null` — списка нет, не трогать. */
+  readonly remember: (workspaces: readonly Workspace[] | null) => void;
 }
 
 /**
- * Подписывает экран на справочник имён (AD-24, AD-41).
+ * Подписывает экран на справочник папок (AD-24, AD-41).
  *
  * Сеть отсюда не инициируется: справочник пишет проход проекции и экран
  * областей, а этот хук только читает локальную таблицу.
@@ -351,23 +325,12 @@ export function useWorkspaceDirectory(
     [controller],
   );
 
-  const reload = useCallback(() => {
-    void controller.refresh();
-  }, [controller]);
-
   const remember = useCallback(
-    (rows: readonly WorkspaceDirectorySourceRow[]) => {
-      void controller.remember(rows);
+    (workspaces: readonly Workspace[] | null) => {
+      void controller.remember(workspaces);
     },
     [controller],
   );
 
-  return {
-    ...view,
-    // `false` значит «на этом экране не спрашивали», а не «ещё не прочиталось»:
-    // иначе `loading: true` осталось бы навсегда и вызывающий ждал бы вечно.
-    loading: enabled ? view.loading : false,
-    reload,
-    remember,
-  };
+  return { folders: view.folders, remember };
 }

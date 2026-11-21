@@ -325,3 +325,6 @@ otes-list-workspace-missing.
 - source_spec: `_bmad-output/implementation-artifacts/spec-workspace-as-route.md`
   summary: Видимое состояние пункта создания («недоступен вне папки») и скрытие кнопки на /trash не наблюдаются ни одним тестом: в стеке нет компонентного harness, стражи проверяют только исходный текст.
   evidence: AppTabBar получает showCreate и disabled пункта, но ни один тест не исполняет разметку бара; последствие ограничено показом — действие всё равно защищено проверкой olderId === null. Закрывается вместе с любым компонентным тестом, если он появится.
+- source_spec: `_bmad-output/implementation-artifacts/spec-directory-lifecycle-and-prune.md`
+  summary: Три стража независимо реализуют «прочитать исходник из корня проекта» и обход файлов со своими наборами исключений (workspaceFoldersBoundary, personalWorkspaceNaming, workspaceDirectoryTranslation).
+  evidence: Копии расходятся в области сканирования (одни исключают `__tests__` и `src/test`, другие нет), поэтому одна и та же строка может упасть в одном страже и пройти в другом. Нужен общий `src/test/sources.ts` с одним набором исключений и проверкой существования файла.

@@ -163,7 +163,7 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
         3,
       ],
     );
-    // Справочник имён областей — тоже пользовательская строка (миграция v8):
+    // Справочник папок — тоже пользовательская строка (миграция v8):
     // после logout корзина следующего пользователя не должна получить чужие имена.
     await database.driver.run(
       `INSERT INTO workspaces (id, name, kind, lifecycle, updated_at)

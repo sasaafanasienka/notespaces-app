@@ -38,13 +38,28 @@ export interface WorkspaceListControllerDeps {
 
 /** Контроллер списка; React не нужен. */
 export interface WorkspaceListController {
-  getView(): WorkspaceListState;
+  getView(): WorkspaceListView;
   subscribe(listener: () => void): () => void;
   /** Первый проход (монтирование экрана). */
   open(): Promise<void>;
   /** Повторный проход: тот же путь, что и `open` (AC2). */
   reload(): Promise<void>;
   dispose(): void;
+}
+
+/**
+ * Снимок списка: состояние экрана и контрактные строки рядом с ним.
+ *
+ * Контрактные строки нужны не экрану, а справочнику папок: он пишет
+ * `name`/`kind`/`lifecycle` из ответа сервера, а `WorkspaceRow` — уже решение
+ * экрана (вид, роль, возможности) и для записи справочника не годится: `kind`
+ * там `personal`/`shared`, а не `PERSONAL`/`SHARED`. Поле лежит в снимке, а не
+ * отдаётся отдельным методом, потому что `useSyncExternalStore` требует одного
+ * стабильного значения: два источника разъехались бы на кадр.
+ */
+export interface WorkspaceListView extends WorkspaceListState {
+  /** Строки контракта в порядке сервера: из них пишется справочник папок. */
+  readonly items: readonly Workspace[];
 }
 
 /**
@@ -65,10 +80,15 @@ export function createWorkspaceListController(
   let disposed = false;
   let inFlight: Promise<void> | null = null;
 
-  let view = buildWorkspaceListState({ loading, failure, items });
+  const snapshot = (): WorkspaceListView => ({
+    ...buildWorkspaceListState({ loading, failure, items }),
+    items,
+  });
+
+  let view = snapshot();
 
   const emit = (): void => {
-    view = buildWorkspaceListState({ loading, failure, items });
+    view = snapshot();
 
     for (const listener of listeners) {
       listener();
@@ -125,7 +145,7 @@ export function createWorkspaceListController(
   }
 
   return {
-    getView(): WorkspaceListState {
+    getView(): WorkspaceListView {
       return view;
     },
 
@@ -157,8 +177,8 @@ export interface UseWorkspaceListOptions {
   readonly apiOrigin?: string;
 }
 
-/** Результат хука: состояние плюс явное перечитывание. */
-export interface WorkspaceListResultView extends WorkspaceListState {
+/** Результат хука: состояние, контрактные строки и явное перечитывание. */
+export interface WorkspaceListResultView extends WorkspaceListView {
   /** Перечитать список запросом (AC2). */
   reload: () => void;
 }

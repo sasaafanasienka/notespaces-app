@@ -181,7 +181,7 @@ describe('E8: слои и стили (AD-50)', () => {
   });
 });
 
-describe('E8: схема не сдвинулась, кроме справочника имён (AD-25)', () => {
+describe('E8: схема не сдвинулась, кроме справочника папок (AD-25)', () => {
   it('остаётся v8 и те же девять таблиц сессии', () => {
     const migrations = read(join(SOURCE_ROOT, 'shared', 'lib', 'storage', 'migrations', 'index.ts'));
     const wipe = read(join(SOURCE_ROOT, 'shared', 'lib', 'session', 'wipe.ts'));
@@ -208,7 +208,7 @@ describe('E8: схема не сдвинулась, кроме справочн�
     expect(migrations).not.toContain('workspace_members(');
     expect(migrations).not.toContain('workspace_invitations(');
 
-    // Справочник имён (v8) — не кеш списка областей, а подпись строки: в нём
+    // Справочник папок (v8) — не кеш списка областей, а подпись строки: в нём
     // ровно пять колонок и нет ни роли, ни владельца, ни прав (AD-11 не
     // расширяется).
     const directory = read(

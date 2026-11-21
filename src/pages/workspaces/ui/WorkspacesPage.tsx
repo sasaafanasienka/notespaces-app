@@ -6,7 +6,7 @@
  * импортировать несколько срезов (AD-50):
  * - `entities/session` даёт состояние сессии и доступ к токену;
  * - `entities/workspace` — список (`useWorkspaceList`), форму создания
- *   (`useCreateWorkspace`) и справочник имён (`useWorkspaceDirectory`);
+ *   (`useCreateWorkspace`) и справочник папок (`useWorkspaceDirectory`);
  * - `shared/ui` — единственная дверь к разметке (AD-52).
  *
  * Что решает страница, а что — модель: видимость строк, пустота, отказ,
@@ -82,7 +82,7 @@ export function WorkspacesPage() {
   const view = workspacesScreenState({ list, form: create, formOpen });
 
   /**
-   * Успешное чтение списка обновляет справочник имён (миграция v8).
+   * Успешное чтение списка дописывает справочник папок (миграция v8).
    *
    * Зачем это здесь, а не только в проходе проекции: проход читает `GET
    * /workspaces` при входе и возврате из background, а переименование области
@@ -91,12 +91,17 @@ export function WorkspacesPage() {
    * список.
    *
    * Что именно писать, решает `workspaceDirectoryRows`: только полный
-   * прочитанный ответ (`ready`) даёт строки, `loading`/`error`/`unsupported` —
-   * ничего (AD-38), `empty` — пустой список, а не «стереть справочник».
+   * прочитанный ответ (`ready`) даёт строки, `loading`/`error`/`unsupported`/
+   * `empty` — `null`, то есть «писать нечего и трогать нечего» (AD-38). Удаление
+   * покинутых папок сюда не входит: им владеет проход проекции, у которого
+   * полный авторитетный список; экран дописывает и не соревнуется с ним.
+   *
+   * Строки — контрактные (`list.items`), а не строки экрана: справочник хранит
+   * `kind`/`lifecycle` контракта, и перевод в его вход один — в хранилище.
    */
   const rowsToRemember = useMemo(
-    () => workspaceDirectoryRows(list.phase, list.rows),
-    [list.phase, list.rows],
+    () => workspaceDirectoryRows(list.phase, list.items),
+    [list.phase, list.items],
   );
   const rememberRows = directory.remember;
   useEffect(() => {
@@ -108,7 +113,7 @@ export function WorkspacesPage() {
    *
    * Папка — место, а не режим: нажатие ничего не запоминает, а ведёт на
    * `/workspace/<id>/notes?name=…&kind=…`. Имя и вид едут параметрами как
-   * подсказка на первый кадр: источник подписи — справочник имён в SQLite (v8),
+   * подсказка на первый кадр: источник подписи — справочник папок в SQLite (v8),
    * а параметр позволяет показать шапку раньше его чтения и работает для ссылки.
    */
   const openWorkspace = useCallback(

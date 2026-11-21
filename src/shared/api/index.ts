@@ -80,6 +80,11 @@ export {
   type HttpTransport,
   type TransportErrorKind,
 } from './transport';
+export {
+  isRestorableLifecycle,
+  RESTORABLE_LIFECYCLE,
+  type RestorableLifecycle,
+} from './workspaceLifecycle';
 export type {
   AcceptInvitationInput,
   AcceptInvitationResult,

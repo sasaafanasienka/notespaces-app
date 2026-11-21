@@ -33,12 +33,12 @@ import {
 } from '../../api';
 import { COPY } from '../../config';
 import {
+  toDirectoryInputs,
+  replaceWorkspaceDirectory,
   upsertMany,
-  upsertWorkspaceDirectory,
   type Db,
   type NoteInput,
   type SqlDriver,
-  type WorkspaceDirectoryInput,
 } from '../storage';
 
 /**
@@ -264,10 +264,10 @@ export function selectPersonalWorkspace(workspaces: readonly Workspace[]): Works
  *
  * Отдельно от выбора личного workspace (`selectPersonalWorkspace`), потому что
  * прочитанный список нужен дважды: чтобы найти личную область **и** чтобы
- * записать справочник имён (`upsertWorkspaceDirectory`). Ранний выход по двум
+ * записать справочник папок (`replaceWorkspaceDirectory`). Ранний выход по двум
  * найденным личным областям остаётся: дальше решать нечего, но тогда справочник
  * не пишется вовсе — при `WORKSPACE_AMBIGUOUS` проход всё равно терминален, а
- * половина списка имён хуже, чем отсутствие записи.
+ * половина списка папок хуже, чем отсутствие записи.
  */
 export async function collectWorkspaces(
   client: ProjectionClient,
@@ -317,29 +317,8 @@ export async function resolvePersonalWorkspace(
 }
 
 /**
- * Прочитанные области → вход справочника (AD-38).
- *
- * Перевод один и в одном месте: справочник хранит `kind`/`lifecycle` строками,
- * и второй такой перевод (в странице, в хуке) разошёлся бы с этим при первом же
- * изменении контракта. Неизвестные значения не отбрасываются: они доезжают до
- * таблицы как есть, а `Unsupported` решается слоем выше.
- *
- * `updatedAt` — метка записи, одна на весь снятый список: часы живут здесь, а не
- * в репозитории (в хранилище даты не разбираются и не форматируются).
+ * Считает личные `READY`-области в наборе: больше одной — `WORKSPACE_AMBIGUOUS`.
  */
-export function toWorkspaceDirectoryInputs(
-  workspaces: readonly Workspace[],
-  updatedAt: string = new Date().toISOString(),
-): readonly WorkspaceDirectoryInput[] {
-  return workspaces.map((workspace) => ({
-    id: workspace.id,
-    name: workspace.name,
-    kind: workspace.kind,
-    lifecycle: workspace.lifecycle,
-    updatedAt,
-  }));
-}
-
 function countPersonalReady(workspaces: readonly Workspace[]): number {
   return workspaces.filter(
 
@@ -462,13 +441,13 @@ export function createProjectionRefresher(
   let inFlight: Promise<void> | null = null;
   let stopListening: (() => void) | null = null;
   /**
-   * Записан ли справочник имён в текущей сессии.
+   * Записан ли справочник папок в текущей сессии.
    *
    * Нужен затем, что `workspaceId` может быть восстановлен из локальной проекции
    * (холодный старт офлайн, AD-24): тогда личный workspace известен, а список
    * областей в этой сессии ещё не читался, и справочник остался бы пустым до
    * открытия экрана областей. Первый включённый проход дособирает список и
-   * записывает имена, не перерезолвя личную область. Сбрасывается вместе с
+   * записывает папки, не перерезолвя личную область. Сбрасывается вместе с
    * состоянием проекции: таблица сессионная и после wipe пуста (AD-37).
    */
   let directorySynced = false;
@@ -553,7 +532,7 @@ export function createProjectionRefresher(
     epoch: number | null,
   ): Promise<void> {
     let appliedRows = 0;
-    /** Прочитанный на этом проходе список областей — вход справочника имён. */
+    /** Прочитанный на этом проходе список областей — вход справочника папок. */
     let collected: readonly Workspace[] | null = null;
 
     try {
@@ -590,7 +569,7 @@ export function createProjectionRefresher(
       const db = await options.openDatabase();
 
       /**
-       * Справочник имён областей пишется **до** выгрузки заметок (AD-24).
+       * Справочник папок пишется **до** выгрузки заметок (AD-24).
        *
        * Порядок не косметический: имя папки нужно строке корзины, которая
        * читается из той же базы, и запись после заметок оставила бы окно, в
@@ -622,7 +601,20 @@ export function createProjectionRefresher(
       if (collected !== null && !directorySynced) {
         assertSameEpoch(epoch, input.getEpoch);
         assertCurrentPass(passId);
-        await upsertWorkspaceDirectory(db.driver, toWorkspaceDirectoryInputs(collected));
+        // Удаление принадлежит этому проходу и только ему: здесь полный
+        // авторитетный список (все страницы `GET /workspaces`) и проверки
+        // поколения/прохода прямо перед записью, поэтому замена — а не
+        // дописывание — удаляет папки, покинутые с любого устройства. Экран
+        // областей только дописывает: второй удаляющий писатель гонялся бы с
+        // проходом за одни и те же строки, а `shrink`-ответ экрана мог бы стереть
+        // имя, которое проход уже подтвердил.
+        //
+        // Перевод в вход справочника при этом один — `toDirectoryInputs` из
+        // хранилища: `kind`/`lifecycle` не нормализуются двумя путями.
+        await replaceWorkspaceDirectory(
+          db.driver,
+          toDirectoryInputs(collected, new Date().toISOString()),
+        );
         directorySynced = true;
       }
 

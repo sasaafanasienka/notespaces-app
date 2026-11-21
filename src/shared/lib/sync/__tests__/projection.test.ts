@@ -417,12 +417,13 @@ describe('projection writes the workspace directory (v8, AD-24)', () => {
     await refresher.refresh({ enabled: true });
 
     // В справочнике — области из ответа `GET /workspaces`, а не только личная:
-    // корзина подписывает строки всех папок.
+    // корзина подписывает строки всех папок. Сверяется вся строка, а не только
+    // имя: бейдж гейтится по `lifecycle`, а `kind` отличает личную папку от общей.
     const afterFirst = await listWorkspaceDirectory(db.driver);
 
-    expect(afterFirst.map(({ id, name }) => ({ id, name }))).toEqual([
-      { id: WORKSPACE_ID, name: 'Личное' },
-      { id: SHARED_WORKSPACE_ID, name: 'Команда' },
+    expect(afterFirst.map(({ id, name, kind, lifecycle }) => ({ id, name, kind, lifecycle }))).toEqual([
+      { id: WORKSPACE_ID, name: 'Личное', kind: 'PERSONAL', lifecycle: 'READY' },
+      { id: SHARED_WORKSPACE_ID, name: 'Команда', kind: 'SHARED', lifecycle: 'READY' },
     ]);
 
     await refresher.refresh({ enabled: true });
@@ -431,6 +432,43 @@ describe('projection writes the workspace directory (v8, AD-24)', () => {
     const afterSecond = await listWorkspaceDirectory(db.driver);
     expect(afterSecond).toHaveLength(2);
     expect(afterSecond.map(({ id }) => id)).toEqual([WORKSPACE_ID, SHARED_WORKSPACE_ID]);
+  });
+
+  it('removes folders that the authoritative list no longer contains (pass owns pruning)', async () => {
+    // Первый проход: сервер отдаёт личную папку и общую.
+    const first = await makeHarness([
+      pageStep(
+        [
+          workspace({ id: WORKSPACE_ID, name: 'Личное' }),
+          workspace({ id: SHARED_WORKSPACE_ID, kind: 'SHARED', name: 'Команда' }),
+        ],
+        null,
+      ),
+      pageStep([note(1)], null),
+    ]);
+
+    await first.refresher.refresh({ enabled: true });
+
+    expect(await listWorkspaceDirectory(first.db.driver)).toHaveLength(2);
+
+    // Второй проход в новой сессии: пользователь вышел из общей папки на другом
+    // устройстве, и полный ответ её больше не содержит — строка обязана уйти,
+    // иначе бейдж обещал бы `Restore` в папку, которой нет.
+    const second = await makeHarness(
+      [
+        pageStep([workspace({ id: WORKSPACE_ID, name: 'Личное' })], null),
+        pageStep([note(1)], null),
+      ],
+      { db: first.db },
+    );
+
+    await second.refresher.refresh({ enabled: true });
+
+    const afterSecond = await listWorkspaceDirectory(first.db.driver);
+
+    expect(afterSecond.map(({ id, name }) => ({ id, name }))).toEqual([
+      { id: WORKSPACE_ID, name: 'Личное' },
+    ]);
   });
 
   it('fills the directory on the first enabled pass when the workspace came from the local projection', async () => {
@@ -453,8 +491,8 @@ describe('projection writes the workspace directory (v8, AD-24)', () => {
     await refresher.refresh({ enabled: true });
 
     const directory = await listWorkspaceDirectory(db.driver);
-    expect(directory.map(({ id, name }) => ({ id, name }))).toEqual([
-      { id: WORKSPACE_ID, name: 'Личное' },
+    expect(directory.map(({ id, name, kind, lifecycle }) => ({ id, name, kind, lifecycle }))).toEqual([
+      { id: WORKSPACE_ID, name: 'Личное', kind: 'PERSONAL', lifecycle: 'READY' },
     ]);
     expect(refresher.getSnapshot().workspaceId).toBe(WORKSPACE_ID);
   });
