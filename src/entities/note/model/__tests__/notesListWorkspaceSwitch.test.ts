@@ -2,7 +2,7 @@
  * Переключение активного workspace фильтрует список заметок (E8-S6, AC1, AC5;
  * AD-24, AD-37, AD-41).
  *
- * Тест идёт через ту же сборку, что и экран: `createWorkspaceNotesList` читает
+ * Тест идёт через ту же сборку, что и экран: `createNotesList` читает
  * строки из настоящей SQLite (`openTestDatabase`), а не из подделки. Переключение
  * здесь — смена идентификатора, который получает эта сборка: ровно то, что
  * делает `useNotesList`, когда пользователь выбирает другую область.
@@ -24,7 +24,7 @@ import { upsertMany, type Db } from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
 
 import { joinHydrateTargetsKey } from '../contentLocalHydrate';
-import { createWorkspaceNotesList } from '../notesListState';
+import { createNotesList } from '../notesListState';
 
 const PERSONAL = '01JPERSONAL000000000000001';
 const SHARED_A = '01JSHAREDA0000000000000001';
@@ -57,7 +57,7 @@ async function seed(db: Db): Promise<void> {
 
 /** Читает список области той же сборкой, что и экран, и убирает контроллер. */
 async function rowsOf(db: Db, workspaceId: string): Promise<readonly string[]> {
-  const controller = createWorkspaceNotesList(workspaceId, 'list', async () => db);
+  const controller = createNotesList({ workspaceId, mode: 'list' }, async () => db);
 
   try {
     await controller.loadFirst();
@@ -108,9 +108,8 @@ describe('фильтр списка заметок по активному works
     try {
       await seed(db);
 
-      const controller = createWorkspaceNotesList(
-        '01JEMPTY00000000000000001',
-        'list',
+      const controller = createNotesList(
+        { workspaceId: '01JEMPTY00000000000000001', mode: 'list' },
         async () => db,
       );
 

@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  *
  * Тест держит границу, которую иначе пришлось бы проверять рендером (его в
  * закреплённом стеке нет): контроллер собирается **той же** функцией, что и в
- * приложении (`createWorkspaceNotesList` из `useNotesList`), читает
+ * приложении (`createNotesList` из `useNotesList`), читает
  * **настоящую** базу через настоящий `openAppDatabase`, подменён только
  * открыватель `expo-sqlite` (`src/test/fakeExpoSqlite.ts`), сети нет.
  *
@@ -50,11 +50,11 @@ async function createHarness() {
 
   const expo = await import('expo-sqlite');
   const slice = await import('@/shared/lib/storage');
-  const { createWorkspaceNotesList } = await import('../notesListState');
+  const { createNotesList } = await import('../notesListState');
 
   return {
     slice,
-    controller: createWorkspaceNotesList('ws-1'),
+    controller: createNotesList({ workspaceId: 'ws-1' }),
     openDatabaseAsync: vi.mocked(expo.openDatabaseAsync) as unknown as ReturnType<typeof vi.fn>,
   };
 }

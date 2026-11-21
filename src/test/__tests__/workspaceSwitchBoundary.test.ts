@@ -32,7 +32,7 @@ import { upsertMany, type Db } from '@/shared/lib/storage';
 import { LATEST_SCHEMA_VERSION } from '@/shared/lib/storage/migrations';
 import { openTestDatabase } from '@/test/database';
 
-import { createWorkspaceNotesList } from '@/entities/note/model/notesListState';
+import { createNotesList } from '@/entities/note/model/notesListState';
 import {
   getWorkspaceSelection,
   resetWorkspaceSelection,
@@ -409,7 +409,10 @@ describe('полная цепочка переключения на настоя
     expect(after?.id).toBe(SHARED_A);
     expect(after?.name).toBe('Дача');
 
-    const controller = createWorkspaceNotesList(after?.id ?? '', 'list', async () => database);
+    const controller = createNotesList(
+      { workspaceId: after?.id ?? '', mode: 'list' },
+      async () => database,
+    );
 
     try {
       await controller.loadFirst();
@@ -583,7 +586,10 @@ describe('полная цепочка переключения на настоя
 
       expect(active?.id).toBe(target);
 
-      const controller = createWorkspaceNotesList(active?.id ?? '', 'list', async () => database);
+      const controller = createNotesList(
+        { workspaceId: active?.id ?? '', mode: 'list' },
+        async () => database,
+      );
       try {
         await controller.loadFirst();
       } finally {

@@ -1,7 +1,7 @@
 ﻿/**
  * Список показывает черновик из outbox (E6-S8, AC1, AC7; AD-24, AD-28, AD-54).
  *
- * Тест идёт через **ту же** сборку, что и приложение (`createWorkspaceNotesList`),
+ * Тест идёт через **ту же** сборку, что и приложение (`createNotesList`),
  * только с подставленным открытием базы: `openAppDatabase` — синглтон процесса, а
  * тест обязан видеть временный файл. Поэтому проверяется поведение композиции, а
  * не её копия в тесте.
@@ -16,7 +16,7 @@ import { createNote, deleteNote } from '@/shared/lib/sync';
 import { listByIds, upsertMany, type Db } from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
 
-import { createWorkspaceNotesList } from '../notesListState';
+import { createNotesList } from '../notesListState';
 import { collectPrefetchTargets } from '../contentPrefetch';
 
 const WORKSPACE_ID = '01JWORKSPACE0000000000000A';
@@ -37,7 +37,7 @@ function noteInput(noteId: string, overrides: Record<string, unknown> = {}) {
 
 /** Контроллер с настоящей базой: та же дверь, что у хука. */
 function listController(db: Db) {
-  return createWorkspaceNotesList(WORKSPACE_ID, 'list', async () => db);
+  return createNotesList({ workspaceId: WORKSPACE_ID, mode: 'list' }, async () => db);
 }
 
 describe('черновик в обычном списке (AC1)', () => {

@@ -642,6 +642,30 @@ describe('корзина: режим экрана (E6-S8, AC6; AD-46)', () => {
     expect(screen.canRetry).toBe(false);
   });
 
+  it('корзина не ждёт резолва области: missing/error не дают workspace-missing', () => {
+    for (const workspaceStatus of ['missing', 'error', 'resolving'] as const) {
+      expect(
+        resolveNotesListScreen({ ...base, workspaceStatus, listStatus: 'ready', mode: 'trash' }),
+      ).toMatchObject({ kind: 'trash-list', canRetry: false });
+
+      expect(
+        resolveNotesListScreen({ ...base, workspaceStatus, listStatus: 'empty', mode: 'trash' }),
+      ).toMatchObject({ kind: 'trash-empty', canRetry: false });
+    }
+  });
+
+  it('пока корзина читается, экран показывает скелетоны, а не пустоту', () => {
+    const screen = resolveNotesListScreen({
+      ...base,
+      workspaceStatus: 'missing',
+      listStatus: 'loading',
+      mode: 'trash',
+    });
+
+    expect(screen.kind).toBe('loading');
+    expect(screen.skeletonCount).toBe(NOTES_LIST_MIN_SKELETONS);
+  });
+
   it('DEGRADED показывает данные корзины с баннером, а не ошибку', () => {
     const screen = resolveNotesListScreen({
       ...base,

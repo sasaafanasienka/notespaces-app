@@ -301,7 +301,9 @@ describe('E8: сквозной сценарий идёт продуктом, а 
       'createWorkspaceSettingsController',
       'createWorkspaceInvitationsController',
       'createAcceptInvitationController',
-      'createWorkspaceNotesList',
+      // Скобка не косметика: `createNotesList` — префикс `createNotesListController`,
+      // и без неё сценарий мог бы перейти на контроллер-фабрику, оставшись зелёным.
+      'createNotesList(',
     ]) {
       expect(test, needle).toContain(needle);
     }

@@ -22,10 +22,11 @@
 
 import {
   count,
+  countTrash,
   forgetRejectedAppDatabase,
   isSchemaNewerThanAppError,
-  listByLifecycle,
   listByWorkspace,
+  listTrash,
   openAppDatabase,
   UNSUPPORTED,
   type Db,
@@ -246,9 +247,15 @@ export interface NotesListController {
   dispose: () => void;
 }
 
-/** Параметры контроллера: workspace и две подменяемые точки чтения. */
+/** Параметры контроллера: область (или её отсутствие в корзине) и две подменяемые точки чтения. */
 export interface NotesListControllerOptions {
-  readonly workspaceId: string;
+  /**
+   * Область списка; `null` — корзина, которой область не нужна (E6-S8, AC6).
+   *
+   * `null` допустим только вместе с `mode: 'trash'`: список без области не
+   * читается, и такой контроллер создаёт не хук, а ошибка вызывающего.
+   */
+  readonly workspaceId: string | null;
   readonly loadPage: NotesPageLoader;
   readonly loadTotal: NotesTotalLoader;
   readonly pageSize?: number;
@@ -466,7 +473,73 @@ export function createNotesListController(
 }
 
 /**
- * Список одного workspace: контроллер с настоящими точками чтения (E3H-S4, AC1).
+ * Что читает контроллер: одна область или корзина всех областей (E6-S8, AC6).
+ *
+ * Режим — параметр одного контроллера, а не второй контроллер: состояния,
+ * курсор и защита от параллельных чтений у списка и корзины одинаковы, и
+ * разойтись они не должны. `workspaceId` у корзины отсутствует: в ней лежат
+ * `TOMBSTONED` всех папок, а не одной.
+ */
+export interface NotesListScope {
+  /** Режим выборки; по умолчанию `list` (E6-S8, AC6). */
+  readonly mode?: NotesListMode;
+  /**
+   * Область списка; корзине не нужна и не передаётся (E6-S8, AC6).
+   *
+   * `null`/отсутствие вместе с `mode: 'list'` — ошибка вызывающего: список без
+   * области не читается, и подставлять «первую попавшуюся» нельзя.
+   */
+  readonly workspaceId?: string | null;
+}
+
+/** Сообщение о списке без области: это ошибка вызова, а не пустой список. */
+const LIST_WITHOUT_WORKSPACE = 'Notes list requires a workspace';
+
+/** Идентификатор области списка; `null` — ошибка вызывающего (E2-S3, AC5). */
+function requireWorkspaceId(workspaceId: string | null): string {
+  if (workspaceId === null) {
+    throw new Error(LIST_WITHOUT_WORKSPACE);
+  }
+
+  return workspaceId;
+}
+
+/**
+ * Решает, что читает контроллер: корзину, одну область или ничего (E6-S8, AC6).
+ *
+ * Зачем отдельная функция, а не условие в хуке. Рендерера в закреплённом стеке
+ * нет, а это решение — правило, от которого зависит, покажет ли корзина хоть
+ * что-нибудь: корзина читается без области, список без области не читается
+ * вовсе. Проверить такое условие исходным текстом хука нельзя
+ * (`src/test/__tests__/projectionTriggerDeps.test.ts` доказывает только
+ * зависимости эффекта), поэтому оно живёт здесь и проверяется вызовом.
+ *
+ * `null` — читать нечего: область для списка не передана. Это не пустой список
+ * и не отказ чтения, а отсутствие запроса (E2-S3, AC5).
+ */
+export function resolveNotesListScope(input: {
+  readonly mode?: NotesListMode;
+  readonly workspaceId?: string | null;
+}): NotesListScope | null {
+  const mode = input.mode ?? 'list';
+
+  if (mode === 'trash') {
+    // Область корзине не нужна и не передаётся: с ней смена папки
+    // пересоздавала бы контроллер и перечитывала общую корзину.
+    return { mode };
+  }
+
+  const workspaceId = input.workspaceId ?? null;
+
+  if (workspaceId === null || workspaceId.trim() === '') {
+    return null;
+  }
+
+  return { mode, workspaceId };
+}
+
+/**
+ * Список заметок или корзина: контроллер с настоящими точками чтения (E3H-S4, AC1).
  *
  * Зачем отдельная сборка, а не создание контроллера в хуке. Проводку «повтор
  * снимает запомненный отказ открытия базы» нужно чем-то проверять, а рендерера в
@@ -474,12 +547,18 @@ export function createNotesListController(
  * зовут одну и ту же функцию: тест, который прошёл через неё, доказывает именно
  * то, что делает приложение, а не его копию. Страница сюда не обращается (AD-50),
  * её дверь — хук `useNotesList`.
+ *
+ * Один контроллер на оба режима: `trash` читает `listTrash`/`countTrash` без
+ * области, `list` — прежние `listByWorkspace`, `listDrafts` и
+ * `listPendingDeleteIds` по своей области.
  */
-export function createWorkspaceNotesList(
-  workspaceId: string,
-  mode: NotesListMode = 'list',
+export function createNotesList(
+  scope: NotesListScope,
   openDatabase: () => Promise<Pick<Db, 'driver'>> = openAppDatabase,
 ): NotesListController {
+  const mode = scope.mode ?? 'list';
+  const workspaceId = scope.workspaceId ?? null;
+
   return createNotesListController({
     workspaceId,
     mode,
@@ -487,13 +566,14 @@ export function createWorkspaceNotesList(
       const db = await openDatabase();
 
       if (request.mode === 'trash') {
-        return listByLifecycle(db.driver, request.workspaceId, 'TOMBSTONED', {
+        return listTrash(db.driver, {
           limit: request.limit,
           cursor: request.cursor,
         });
       }
 
-      const page = await listByWorkspace(db.driver, request.workspaceId, {
+      const listWorkspaceId = requireWorkspaceId(request.workspaceId);
+      const page = await listByWorkspace(db.driver, listWorkspaceId, {
         limit: request.limit,
         cursor: request.cursor,
       });
@@ -505,8 +585,8 @@ export function createWorkspaceNotesList(
       }
 
       const [drafts, hiddenIds] = await Promise.all([
-        listDrafts(db.driver, request.workspaceId),
-        listPendingDeleteIds(db.driver, request.workspaceId),
+        listDrafts(db.driver, listWorkspaceId),
+        listPendingDeleteIds(db.driver, listWorkspaceId),
       ]);
 
       const hidden = new Set(hiddenIds);
@@ -521,16 +601,17 @@ export function createWorkspaceNotesList(
           .map(toDraftProjection),
       };
     },
-    loadTotal: async (id) => {
+    loadTotal: async (totalWorkspaceId) => {
       const db = await openDatabase();
 
       if (mode === 'trash') {
-        return count(db.driver, id, { lifecycle: 'TOMBSTONED' });
+        return countTrash(db.driver);
       }
 
+      const listWorkspaceId = requireWorkspaceId(totalWorkspaceId);
       const [total, hiddenIds] = await Promise.all([
-        count(db.driver, id),
-        listPendingDeleteIds(db.driver, id),
+        count(db.driver, listWorkspaceId),
+        listPendingDeleteIds(db.driver, listWorkspaceId),
       ]);
 
       // Скрытая строка всё ещё `READY` в базе, но в списке её нет: подпись

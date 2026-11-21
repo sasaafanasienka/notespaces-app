@@ -7,6 +7,7 @@ import {
   describeLoadError,
   notesListReducer,
   readFailureKind,
+  resolveNotesListScope,
 } from '../notesListState';
 
 function makeNote(id: string, overrides: Partial<NoteProjection> = {}): NoteProjection {
@@ -318,5 +319,34 @@ describe('readFailureKind (E3H-S4, AC2)', () => {
     expect(readFailureKind(new Error('disk I/O error'))).toBe('retry');
     expect(readFailureKind(undefined)).toBe('retry');
     expect(readFailureKind('boom')).toBe('retry');
+  });
+});
+
+describe('resolveNotesListScope (E6-S8, AC6)', () => {
+  it('корзина читается без области', () => {
+    expect(resolveNotesListScope({ mode: 'trash' })).toEqual({ mode: 'trash' });
+  });
+
+  it('корзина не тащит область, даже если её передали', () => {
+    // Иначе смена папки пересоздавала бы контроллер и перечитывала общую корзину.
+    expect(resolveNotesListScope({ mode: 'trash', workspaceId: 'ws-1' })).toEqual({ mode: 'trash' });
+  });
+
+  it('список без области не читается вовсе', () => {
+    expect(resolveNotesListScope({})).toBeNull();
+    expect(resolveNotesListScope({ mode: 'list' })).toBeNull();
+    expect(resolveNotesListScope({ mode: 'list', workspaceId: null })).toBeNull();
+    expect(resolveNotesListScope({ mode: 'list', workspaceId: '   ' })).toBeNull();
+  });
+
+  it('список с областью читает ровно её', () => {
+    expect(resolveNotesListScope({ workspaceId: 'ws-1' })).toEqual({
+      mode: 'list',
+      workspaceId: 'ws-1',
+    });
+    expect(resolveNotesListScope({ mode: 'list', workspaceId: 'ws-2' })).toEqual({
+      mode: 'list',
+      workspaceId: 'ws-2',
+    });
   });
 });

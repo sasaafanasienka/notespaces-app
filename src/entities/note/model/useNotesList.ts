@@ -4,17 +4,18 @@
  * Хук — тонкая привязка к чистому ядру `notesListState.ts`: вся логика
  * (страницы, дедупликация, защита от параллельных загрузок, повтор) живёт там и
  * покрыта тестами без рендера (AC8). Здесь остаётся только React: один
- * контроллер на `workspaceId`, подписка через `useSyncExternalStore` и чтение
+ * контроллер на область и режим, подписка через `useSyncExternalStore` и чтение
  * первой страницы при монтировании и при росте версии проекции.
  *
  * Чтение идёт только из локальной базы (`shared/lib/storage`): ни одного
  * сетевого вызова в этом срезе нет (NFR5, AC7, AC10). Обращения к движку
- * хранилища собраны в `createWorkspaceNotesList` (`notesListState.ts`) — это
+ * хранилища собраны в `createNotesList` (`notesListState.ts`) — это
  * единственное место среза, которому разрешено звать движок напрямую (AD-41,
  * AD-50); хук только держит контроллер и подписку.
  *
  * `workspaceId: null` (E2-S3, AC5) — workspace ещё не найден: хука контроллера
- * нет, к базе не уходит ни одного запроса, состояние — пустое.
+ * нет, к базе не уходит ни одного запроса, состояние — пустое. В корзине
+ * (E6-S8, AC6) область не нужна вовсе: `null` там — норма, а не «читать нечего».
  *
  * **Почему версия проекции — зависимость эффекта, а не ключ `useMemo`.**
  * В сборке включён React Compiler (`app.json` → `experiments.reactCompiler`), и
@@ -30,7 +31,7 @@
 
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 
-import { createWorkspaceNotesList } from './notesListState';
+import { createNotesList, resolveNotesListScope } from './notesListState';
 import {
   EMPTY_NOTES_LIST_STATE,
   type NotesListResult,
@@ -68,13 +69,19 @@ export function useNotesList(options: UseNotesListOptions): NotesListResult {
   // не входит (см. комментарий в шапке файла).
   //
   // Сборка контроллера вместе с точками чтения живёт в `notesListState.ts`
-  // (`createWorkspaceNotesList`): так проводку «повтор забывает запомненный
-  // отказ открытия базы» проверяет тест, который зовёт ту же функцию, а не её
-  // копию в тесте (E3H-S4, AC1).
-  const controller = useMemo(
-    () => (workspaceId === null ? null : createWorkspaceNotesList(workspaceId, mode)),
-    [workspaceId, mode],
-  );
+  // (`createNotesList`): так проводку «повтор забывает запомненный отказ
+  // открытия базы» проверяет тест, который зовёт ту же функцию, а не её копию в
+  // тесте (E3H-S4, AC1).
+  //
+  // Корзина (E6-S8, AC6) — исключение из «без области не читаем»: ей область не
+  // нужна, поэтому контроллер создаётся и при `workspaceId === null`. Само
+  // правило живёт в `resolveNotesListScope`: от него зависит, покажет ли корзина
+  // хоть что-нибудь, и проверять его текстом хука нельзя (рендерера нет).
+  const controller = useMemo(() => {
+    const scope = resolveNotesListScope({ mode, workspaceId });
+
+    return scope === null ? null : createNotesList(scope);
+  }, [workspaceId, mode]);
 
   const state = useSyncExternalStore(
     controller?.subscribe ?? subscribeNothing,

@@ -9,7 +9,16 @@ import { openNodeDatabase } from '../../db/nodeDriver';
 import { openDatabase } from '../../db/openDatabase';
 import * as storageApi from '../../index';
 import { toNoteProjection, type NoteRow } from '../noteMapping';
-import { count, insertMany, listAfter, listByIds, listByWorkspace, upsertMany } from '../notesRepository';
+import {
+  count,
+  countTrash,
+  insertMany,
+  listAfter,
+  listByIds,
+  listByWorkspace,
+  listTrash,
+  upsertMany,
+} from '../notesRepository';
 import type { ListNotesOptions, NoteInput } from '../types';
 
 /**
@@ -286,6 +295,95 @@ describe('count', () => {
 
     const purging = await listByWorkspace(db.driver, WORKSPACE_A, { lifecycle: 'PURGING' });
     expect(purging.rows.map((row) => row.id)).toEqual(['purging-1']);
+  });
+});
+
+describe('listTrash / countTrash (E6-S8, AC6)', () => {
+  it('reads TOMBSTONED of every workspace in one page (TRASH_GLOBAL)', async () => {
+    const db = await openTestDatabase();
+    await insertMany(db.driver, [
+      makeNote({ id: 'a-live', workspaceId: WORKSPACE_A, updatedAt: updatedAtBefore(0) }),
+      makeNote({
+        id: 'a-trash-1',
+        workspaceId: WORKSPACE_A,
+        lifecycle: 'TOMBSTONED',
+        updatedAt: updatedAtBefore(1),
+      }),
+      makeNote({
+        id: 'b-trash-1',
+        workspaceId: WORKSPACE_B,
+        lifecycle: 'TOMBSTONED',
+        updatedAt: updatedAtBefore(2),
+      }),
+      makeNote({
+        id: 'a-trash-2',
+        workspaceId: WORKSPACE_A,
+        lifecycle: 'TOMBSTONED',
+        updatedAt: updatedAtBefore(3),
+      }),
+      makeNote({
+        id: 'a-purging',
+        workspaceId: WORKSPACE_A,
+        lifecycle: 'PURGING',
+        updatedAt: updatedAtBefore(4),
+      }),
+      makeNote({
+        id: 'b-purged',
+        workspaceId: WORKSPACE_B,
+        lifecycle: 'PURGED',
+        updatedAt: updatedAtBefore(5),
+      }),
+    ]);
+
+    const page = await listTrash(db.driver);
+
+    expect(page.rows.map((row) => row.id)).toEqual(['a-trash-1', 'b-trash-1', 'a-trash-2']);
+    expect(page.rows.map((row) => row.workspaceId)).toEqual([
+      WORKSPACE_A,
+      WORKSPACE_B,
+      WORKSPACE_A,
+    ]);
+    expect(page.nextCursor).toBeNull();
+    expect(await countTrash(db.driver)).toBe(3);
+  });
+
+  it('pages 120 tombstoned notes from two workspaces without duplicates or gaps (TRASH_PAGE)', async () => {
+    const db = await openTestDatabase();
+    const notes = Array.from({ length: 120 }, (_, index) =>
+      makeNote({
+        id: `trash-${String(index).padStart(3, '0')}`,
+        workspaceId: index % 2 === 0 ? WORKSPACE_A : WORKSPACE_B,
+        lifecycle: 'TOMBSTONED',
+        updatedAt: updatedAtBefore(index),
+      }),
+    );
+    await insertMany(db.driver, notes);
+
+    const expected = [...notes].sort(compareKeysDescending).map((note) => note.id);
+    const ids: string[] = [];
+    const cursors: Array<string | null> = [];
+    let cursor: string | null = null;
+
+    do {
+      const page = await listTrash(db.driver, { cursor, limit: 50 });
+      ids.push(...page.rows.map((row) => row.id));
+      cursors.push(page.nextCursor);
+      cursor = page.nextCursor;
+    } while (cursor !== null);
+
+    expect(ids).toHaveLength(120);
+    expect(new Set(ids).size).toBe(120);
+    expect(ids).toEqual(expected);
+    expect(cursors).toHaveLength(3);
+    expect(cursors.at(-1)).toBeNull();
+    expect(await countTrash(db.driver)).toBe(ids.length);
+  });
+
+  it('returns an empty page and zero for an empty trash', async () => {
+    const db = await openTestDatabase();
+
+    expect(await listTrash(db.driver)).toEqual({ rows: [], nextCursor: null });
+    expect(await countTrash(db.driver)).toBe(0);
   });
 });
 
@@ -657,12 +755,12 @@ describe('storage public API', () => {
     // есть потребитель в `shared/lib/sync/changes.ts`, а страница и курсор
     // обязаны писаться одной транзакцией.
     //
-    // Переписано в E6-S8: корзина читается отдельной выборкой `TOMBSTONED`
-    // (`listByLifecycle`), очистка по сигналу сервера пишет строку и удаляет
-    // контент в транзакции страницы pull (`applyPurgeInTransaction`), а
-    // `UNSUPPORTED` нужен списку, чтобы тип черновика из outbox не подменялся
-    // известным значением (AD-38). Все три — с потребителями в `entities/note`
-    // и `sync/notes.ts`, не «на будущее».
+    // Переписано в E6-S8: корзина одна на все папки и читается глобальной
+    // выборкой `TOMBSTONED` (`listTrash`/`countTrash`) — области у неё нет,
+    // поэтому `workspace_id` в этих запросах отсутствует (spec-trash-global).
+    // Очистка по сигналу сервера пишет строку и удаляет контент в транзакции
+    // страницы pull (`applyPurgeInTransaction`), а `UNSUPPORTED` нужен списку,
+    // чтобы тип черновика из outbox не подменялся известным значением (AD-38).
     // Переписано в E7-S1: у расписания и occurrence появились свои таблицы, и
     // публичный API среза вырос ровно на три читателя — `readScheduleByNote`,
     // `listOccurrencesInRange`, `readOccurrence`. У каждого есть потребитель
@@ -682,6 +780,7 @@ describe('storage public API', () => {
       'applyPurgeInTransaction',
       'applyTombstone',
       'count',
+      'countTrash',
       'deleteOccurrence',
       'deleteOccurrencesBySchedule',
       'deleteOccurrencesByWorkspace',
@@ -693,9 +792,9 @@ describe('storage public API', () => {
       'isSchemaNewerThanAppError',
       'listAfter',
       'listByIds',
-      'listByLifecycle',
       'listByWorkspace',
       'listOccurrencesInRange',
+      'listTrash',
       'mergeTombstone',
       'openAppDatabase',
       'readOccurrence',

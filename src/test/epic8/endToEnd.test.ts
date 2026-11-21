@@ -33,7 +33,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { resetFenceForTests } from '@/shared/lib/content';
 import { SYNC_SESSION_PHASES, selectPersonalWorkspace } from '@/shared/lib/sync';
 
-import { createWorkspaceNotesList } from '@/entities/note/model/notesListState';
+import { createNotesList } from '@/entities/note/model/notesListState';
 import {
   knownWorkspaceCandidates,
   personalWorkspaceCandidateId,
@@ -502,7 +502,10 @@ async function runScenarioOnce(): Promise<ScenarioNumbers> {
   expect(active?.id).toBe(SHARED_WORKSPACE_ID);
   expect(active?.source).toBe('selection');
 
-  const notesInShared = createWorkspaceNotesList(active?.id ?? '', 'list', async () => s.db);
+  const notesInShared = createNotesList(
+    { workspaceId: active?.id ?? '', mode: 'list' },
+    async () => s.db,
+  );
 
   try {
     await notesInShared.loadFirst();
@@ -544,7 +547,10 @@ async function runScenarioOnce(): Promise<ScenarioNumbers> {
   expect(s.compactions[1]?.compacted).toBe(false);
 
   // Теперь заметка общей области видна её фильтром, а личные строки не тронуты.
-  const notesAfterPull = createWorkspaceNotesList(SHARED_WORKSPACE_ID, 'list', async () => s.db);
+  const notesAfterPull = createNotesList(
+    { workspaceId: SHARED_WORKSPACE_ID, mode: 'list' },
+    async () => s.db,
+  );
 
   try {
     await notesAfterPull.loadFirst();

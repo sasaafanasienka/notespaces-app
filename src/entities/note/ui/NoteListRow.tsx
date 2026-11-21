@@ -56,8 +56,9 @@ import type { NoteSyncState } from '../model/useNoteSyncState';
  * (черновик). `onDismiss` в меню инжектится здесь: закрыть поповер обязан
  * владелец `menuOpen`, а не страница.
  *
- * В корзине страница даёт `workspaceLabel` + `metaCaption` (срок purge) в ряду
- * с бейджем типа; sync там не показывают.
+ * В корзине страница даёт `metaCaption` (срок purge) в ряду с бейджем типа; sync
+ * там не показывают. Имени папки у строки нет: имён областей офлайн нет, и
+ * бейдж с выдуманным именем обещал бы то, чего приложение ещё не знает.
  *
  * `exiting` — optimistic delete: сначала opacity → 0, затем height → 0, потом
  * `onExitComplete` (перечитать список). Без этого FlashList просто выкинул бы
@@ -81,8 +82,6 @@ export type NoteListRowProps = {
   readonly sync?: NoteSyncState;
   /** Содержимое меню трёх точек (действия строки); без него меню нет. */
   readonly menu?: ReactNode;
-  /** Второй бейдж — имя workspace (корзина). */
-  readonly workspaceLabel?: string | null;
   /** Подпись после бейджей в том же ряду (срок до purge). */
   readonly metaCaption?: string | null;
   /** Скрыть sync-notice (корзина). */
@@ -118,7 +117,6 @@ export const NoteListRow = memo(function NoteListRow({
   onPress,
   sync,
   menu,
-  workspaceLabel = null,
   metaCaption = null,
   hideSync = false,
   bordered = true,
@@ -233,9 +231,6 @@ export const NoteListRow = memo(function NoteListRow({
 
               <Box className="flex-row flex-wrap items-center" gap="sm">
                 <Badge testID="note-row-type">{formatNoteType(note.type)}</Badge>
-                {workspaceLabel === null || workspaceLabel === '' ? null : (
-                  <Badge testID="note-row-workspace">{workspaceLabel}</Badge>
-                )}
                 {metaCaption === null || metaCaption === '' ? null : (
                   <Text variant="hint" tone="muted" testID="note-row-meta">
                     {metaCaption}

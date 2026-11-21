@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 
 import { applyNoteContent } from '@/shared/lib/content/document';
 import type { SqlDriver } from '@/shared/lib/storage';
-import { listByLifecycle, upsertMany } from '@/shared/lib/storage';
+import { listByWorkspace, listTrash, upsertMany } from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
 
 import {
@@ -274,7 +274,7 @@ describe('deleteNote: намерение, скрытие и корзина (AC3)
 
       expect(await listPendingDeleteIds(db.driver, WORKSPACE_ID)).toEqual([noteId]);
       // Пока команда не подтверждена, корзиной строка не стала (AC3).
-      expect(await listByLifecycle(db.driver, WORKSPACE_ID, 'TOMBSTONED')).toEqual({
+      expect(await listTrash(db.driver)).toEqual({
         rows: [],
         nextCursor: null,
       });
@@ -331,9 +331,9 @@ describe('deleteNote: намерение, скрытие и корзина (AC3)
       const raw = JSON.parse(row?.raw_json ?? '{}') as { purgeAfter?: string };
       expect(raw.purgeAfter).toBe(PURGE_AFTER);
 
-      const trash = await listByLifecycle(db.driver, WORKSPACE_ID, 'TOMBSTONED');
+      const trash = await listTrash(db.driver);
       expect(trash.rows.map((note) => note.id)).toEqual([noteId]);
-      expect(await listByLifecycle(db.driver, WORKSPACE_ID, 'READY')).toEqual({
+      expect(await listByWorkspace(db.driver, WORKSPACE_ID)).toEqual({
         rows: [],
         nextCursor: null,
       });
@@ -457,10 +457,10 @@ describe('PURGING / PURGED и 410 (AC4, AC5; AD-46)', () => {
       expect((await readSessionCursor(db.driver, TEST_USER_ID)).cursor).toBe('cursor-1');
 
       // PURGED не показывается ни в одном из списков (AD-46).
-      expect((await listByLifecycle(db.driver, WORKSPACE_ID, 'READY')).rows).toEqual([
+      expect((await listByWorkspace(db.driver, WORKSPACE_ID)).rows).toEqual([
         expect.objectContaining({ id: neighbourId }),
       ]);
-      expect((await listByLifecycle(db.driver, WORKSPACE_ID, 'TOMBSTONED')).rows).toEqual([]);
+      expect((await listTrash(db.driver)).rows).toEqual([]);
     } finally {
       await closeDb(db);
     }
@@ -647,7 +647,7 @@ describe('сквозной сценарий create → delete → trash → rest
       expect((await readNoteRow(db, noteId))?.lifecycle).toBe('TOMBSTONED');
       expect(await listPendingDeleteIds(db.driver, WORKSPACE_ID)).toEqual([]);
       expect(
-        (await listByLifecycle(db.driver, WORKSPACE_ID, 'TOMBSTONED')).rows.map((row) => row.id),
+        (await listTrash(db.driver)).rows.map((row) => row.id),
       ).toEqual([noteId]);
 
       // 3. Восстановление: команда против текущей версии, затем READY из pull.
@@ -672,7 +672,7 @@ describe('сквозной сценарий create → delete → trash → rest
 
       expect((await readNoteRow(db, noteId))?.lifecycle).toBe('READY');
       expect(
-        (await listByLifecycle(db.driver, WORKSPACE_ID, 'READY')).rows.map((row) => row.id),
+        (await listByWorkspace(db.driver, WORKSPACE_ID)).rows.map((row) => row.id),
       ).toEqual([noteId]);
 
       // Ни одна команда не отправлена дважды: по одной строке каждого типа.

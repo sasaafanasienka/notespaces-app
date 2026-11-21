@@ -338,7 +338,9 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
 
   const { rows, drafts, status, hasMore, loadingMore, error, failureKind, loadMore, retry } =
     useNotesList({
-      workspaceId: activeWorkspaceId,
+      // Корзина читает `TOMBSTONED` всех папок: область ей не нужна, и ждать её
+      // резолва экран больше не обязан (E6-S8, AC6).
+      workspaceId: mode === 'trash' ? null : activeWorkspaceId,
       mode,
       // Рост версии проекции перезапускает чтение: после входа и после pull
       // строки появляются уже после того, как список прочитал пустую базу, а
@@ -449,7 +451,9 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
   // корзине префетча нет вовсе: `TOMBSTONED` не показывается в обычном списке и
   // не попадает в его окно (E6-S8, AC7). Локальный hydrate идёт и в DEGRADED.
   const prefetch = useNoteContentPrefetch(prefetchSeedIds, {
-    workspaceId: activeWorkspaceId,
+    // Корзина не привязана к области: префетчу там нечего делать, а окно
+    // строится только для списка (E6-S8, AC7).
+    workspaceId: mode === 'trash' ? null : activeWorkspaceId,
     auth: sessionAuth,
     enabled: session.state === 'AUTHENTICATED' && mode === 'list',
     revision: workspace.revision,
@@ -536,7 +540,6 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
         trashView?.purgeDaysLeft === null || trashView?.purgeDaysLeft === undefined
           ? null
           : COPY.notes.trashDaysLeft(trashView.purgeDaysLeft);
-      const workspaceLabel = activeHeader.visible ? activeHeader.label : null;
 
       return (
         <NoteListRow
@@ -547,7 +550,6 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
           sync={mode === 'trash' ? undefined : states.states.get(noteId)}
           onPress={mode === 'trash' ? undefined : openNote}
           hideSync={mode === 'trash'}
-          workspaceLabel={mode === 'trash' ? workspaceLabel : null}
           metaCaption={trashMeta}
           bordered={bordered}
           exiting={exitingIds.has(noteId)}
@@ -587,7 +589,6 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
     [
       mode,
       items.length,
-      activeHeader,
       prefetch.titles,
       prefetch.previews,
       prefetch.contentStateFor,
@@ -636,6 +637,13 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
       return null;
     }
 
+    // Корзина читается только из SQLite и в области не нуждается: отказ прохода
+    // проекции к её данным не относится, а баннер с повтором здесь был бы
+    // подсказкой про чужую загрузку (E6-S8, AC6; AD-36).
+    if (mode === 'trash') {
+      return null;
+    }
+
     if (
       screen.kind === 'error' ||
       screen.kind === 'restart-required' ||
@@ -654,7 +662,7 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
         </Button>
       </Box>
     );
-  }, [workspace.error, workspace.refresh, screen.kind]);
+  }, [workspace.error, workspace.refresh, screen.kind, mode]);
 
   // `REJECTED`/`LOGGED_OUT`: экран входа показывает gate (AC3, AC4). Пустой
   // список с ошибкой здесь означал бы «заметок нет» вместо «нужен вход».
@@ -672,7 +680,8 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
     <Screen testID="notes-list-screen">
       <Box padding="md" gap="sm">
         {/* Шапка workspace+sync — только у списка. В корзине сверху только
-            заголовок: бейдж workspace уже на строке, sync там не нужен. */}
+            заголовок: корзина общая для всех папок, и подписывать её активной
+            областью значило бы обещать фильтр, которого нет. */}
         {inTrash ? null : (
           <Box className="flex-row items-center justify-between">
             {activeHeader.visible ? (

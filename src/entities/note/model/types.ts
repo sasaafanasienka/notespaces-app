@@ -34,6 +34,10 @@ export type NotesListMode = 'list' | 'trash';
  * `workspaceId: null` означает «список не может читаться»: запроса к базе нет
  * вовсе, а на экране — пустое состояние. Так экран не показывает чужие или
  * синтетические строки, пока `entities/workspace` не нашёл личный workspace.
+ *
+ * К корзине это не относится (E6-S8, AC6): ей область не нужна, поэтому
+ * `workspaceId: null` в режиме `trash` — не «нечего читать», а обычный вход, и
+ * пустое состояние там своё (`trash-empty`).
  */
 export const EMPTY_NOTES_LIST_STATE: NotesListState = {
   status: 'empty',
@@ -109,7 +113,12 @@ export interface NotesListState {
 
 /** Запрос одной страницы у репозитория: курсор и размер (AC5). */
 export interface NotesPageRequest {
-  readonly workspaceId: string;
+  /**
+   * Область списка; `null` — корзина, которой область не нужна (E6-S8, AC6).
+   *
+   * В режиме `list` значение обязательно: список без области не читается.
+   */
+  readonly workspaceId: string | null;
   readonly cursor: string | null;
   readonly limit: number;
   /** Режим выборки: `list` — `READY`, `trash` — `TOMBSTONED` (E6-S8, AC6). */
@@ -126,7 +135,7 @@ export type NotesPageResult = NotesPage & {
 export type NotesPageLoader = (request: NotesPageRequest) => Promise<NotesPageResult>;
 
 /** Загрузчик общего числа строк; отказ не роняет список (AC8). */
-export type NotesTotalLoader = (workspaceId: string) => Promise<number>;
+export type NotesTotalLoader = (workspaceId: string | null) => Promise<number>;
 
 /** Публичный результат хука: состояние плюс два действия (AC5, AC8). */
 export interface NotesListResult extends NotesListState {
@@ -145,7 +154,12 @@ export interface NotesListResult extends NotesListState {
  * и не обращается к базе.
  */
 export interface UseNotesListOptions {
-  /** Workspace, чьи строки читаются; `null` — читать нечего (AC5). */
+  /**
+   * Workspace, чьи строки читаются; `null` — читать нечего (AC5).
+   *
+   * Исключение — режим `trash` (E6-S8, AC6): корзина читает `TOMBSTONED` всех
+   * папок, поэтому область ей не нужна и `null` здесь значит «весь срез».
+   */
   readonly workspaceId: string | null;
   /**
    * Режим: обычный список или корзина (E6-S8, AC6).

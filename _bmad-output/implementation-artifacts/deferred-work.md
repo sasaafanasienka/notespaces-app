@@ -270,3 +270,15 @@ one, а без lurTarget native-вид ставит BlurMethod.NONE; в обо�
 - source_spec: `_bmad-output/implementation-artifacts/spec-fix-dev-build.md`
   summary: expo-blur добавлен с диапазоном ~58.0.6 среди точных пинов и отсутствует в PRD/эпиках; рядом остался неиспользуемый expo-glass-effect.
   evidence: package.json пинит остальные Expo-пакеты точно, а expo-blur — диапазоном; таблица стека в PRD.md:84 и epics.md его не содержит; expo-glass-effect уже стоит в deferred-work.md как кандидат на удаление. Найдено blind-hunter; решение о зависимости — за владельцем floating-бара.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-trash-global.md`
+  summary: Глобальная корзина читает `TOMBSTONED` полным сканом `notes` — и `listTrash`, и `countTrash`: индекса по `lifecycle` нет, замер не снят.
+  evidence: Единственный индекс `notes` — `idx_notes_workspace_updated (workspace_id, updated_at DESC, id DESC)`; ведущая колонка глобальному порядку не помогает, SQLite сортирует страницу. Пока в корзине единицы строк это не видно, но объём удалённых заметок ничем не ограничен: нужен замер на 10k строк и, если понадобится, миграция с `(lifecycle, updated_at DESC, id DESC)`.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-trash-global.md`
+  summary: Решение «корзина одна на пользователя, а не по области» не записано в Architecture: AD-46 описывает корзину без разреза, AD-47 всё ещё говорит об отмене префетча «при уходе из workspace».
+  evidence: Architecture.md:243 и :249; в коде решение держится только комментариями `listTrash`. Правку AD стоит сделать на ближайшем ревью архитектуры, вместе с куском про папки.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-trash-global.md`
+  summary: Общая корзина показывает надгробия из областей, к которым доступа уже нет (покинутая общая область), и «Восстановить» для такой строки вернёт серверный отказ.
+  evidence: Отзыв доступа вычищает строки (`sync/purge.ts`), но «остановленная» область строки не удаляет — `TOMBSTONED` остаётся и попадает в глобальную выборку по `lifecycle`. Нужно решить: скрывать такие строки (fence уже знает про отозванные области) или оставлять и объяснять отказ восстановления.

@@ -40,10 +40,36 @@ import {
 /** Фильтр обычного списка: `PURGING`/`PURGED` в нём не показываются (AD-46). */
 const DEFAULT_LIFECYCLE: NoteLifecycle = 'READY';
 
+/**
+ * Жизненный цикл удалённой заметки: корзина, а не терминальное состояние (AD-46).
+ *
+ * Строкой, а не литералом по месту: удаление пишется в двух местах (`applyTombstone`
+ * и сравнение идемпотентности), а корзина читает ровно это значение — разойтись
+ * они не должны.
+ */
+const TOMBSTONED_LIFECYCLE: NoteLifecycle = 'TOMBSTONED';
+
 /** Сколько строк пишется за один проход внутри транзакции (AC6). */
 const INSERT_CHUNK_SIZE = 200;
 
 const SELECT_COLUMNS = NOTE_COLUMNS.join(', ');
+
+/**
+ * Глобальная выборка корзины: `TOMBSTONED` всех областей (E6-S8, AC6).
+ *
+ * Без `workspace_id`: корзина одна на устройство, а не по папке. Порядок,
+ * курсор и лимит — те же, что у списка, поэтому SQL собирается из тех же
+ * констант (`SELECT_COLUMNS`, `KEY_PREFIX_SQL`, `KEY_AFTER_CURSOR_SQL`), а
+ * отличается только отсутствующим условием области: две копии запроса
+ * разъехались бы по порядку, и корзина молча теряла бы строки на стыке страниц.
+ */
+const SELECT_TRASH_SQL = `
+SELECT ${SELECT_COLUMNS}
+FROM notes
+WHERE lifecycle = ?
+`;
+
+const COUNT_TRASH_SQL = 'SELECT COUNT(*) AS total FROM notes WHERE lifecycle = ?';
 
 const SELECT_PAGE_SQL = `
 SELECT ${SELECT_COLUMNS}
@@ -280,23 +306,28 @@ function resolveLimit(limit: number | undefined): number {
 }
 
 /**
- * Читает страницу списка в порядке `updated_at DESC, id DESC` (AC1).
+ * Читает одну страницу выборки в общем порядке `updated_at DESC, id DESC` (AC1).
+ *
+ * Общая часть `listByWorkspace` и `listTrash`: отличаются только SQL-фильтр и
+ * его параметры, а лимит, проверка курсора, дочитывание лишней строки и сборка
+ * `nextCursor` обязаны совпадать — иначе одна из выборок потеряет строки на
+ * стыке страниц или отдаст курсор в пустоту.
  *
  * `nextCursor` равен `null` на последней странице, даже если она заполнена
  * ровно до `limit`: лишняя строка дочитывается, чтобы не отдавать курсор в
  * пустоту (AC2 — «ровно 20 страниц» для 1000 строк по 50).
  */
-export async function listByWorkspace(
+async function readPage(
   driver: SqlDriver,
-  workspaceId: string,
-  options: ListNotesOptions = {},
+  selectSql: string,
+  filterParams: readonly SqlValue[],
+  options: { readonly limit?: number; readonly cursor?: string | null },
 ): Promise<NotesPage> {
   const limit = resolveLimit(options.limit);
-  const lifecycle = options.lifecycle ?? DEFAULT_LIFECYCLE;
   const cursor = options.cursor ?? null;
   const anchor = cursor === null ? null : decodeCursor(cursor);
 
-  const params: SqlValue[] = [workspaceId, lifecycle];
+  const params: SqlValue[] = [...filterParams];
   let keyset = '';
 
   if (anchor !== null) {
@@ -306,10 +337,7 @@ export async function listByWorkspace(
 
   params.push(limit + 1);
 
-  const rows = await driver.getAll<NoteRow>(
-    `${SELECT_PAGE_SQL}${keyset} ${KEY_PREFIX_SQL}`,
-    params,
-  );
+  const rows = await driver.getAll<NoteRow>(`${selectSql}${keyset} ${KEY_PREFIX_SQL}`, params);
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
 
@@ -321,7 +349,19 @@ export async function listByWorkspace(
     nextCursor:
       rows.length > limit && last !== undefined
         ? encodeCursor({ updatedAt: last.updated_at, id: last.id })
-        : null,  };
+        : null,
+  };
+}
+
+/** Читает страницу одной области в порядке `updated_at DESC, id DESC` (AC1). */
+export async function listByWorkspace(
+  driver: SqlDriver,
+  workspaceId: string,
+  options: ListNotesOptions = {},
+): Promise<NotesPage> {
+  const lifecycle = options.lifecycle ?? DEFAULT_LIFECYCLE;
+
+  return readPage(driver, SELECT_PAGE_SQL, [workspaceId, lifecycle], options);
 }
 
 /**
@@ -378,19 +418,32 @@ export async function listAfter(
 /**
  * Читает страницу корзины: тот же keyset-порядок, что у списка, другой фильтр (E6-S8, AC6).
  *
- * Отдельная функция, а не параметр «на месте»: режим `trash` — это выборка
- * `TOMBSTONED`, и вызывающий не должен помнить, что фильтр надо передать
- * (иначе одна ветка UI молча покажет `READY`). Курсор и лимит — того же вида,
- * что у списка, поэтому `nextCursor` не пересекается между режимами только по
- * контракту вызова: `TRASH`-курсор действителен только для `TRASH`.
+ * Корзина одна на устройство, а не по папке: `TOMBSTONED` читается без
+ * `workspace_id`, поэтому удалённые заметки всех областей приходят одной
+ * выборкой. Отдельная функция, а не параметр «на месте»: режим `trash` — это
+ * выборка `TOMBSTONED` без области, и вызывающий не должен помнить, что
+ * фильтр надо передать (иначе одна ветка UI молча покажет `READY`).
+ *
+ * `limit`, `cursor` и `nextCursor` — того же вида, что у списка; курсор остаётся
+ * непрозрачным и действителен только для этой выборки.
  */
-export async function listByLifecycle(
+export async function listTrash(
   driver: SqlDriver,
-  workspaceId: string,
-  lifecycle: NoteLifecycle,
-  options: ListNotesOptions = {},
+  options: { readonly limit?: number; readonly cursor?: string | null } = {},
 ): Promise<NotesPage> {
-  return listByWorkspace(driver, workspaceId, { ...options, lifecycle });
+  return readPage(driver, SELECT_TRASH_SQL, [TOMBSTONED_LIFECYCLE], options);
+}
+
+/**
+ * Число строк корзины: тот же фильтр, что у `listTrash` (E6-S8, AC6).
+ *
+ * Отдельно от `count`, потому что область здесь не участвует: подпись «Всего» в
+ * корзине обязана совпадать с тем, что видно, а `count` считает одну область.
+ */
+export async function countTrash(driver: SqlDriver): Promise<number> {
+  const rows = await driver.getAll<{ total: number }>(COUNT_TRASH_SQL, [TOMBSTONED_LIFECYCLE]);
+
+  return rows[0]?.total ?? 0;
 }
 
 /** Минимальный `raw_json` очищенной заметки: только флаг (AD-46, E6-S8 AC5). */
@@ -523,14 +576,6 @@ async function writeNotesInChunks(
     }
   });
 }
-
-/**
- * Жизненный цикл удалённой заметки: корзина, а не терминальное состояние (AD-46).
- *
- * Строкой, а не литералом по месту: удаление пишется в двух местах (`applyTombstone`
- * и сравнение идемпотентности), и разойтись они не должны.
- */
-const TOMBSTONED_LIFECYCLE: NoteLifecycle = 'TOMBSTONED';
 
 /** Текущая версия строки: guard применения `NOTE_UPSERT` (E6-S4, AC4). */
 const SELECT_NOTE_VERSION_SQL = 'SELECT version FROM notes WHERE id = ?';

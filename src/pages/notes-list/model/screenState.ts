@@ -153,9 +153,11 @@ function isSessionUsable(state: SessionState): boolean {
  * 2. сессия не даёт данных (`LOGGED_OUT`, `REJECTED`, а также неизвестное
  *    значение) — вход, без баннера и без выхода (AC4: в `REJECTED` экран уже на
  *    входе);
- * 3. workspace: `missing` → без повтора, `error` → с повтором, остальное —
+ * 3. корзина — до области: её данные локальные, и `workspaceStatus` к ней
+ *    отношения не имеет (E6-S8, AC6);
+ * 4. workspace: `missing` → без повтора, `error` → с повтором, остальное —
  *    загрузка;
- * 4. список: `loading` → скелетоны, `empty` → пустое состояние, `error` →
+ * 5. список: `loading` → скелетоны, `empty` → пустое состояние, `error` →
  *    сообщение и повтор (а при виде отказа `restart-required` — текст про
  *    перезапуск без повтора, E3H-S4 AC2), `ready` → список.
  *
@@ -186,6 +188,37 @@ export function resolveNotesListScreen(input: NotesListScreenInput): NotesListSc
   const degraded = input.sessionState === 'DEGRADED';
   const base = { skeletonCount: 0, showDegradedBanner: degraded, showSignOut: true };
 
+  /*
+   * Корзина (E6-S8, AC6) решается до области: данные локальные, сеть и резолв
+   * workspace к ней отношения не имеют. Поэтому `workspace-missing` здесь не
+   * показывается вовсе — иначе корзина не открылась бы в `DEGRADED` с пустой
+   * проекцией, хотя читать ей нужно только SQLite.
+   */
+  if (input.mode === 'trash') {
+    if (input.listStatus === 'loading') {
+      return {
+        ...base,
+        kind: 'loading',
+        skeletonCount: NOTES_LIST_MIN_SKELETONS,
+        canRetry: false,
+      };
+    }
+
+    if (input.listStatus === 'empty') {
+      return { ...base, kind: 'trash-empty', canRetry: false };
+    }
+
+    if (input.listStatus === 'error') {
+      if (input.listFailureKind === 'restart-required') {
+        return { ...base, kind: 'restart-required', canRetry: false };
+      }
+
+      return { ...base, kind: 'error', canRetry: true };
+    }
+
+    return { ...base, kind: 'trash-list', canRetry: false };
+  }
+
   if (input.workspaceStatus === 'missing') {
     return { ...base, kind: 'workspace-missing', canRetry: false };
   }
@@ -201,25 +234,6 @@ export function resolveNotesListScreen(input: NotesListScreenInput): NotesListSc
       skeletonCount: NOTES_LIST_MIN_SKELETONS,
       canRetry: false,
     };
-  }
-
-  // Корзина (E6-S8, AC6): пустая — состояние, а не ошибка; отказ чтения — тот же
-  // `error` с повтором, что у списка, потому что данные локальные и повтор
-  // осмыслен. Сеть здесь ни при чём: `DEGRADED` уже дал баннер выше.
-  if (input.mode === 'trash') {
-    if (input.listStatus === 'empty') {
-      return { ...base, kind: 'trash-empty', canRetry: false };
-    }
-
-    if (input.listStatus === 'error') {
-      if (input.listFailureKind === 'restart-required') {
-        return { ...base, kind: 'restart-required', canRetry: false };
-      }
-
-      return { ...base, kind: 'error', canRetry: true };
-    }
-
-    return { ...base, kind: 'trash-list', canRetry: false };
   }
 
   if (input.listStatus === 'empty') {
