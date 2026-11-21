@@ -134,6 +134,19 @@ const OCCURRENCES_COLUMNS = [
 ];
 
 /**
+ * Колонки `workspaces` из миграции v8: ровно пять, PK по `id` с явным NOT NULL,
+ * остальные NOT NULL. `kind` и `lifecycle` — TEXT без `CHECK`: неизвестное
+ * значение enum обязано сохраниться, а не упасть на вставке (AD-38).
+ */
+const WORKSPACES_COLUMNS = [
+  { name: 'id', type: 'TEXT', notnull: 1, dflt: null, pk: 1 },
+  { name: 'name', type: 'TEXT', notnull: 1, dflt: null, pk: 0 },
+  { name: 'kind', type: 'TEXT', notnull: 1, dflt: null, pk: 0 },
+  { name: 'lifecycle', type: 'TEXT', notnull: 1, dflt: null, pk: 0 },
+  { name: 'updated_at', type: 'TEXT', notnull: 1, dflt: null, pk: 0 },
+];
+
+/**
  * Таблицы, существующие до E7 (v1…v5), — ровно тот объём данных, который
  * миграции v6/v7 обязаны не тронуть (AC2).
  */
@@ -250,6 +263,17 @@ async function readOccurrencesColumns(db: Db): Promise<unknown[]> {
   }));
 }
 
+async function readWorkspacesColumns(db: Db): Promise<unknown[]> {
+  const rows = await db.driver.getAll<TableInfoRow>('PRAGMA table_info(workspaces)');
+  return rows.map(({ name, type, notnull, dflt_value, pk }) => ({
+    name,
+    type,
+    notnull,
+    dflt: dflt_value,
+    pk,
+  }));
+}
+
 /**
  * Снимок данных E1–E6: все строки каждой существующей таблицы в порядке
  * вставки. Сравнение «до/после» этим снимком покрывает и `COUNT(*)`, и
@@ -301,11 +325,11 @@ afterEach(async () => {
 });
 
 describe('storage migrations', () => {
-  it('applies migrations from scratch and lands on schema version 7', async () => {
+  it('applies migrations from scratch and lands on schema version 8', async () => {
     const db = await openTrackedDatabase(await createTemporaryDatabasePath());
 
-    expect(db.schemaVersion).toBe(7);
-    expect(await readUserVersion(db)).toBe(7);
+    expect(db.schemaVersion).toBe(8);
+    expect(await readUserVersion(db)).toBe(8);
 
     expect(await readTableNames(db)).toEqual([
       'access_revocations',
@@ -314,6 +338,7 @@ describe('storage migrations', () => {
       'outbox',
       'schedules',
       'sync_state',
+      'workspaces',
       'yjs_snapshot',
       'yjs_updates',
     ]);
@@ -676,7 +701,7 @@ describe('storage migrations', () => {
     ]);
   });
 
-  it('upgrades a v5 database with E1–E6 data to v7 without changing or losing a row (AC2)', async () => {
+  it('upgrades a v5 database with E1–E6 data to v8 without changing or losing a row (AC2)', async () => {
     const path = await createTemporaryDatabasePath();
     const raw = await openNodeDatabase(path);
     openedHandles.push(raw);
@@ -728,17 +753,18 @@ describe('storage migrations', () => {
 
     const db = await openTrackedDatabase(path);
 
-    expect(db.schemaVersion).toBe(7);
-    expect(await readUserVersion(db)).toBe(7);
+    expect(db.schemaVersion).toBe(8);
+    expect(await readUserVersion(db)).toBe(8);
     expect(await readSchedulesColumns(db)).toEqual(SCHEDULES_COLUMNS);
     expect(await readOccurrencesColumns(db)).toEqual(OCCURRENCES_COLUMNS);
+    expect(await readWorkspacesColumns(db)).toEqual(WORKSPACES_COLUMNS);
 
     // Ни одна строка E1–E6 не потеряна и не переписана: миграция добавляет
     // таблицы, а не данные.
     expect(await readE1E6Snapshot(db.driver)).toEqual(before);
 
     // Новые таблицы пусты: схема создана, данных в ней ещё нет.
-    for (const table of ['schedules', 'occurrences'] as const) {
+    for (const table of ['schedules', 'occurrences', 'workspaces'] as const) {
       const rows = await db.driver.getAll<{ total: number }>(
         `SELECT COUNT(*) AS total FROM ${table}`,
       );
@@ -746,9 +772,66 @@ describe('storage migrations', () => {
     }
 
     // Повторный прогон — no-op: версия не растёт, данные не меняются.
-    await expect(applyMigrations(db.driver, db.schemaVersion)).resolves.toBe(7);
-    expect(await readUserVersion(db)).toBe(7);
+    await expect(applyMigrations(db.driver, db.schemaVersion)).resolves.toBe(8);
+    expect(await readUserVersion(db)).toBe(8);
     expect(await readE1E6Snapshot(db.driver)).toEqual(before);
+  });
+
+  it('upgrades a v7 database with notes and a trash to v8 without losing a row (AC4 v8)', async () => {
+    const path = await createTemporaryDatabasePath();
+    const raw = await openNodeDatabase(path);
+    openedHandles.push(raw);
+
+    // Ровно состояние базы Epic 1–10 до v8: применены миграции v1…v7.
+    await applyMigrations(raw.driver, 0, MIGRATIONS.slice(0, 7));
+    const versions = await raw.driver.getAll<{ user_version: number }>('PRAGMA user_version');
+    expect(versions[0]?.user_version).toBe(7);
+
+    // Живая заметка и удалённая (корзина) — ровно те строки, которые v8 не имеет
+    // права ни потерять, ни переписать: справочник имён добавляется рядом.
+    await raw.driver.run(
+      `INSERT INTO notes (
+        id, workspace_id, title, type, lifecycle,
+        note_generation, version, raw_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['01JLIVE', '01JWORKSPACE', 'Live', 'TEXT', 'READY', 2, 4, '{"id":"01JLIVE"}', '2026-11-19T00:00:00.000Z'],
+    );
+    await raw.driver.run(
+      `INSERT INTO notes (
+        id, workspace_id, title, type, lifecycle,
+        note_generation, version, raw_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['01JTRASH', '01JWORKSPACE', null, 'CHECKLIST', 'TOMBSTONED', 3, 5, '{"id":"01JTRASH","deletedAt":"2026-11-20T00:00:00.000Z"}', '2026-11-20T00:00:00.000Z'],
+    );
+    await raw.close();
+
+    const db = await openTrackedDatabase(path);
+
+    expect(db.schemaVersion).toBe(8);
+    expect(await readUserVersion(db)).toBe(8);
+    // Колонки ровно из миграции v8: пять, PK по `id`, без `CHECK` на enum.
+    expect(await readWorkspacesColumns(db)).toEqual(WORKSPACES_COLUMNS);
+
+    // Заметки на месте — и в списке, и в корзине: миграция добавляет таблицу,
+    // а не переписывает данные.
+    const notes = await db.driver.getAll<{ id: string; lifecycle: string; title: string | null }>(
+      'SELECT id, lifecycle, title FROM notes ORDER BY id ASC',
+    );
+    expect(notes).toEqual([
+      { id: '01JLIVE', lifecycle: 'READY', title: 'Live' },
+      { id: '01JTRASH', lifecycle: 'TOMBSTONED', title: null },
+    ]);
+
+    // Справочник создан пустым: имена появятся первым успешным чтением
+    // `GET /workspaces`, а не миграцией.
+    const directory = await db.driver.getAll<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM workspaces',
+    );
+    expect(directory[0]?.total).toBe(0);
+
+    // Повторное открытие — no-op: версия не растёт.
+    await expect(applyMigrations(db.driver, db.schemaVersion)).resolves.toBe(8);
+    expect(await readUserVersion(db)).toBe(8);
   });
 
   it('upgrades a v3 database with E1–E5 data to the latest schema without losing a row (AC1)', async () => {
@@ -789,8 +872,8 @@ describe('storage migrations', () => {
 
     const db = await openTrackedDatabase(path);
 
-    expect(db.schemaVersion).toBe(7);
-    expect(await readUserVersion(db)).toBe(7);
+    expect(db.schemaVersion).toBe(8);
+    expect(await readUserVersion(db)).toBe(8);
     expect(await readOutboxColumns(db)).toEqual(OUTBOX_COLUMNS);
     expect(await readAccessRevocationsColumns(db)).toEqual(ACCESS_REVOCATIONS_COLUMNS);
 
@@ -856,8 +939,8 @@ describe('storage migrations', () => {
 
     const db = await openTrackedDatabase(path);
 
-    expect(db.schemaVersion).toBe(7);
-    expect(await readUserVersion(db)).toBe(7);
+    expect(db.schemaVersion).toBe(8);
+    expect(await readUserVersion(db)).toBe(8);
     expect(await readAccessRevocationsColumns(db)).toEqual(ACCESS_REVOCATIONS_COLUMNS);
 
     // Миграция добавляет таблицу, а не данные: строки E1–E5 на месте.
@@ -906,8 +989,8 @@ describe('storage migrations', () => {
 
     const db = await openTrackedDatabase(path);
 
-    expect(db.schemaVersion).toBe(7);
-    expect(await readUserVersion(db)).toBe(7);
+    expect(db.schemaVersion).toBe(8);
+    expect(await readUserVersion(db)).toBe(8);
     expect(await readYjsSnapshotColumns(db)).toEqual(YJS_SNAPSHOT_COLUMNS);
     expect(await readYjsUpdatesColumns(db)).toEqual(YJS_UPDATES_COLUMNS);
 
@@ -982,8 +1065,8 @@ describe('storage migrations', () => {
 
     const db = await openTrackedDatabase(path);
 
-    expect(db.schemaVersion).toBe(7);
-    expect(await readUserVersion(db)).toBe(7);
+    expect(db.schemaVersion).toBe(8);
+    expect(await readUserVersion(db)).toBe(8);
     expect(await readYjsSnapshotColumns(db)).toEqual(YJS_SNAPSHOT_COLUMNS);
 
     const notes = await db.driver.getAll<{ id: string; title: string }>(
@@ -1035,8 +1118,8 @@ describe('storage migrations', () => {
 
     const second = await openTrackedDatabase(path);
 
-    expect(second.schemaVersion).toBe(7);
-    expect(await readUserVersion(second)).toBe(7);
+    expect(second.schemaVersion).toBe(8);
+    expect(await readUserVersion(second)).toBe(8);
 
     const schemaAfter = await second.driver.getAll<{ schema_version: number }>(
       'PRAGMA schema_version',
@@ -1067,7 +1150,7 @@ describe('storage migrations', () => {
 
     expect(thrown).toBeInstanceOf(SchemaNewerThanAppError);
     expect((thrown as SchemaNewerThanAppError).schemaVersion).toBe(99);
-    expect((thrown as SchemaNewerThanAppError).supportedVersion).toBe(7);
+    expect((thrown as SchemaNewerThanAppError).supportedVersion).toBe(8);
 
     // Неудачное открытие закрывает соединение, чтобы не держать файл.
     await expect(handle.driver.getAll('PRAGMA user_version')).rejects.toThrow();
@@ -1173,8 +1256,8 @@ describe('storage migrations', () => {
     }
   });
 
-  it('reports the latest schema version as 7 (AC1)', () => {
-    expect(LATEST_SCHEMA_VERSION).toBe(7);
+  it('reports the latest schema version as 8 (AC1)', () => {
+    expect(LATEST_SCHEMA_VERSION).toBe(8);
     expect(MIGRATIONS.map(({ name }) => name)).toEqual([
       'init',
       'yjs_snapshot',
@@ -1183,6 +1266,7 @@ describe('storage migrations', () => {
       'access_revocations',
       'schedules',
       'occurrences',
+      'workspaces',
     ]);
   });
 });

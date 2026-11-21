@@ -207,7 +207,7 @@ describe('E10: awareness не персистится (AC2; AD-33, AD-41)', () =>
         },
       ]);
 
-      expect(database.schemaVersion).toBe(7);
+      expect(database.schemaVersion).toBe(8);
 
       const before = await tableCounts(database);
 
@@ -255,11 +255,11 @@ describe('E10: awareness не персистится (AC2; AD-33, AD-41)', () =>
     }
   });
 
-  it('держит схему v7 и те же восемь таблиц положительно, а не отсутствием падений', () => {
+  it('держит схему v8 и те же девять таблиц положительно, а не отсутствием падений', () => {
     const migrations = productFiles(join(SOURCE_ROOT, 'shared', 'lib', 'storage', 'migrations'));
 
-    // Девять файлов: `0001…0007` + `index.ts` + `migrate.ts`. Восьмая таблица
-    // потребовала бы восьмой миграции.
+    // Десять файлов: `0001…0008` + `index.ts` + `migrate.ts`. Девятая таблица
+    // потребовала бы девятой миграции.
     expect(migrations.map((file) => relative(PROJECT_ROOT, file).replaceAll('\\', '/')).sort()).toEqual([
       'src/shared/lib/storage/migrations/0001_init.ts',
       'src/shared/lib/storage/migrations/0002_yjs_snapshot.ts',
@@ -268,6 +268,7 @@ describe('E10: awareness не персистится (AC2; AD-33, AD-41)', () =>
       'src/shared/lib/storage/migrations/0005_access_revocations.ts',
       'src/shared/lib/storage/migrations/0006_schedules.ts',
       'src/shared/lib/storage/migrations/0007_occurrences.ts',
+      'src/shared/lib/storage/migrations/0008_workspaces.ts',
       'src/shared/lib/storage/migrations/index.ts',
       'src/shared/lib/storage/migrations/migrate.ts',
     ]);
@@ -281,13 +282,14 @@ describe('E10: awareness не персистится (AC2; AD-33, AD-41)', () =>
       'access_revocations',
       'schedules',
       'occurrences',
+      'workspaces',
     ]);
 
     // Положительные проверки, на которые AC ссылается, стоят на месте и
-    // действительно утверждают v7 и список таблиц (а не «не упало»).
+    // действительно утверждают v8 и список таблиц (а не «не упало»).
     const infrastructure = read(join(SOURCE_ROOT, 'test', '__tests__', 'testInfrastructure.test.ts'));
 
-    expect(infrastructure).toContain('expect(db.schemaVersion).toBe(7)');
+    expect(infrastructure).toContain('expect(db.schemaVersion).toBe(8)');
     expect(infrastructure).toContain("SELECT name FROM sqlite_master WHERE type = 'table'");
     expect(read(join(SOURCE_ROOT, 'shared', 'lib', 'storage', 'migrations', '__tests__', 'migrations.test.ts')))
       .toContain('LATEST_SCHEMA_VERSION');

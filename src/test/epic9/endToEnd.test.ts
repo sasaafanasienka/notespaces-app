@@ -672,6 +672,7 @@ async function runScenarioOnce(): Promise<ScenarioNumbers> {
     'access_revocations',
     'schedules',
     'occurrences',
+    'workspaces',
   ]);
 
   // Ни одной команды чек-листа в outbox: единственная строка — occurrence-команда
@@ -806,7 +807,7 @@ describe('E9-S6 — чек-лист проживает полный путь о�
     expect(first.requests).toEqual({ GET: first.pullPages + first.contentReads });
     expect(first.rows['outbox']).toBe(1);
     expect(first.rows['access_revocations']).toBe(0);
-    expect(first.schemaVersion).toBe(7);
+    expect(first.schemaVersion).toBe(8);
 
     // Строка замера не содержит контента (AD-39): проверяется по форме, а не на
     // глаз — ни `checklistState`, ни текста, ни base64, и ключи ровно ожидаемые.

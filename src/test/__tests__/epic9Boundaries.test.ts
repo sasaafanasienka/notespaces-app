@@ -260,13 +260,13 @@ describe('E9: слои и стили (AD-50)', () => {
 });
 
 describe('E9: схема не сдвинулась (AD-25)', () => {
-  it('остаётся v7 и те же восемь таблиц сессии', () => {
+  it('остаётся v8 и те же девять таблиц сессии', () => {
     const migrations = read(join(SOURCE_ROOT, 'shared', 'lib', 'storage', 'migrations', 'index.ts'));
     const wipe = read(join(SOURCE_ROOT, 'shared', 'lib', 'session', 'wipe.ts'));
 
     expect(migrations).toContain('LATEST_SCHEMA_VERSION');
-    // Миграций ровно семь: новая таблица или колонка потребовала бы восьмой.
-    expect(productFiles(join(SOURCE_ROOT, 'shared', 'lib', 'storage', 'migrations'))).toHaveLength(9);
+    // Миграций ровно восемь: новая таблица или колонка потребовала бы девятой.
+    expect(productFiles(join(SOURCE_ROOT, 'shared', 'lib', 'storage', 'migrations'))).toHaveLength(10);
 
     for (const table of [
       'notes',
@@ -277,6 +277,7 @@ describe('E9: схема не сдвинулась (AD-25)', () => {
       'access_revocations',
       'schedules',
       'occurrences',
+      'workspaces',
     ]) {
       expect(wipe, table).toContain(`'${table}'`);
     }

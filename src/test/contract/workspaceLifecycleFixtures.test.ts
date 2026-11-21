@@ -664,7 +664,7 @@ describe('AD-32: ни одна локальная строка не меняет
         SESSION_SCOPED_TABLES.map((table) => tableCount(db, table)),
       );
 
-      // Восемь таблиц сессии — ровно тот список, который объявлен в схеме v7.
+      // Девять таблиц сессии — ровно тот список, который объявлен в схеме v8.
       expect(SESSION_SCOPED_TABLES).toEqual([
         'notes',
         'yjs_snapshot',
@@ -674,6 +674,7 @@ describe('AD-32: ни одна локальная строка не меняет
         'access_revocations',
         'schedules',
         'occurrences',
+        'workspaces',
       ]);
 
       expect(after).toEqual(before);

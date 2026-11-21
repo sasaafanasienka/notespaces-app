@@ -13,7 +13,8 @@
  *   контракт ключа для этой операции не объявляет (AC3, AC9);
  * - `changes.ts` не изменился по смыслу: `MEMBERSHIP_UPSERT` остаётся
  *   `classified`, второго источника участников нет (AC7);
- * - схема остаётся v7, `SESSION_SCOPED_TABLES` не меняется, и удаление участника
+ * - схема остаётся v8, а состав `SESSION_SCOPED_TABLES` вырос на `workspaces`
+ *   (справочник имён, v8), и удаление участника
  *   не меняет ни одной локальной строки (AC7).
  */
 
@@ -281,8 +282,8 @@ describe('онлайн-контур и второй источник (AC7; AD-48
     expect(changes).not.toContain('membersState');
   });
 
-  it('схема остаётся v7, а список таблиц сессии — прежним', () => {
-    expect(LATEST_SCHEMA_VERSION).toBe(7);
+  it('схема остаётся v8, и справочник имён добавлен в таблицы сессии', () => {
+    expect(LATEST_SCHEMA_VERSION).toBe(8);
     expect(SESSION_SCOPED_TABLES).toEqual([
       'notes',
       'yjs_snapshot',
@@ -292,6 +293,7 @@ describe('онлайн-контур и второй источник (AC7; AD-48
       'access_revocations',
       'schedules',
       'occurrences',
+      'workspaces',
     ]);
   });
 });

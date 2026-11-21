@@ -774,6 +774,11 @@ describe('storage public API', () => {
     // называет только `scheduleId`) и приведение `raw_json.schedule` к
     // подтверждённому расписанию. Ни одной функции «на будущее» нет: каждая
     // вызывается из `shared/lib/sync`.
+    // Переписано в v8 (справочник имён областей): у справочника ровно два
+    // потребителя — проход проекции и экран областей, — и оба идут публичной
+    // дверью среза: `listWorkspaceDirectory`, `upsertWorkspaceDirectory`.
+    // Одиночная запись (`upsertOne`) остаётся внутренней деталью `upsertMany`:
+    // второго способа записи «на будущее» в публичном API нет.
     expect(Object.keys(storageApi).sort()).toEqual([
       'SchemaNewerThanAppError',
       'UNSUPPORTED',
@@ -795,6 +800,7 @@ describe('storage public API', () => {
       'listByWorkspace',
       'listOccurrencesInRange',
       'listTrash',
+      'listWorkspaceDirectory',
       'mergeTombstone',
       'openAppDatabase',
       'readOccurrence',
@@ -804,6 +810,7 @@ describe('storage public API', () => {
       'upsertOccurrence',
       'upsertProjectionNote',
       'upsertSchedule',
+      'upsertWorkspaceDirectory',
       'writeNoteScheduleFieldInTransaction',
     ]);
   });

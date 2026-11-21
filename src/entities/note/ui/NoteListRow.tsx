@@ -57,8 +57,10 @@ import type { NoteSyncState } from '../model/useNoteSyncState';
  * владелец `menuOpen`, а не страница.
  *
  * В корзине страница даёт `metaCaption` (срок purge) в ряду с бейджем типа; sync
- * там не показывают. Имени папки у строки нет: имён областей офлайн нет, и
- * бейдж с выдуманным именем обещал бы то, чего приложение ещё не знает.
+ * там не показывают. Имя папки приходит пропом `workspaceLabel` из справочника
+ * имён (`entities/workspace`): в корзине у строки два бейджа — тип и папка.
+ * Папки нет в справочнике — бейджа нет (пустая строка не рисуется): выдуманное
+ * имя обещало бы то, чего приложение ещё не знает.
  *
  * `exiting` — optimistic delete: сначала opacity → 0, затем height → 0, потом
  * `onExitComplete` (перечитать список). Без этого FlashList просто выкинул бы
@@ -84,6 +86,13 @@ export type NoteListRowProps = {
   readonly menu?: ReactNode;
   /** Подпись после бейджей в том же ряду (срок до purge). */
   readonly metaCaption?: string | null;
+  /**
+   * Имя папки строки из справочника имён (корзина).
+   *
+   * `undefined`/`null`/пустая строка — бейджа папки нет: справочник её не знает
+   * (холодный старт офлайн) или подпись здесь не нужна.
+   */
+  readonly workspaceLabel?: string | null;
   /** Скрыть sync-notice (корзина). */
   readonly hideSync?: boolean;
   /** Нижний дивайдер; у последнего элемента списка — `false`. */
@@ -118,6 +127,7 @@ export const NoteListRow = memo(function NoteListRow({
   sync,
   menu,
   metaCaption = null,
+  workspaceLabel = null,
   hideSync = false,
   bordered = true,
   exiting = false,
@@ -231,6 +241,9 @@ export const NoteListRow = memo(function NoteListRow({
 
               <Box className="flex-row flex-wrap items-center" gap="sm">
                 <Badge testID="note-row-type">{formatNoteType(note.type)}</Badge>
+                {workspaceLabel === null ? null : (
+                  <Badge testID="note-row-workspace">{workspaceLabel}</Badge>
+                )}
                 {metaCaption === null || metaCaption === '' ? null : (
                   <Text variant="hint" tone="muted" testID="note-row-meta">
                     {metaCaption}

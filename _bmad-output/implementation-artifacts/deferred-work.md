@@ -282,3 +282,26 @@ one, а без lurTarget native-вид ставит BlurMethod.NONE; в обо�
 - source_spec: `_bmad-output/implementation-artifacts/spec-trash-global.md`
   summary: Общая корзина показывает надгробия из областей, к которым доступа уже нет (покинутая общая область), и «Восстановить» для такой строки вернёт серверный отказ.
   evidence: Отзыв доступа вычищает строки (`sync/purge.ts`), но «остановленная» область строки не удаляет — `TOMBSTONED` остаётся и попадает в глобальную выборку по `lifecycle`. Нужно решить: скрывать такие строки (fence уже знает про отозванные области) или оставлять и объяснять отказ восстановления.
+- source_spec: `_bmad-output/implementation-artifacts/spec-folders-directory.md`
+  summary: В справочнике workspaces колонки `kind`, `lifecycle` и `updated_at` пишутся, но ни одним решением не читаются: потребитель берёт только `name`.
+  evidence: Единственный читатель — карта имён (useWorkspaceDirectory), она кладёт в неё `name`. `lifecycle` пригодился бы, чтобы не подписывать строку удалённой областью, `updated_at` — чтобы считать строку устаревшей; ни того, ни другого не сделано. Решение до релиза v8: либо использовать (скрывать бейдж для `TOMBSTONED`), либо убрать колонки из 0008, чтобы схема не несла запаса (стиль AD-50).
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-folders-directory.md`
+  summary: Справочник не умеет забывать область: покинутая или удалённая папка сохраняет имя в бейдже до logout, потому что есть только upsert, а upsertMany([]) и emember([]) — намеренные no-op.
+  evidence: Удаление строк отдано wipe сессии (AD-37) и барьеру (AD-32), но «пользователь вышел из общей области» ни тем, ни другим не является: строка остаётся, имя живёт. Нужен признак «области больше нет в авторитетном списке» на успешном чтении экрана областей и удаление строк там же.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-folders-directory.md`
+  summary: Перевод «строки → вход справочника» живёт в двух местах с разной нормализацией kind: в shared/lib/sync/projection.ts (контрактные значения) и в entities/workspace/model/useWorkspaceDirectory.ts (значения экрана через contractKind).
+  evidence: Комментарий в projection.ts утверждает, что перевод один, — и тут же рядом лежит второй. Объединить мешает форма входа: экран областей отдаёт строки представления, а не контрактные Workspace; чтобы оставить один перевод, экран должен отдавать контрактные строки (или useWorkspaceList — отдавать items).
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-folders-directory.md`
+  summary: Бейджи 
+ote-row-type и 
+ote-row-workspace выглядят одинаково (тон по умолчанию, без иконки), а имя папки из ответа сервера не обрезается — длинное имя ломает строку.
+  evidence: NoteListRow рисует оба бейджа подряд; тест на разметку строки в стеке невозможен (рендерера нет), поэтому вопрос решается глазами на устройстве. Нужен визуальный признак (иконка/тон) и 
+umberOfLines.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-folders-directory.md`
+  summary: У хука справочника error и eload не имеют ни одного потребителя: отказ чтения имён выглядит как «имени нет», а повторить чтение с экрана нечем.
+  evidence: NotesListPage и WorkspacesPage берут только 
+ames (и emember); directory.error/eload не рендерятся и не вызываются. Либо показать отказ в корзине (строка без бейджа + причина), либо убрать поверхность.

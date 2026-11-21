@@ -92,6 +92,7 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
       'access_revocations',
       'schedules',
       'occurrences',
+      'workspaces',
     ]);
   });
 
@@ -162,6 +163,13 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
         3,
       ],
     );
+    // Справочник имён областей — тоже пользовательская строка (миграция v8):
+    // после logout корзина следующего пользователя не должна получить чужие имена.
+    await database.driver.run(
+      `INSERT INTO workspaces (id, name, kind, lifecycle, updated_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      ['workspace-1', 'Work', 'SHARED', 'READY', '2026-11-15T00:00:00.000Z'],
+    );
     const fencedNoteId = 'note-1';
     fenceNotes([fencedNoteId]);
     expect(isNoteFenced(fencedNoteId)).toBe(true);
@@ -176,12 +184,13 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
     expect(await countRows(database, 'access_revocations')).toBe(0);
     expect(await countRows(database, 'schedules')).toBe(0);
     expect(await countRows(database, 'occurrences')).toBe(0);
+    expect(await countRows(database, 'workspaces')).toBe(0);
     // Fence сбрасывается вместе с маркером: иначе после входа другого
     // пользователя workspace остался бы запертым без строки-доказательства.
     expect(isNoteFenced(fencedNoteId)).toBe(false);
   });
 
-  it('leaves the schema and the eight user tables in place after a wipe', async () => {
+  it('leaves the schema and the nine user tables in place after a wipe', async () => {
     const database = await openTestDatabase();
     db = database;
 
@@ -198,10 +207,11 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
       'outbox',
       'schedules',
       'sync_state',
+      'workspaces',
       'yjs_snapshot',
       'yjs_updates',
     ]);
-    expect(database.schemaVersion).toBe(7);
+    expect(database.schemaVersion).toBe(8);
   });
 
   it('wipes in one exclusive transaction: a failure leaves every row in place (AC6)', async () => {

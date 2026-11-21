@@ -75,6 +75,20 @@ export {
   type WorkspaceNameIssue,
 } from './model/useCreateWorkspace';
 export {
+  createAppWorkspaceDirectoryController,
+  createWorkspaceDirectoryController,
+  toWorkspaceDirectoryInputs,
+  toWorkspaceNames,
+  useWorkspaceDirectory,
+  type UseWorkspaceDirectoryOptions,
+  type WorkspaceDirectoryController,
+  type WorkspaceDirectoryControllerDeps,
+  type WorkspaceDirectoryResult,
+  type WorkspaceDirectorySourceRow,
+  type WorkspaceDirectoryView,
+  type WorkspaceNames,
+} from './model/useWorkspaceDirectory';
+export {
   createWorkspaceListController,
   useWorkspaceList,
   type UseWorkspaceListOptions,

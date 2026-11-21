@@ -478,6 +478,8 @@ describe('AC8: ни колонки-флага, ни миграции', () => {
     // `0006_schedules.ts` и `0007_occurrences.ts`. Обе добавляют свои таблицы и
     // `yjs_updates` не трогают (проверено ниже по содержимому), поэтому
     // утверждение AC8 остаётся прежним: под DS-строку миграции нет.
+    // `0008_workspaces.ts` — справочник имён областей: снова отдельная таблица,
+    // `yjs_updates` и DS-строку не касается.
     const files = readdirSync(new URL('../../../storage/migrations/', import.meta.url))
       .filter((name) => name.endsWith('.ts'))
       .sort();
@@ -490,13 +492,15 @@ describe('AC8: ни колонки-флага, ни миграции', () => {
       '0005_access_revocations.ts',
       '0006_schedules.ts',
       '0007_occurrences.ts',
+      '0008_workspaces.ts',
       'index.ts',
       'migrate.ts',
     ]);
 
     // Ни одна новая миграция не касается tail'а и DS-строки: они добавляют
-    // `schedules`/`occurrences`, а не колонку или таблицу под delete set.
-    for (const name of ['0006_schedules.ts', '0007_occurrences.ts']) {
+    // `schedules`/`occurrences`/`workspaces`, а не колонку или таблицу под
+    // delete set.
+    for (const name of ['0006_schedules.ts', '0007_occurrences.ts', '0008_workspaces.ts']) {
       const source = readFileSync(
         new URL(`../../../storage/migrations/${name}`, import.meta.url),
         'utf8',

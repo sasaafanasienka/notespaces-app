@@ -181,14 +181,14 @@ describe('E8: слои и стили (AD-50)', () => {
   });
 });
 
-describe('E8: схема не сдвинулась (AD-25)', () => {
-  it('остаётся v7 и те же восемь таблиц сессии', () => {
+describe('E8: схема не сдвинулась, кроме справочника имён (AD-25)', () => {
+  it('остаётся v8 и те же девять таблиц сессии', () => {
     const migrations = read(join(SOURCE_ROOT, 'shared', 'lib', 'storage', 'migrations', 'index.ts'));
     const wipe = read(join(SOURCE_ROOT, 'shared', 'lib', 'session', 'wipe.ts'));
 
     expect(migrations).toContain('LATEST_SCHEMA_VERSION');
-    // Миграций ровно семь: новая таблица или колонка потребовала бы восьмой.
-    expect(productFiles(join(SOURCE_ROOT, 'shared', 'lib', 'storage', 'migrations'))).toHaveLength(9);
+    // Миграций ровно восемь: новая таблица или колонка потребовала бы девятой.
+    expect(productFiles(join(SOURCE_ROOT, 'shared', 'lib', 'storage', 'migrations'))).toHaveLength(10);
 
     for (const table of [
       'notes',
@@ -199,6 +199,7 @@ describe('E8: схема не сдвинулась (AD-25)', () => {
       'access_revocations',
       'schedules',
       'occurrences',
+      'workspaces',
     ]) {
       expect(wipe, table).toContain(`'${table}'`);
     }
@@ -206,7 +207,18 @@ describe('E8: схема не сдвинулась (AD-25)', () => {
     // Участники и приглашения в SQLite не кешируются: таких таблиц нет.
     expect(migrations).not.toContain('workspace_members(');
     expect(migrations).not.toContain('workspace_invitations(');
-    expect(migrations).not.toContain('CREATE TABLE workspaces');
+
+    // Справочник имён (v8) — не кеш списка областей, а подпись строки: в нём
+    // ровно пять колонок и нет ни роли, ни владельца, ни прав (AD-11 не
+    // расширяется).
+    const directory = read(
+      join(SOURCE_ROOT, 'shared', 'lib', 'storage', 'migrations', '0008_workspaces.ts'),
+    );
+
+    expect(directory).toContain('CREATE TABLE workspaces');
+    expect(directory).not.toContain('owner');
+    expect(directory).not.toContain('role');
+    expect(directory).not.toContain('member');
   });
 });
 

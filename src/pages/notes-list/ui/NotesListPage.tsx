@@ -26,6 +26,7 @@ import {
   knownWorkspaceCandidates,
   resolveActiveWorkspace,
   useActiveWorkspace,
+  useWorkspaceDirectory,
   useWorkspaceSelection,
 } from '@/entities/workspace';
 import { DeleteNoteButton, RestoreNoteButton, trashItemView } from '@/features/delete-note';
@@ -57,6 +58,7 @@ import {
   toConflictSheetConflict,
   type NotesListFlashItem,
 } from '../model/screenState';
+import { resolveNoteRowLabel } from '../model/workspaceLabel';
 import { NotesListEmpty } from './NotesListEmpty';
 import { NotesListError } from './NotesListError';
 
@@ -232,6 +234,21 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
    */
   const [mode] = useState<NotesListMode>(initialMode);
   const [localRevision, setLocalRevision] = useState(0);
+
+  /**
+   * Справочник имён папок для строки корзины (миграция v8).
+   *
+   * Корзина одна на устройство: её строки приходят из разных областей, а
+   * «Восстановить» возвращает заметку именно в свою папку — поэтому имя папки
+   * обязано быть видно рядом с типом. Имена читаются из локальной таблицы, а не
+   * из `GET /workspaces` (AD-36): корзина рисуется офлайн, и сетевой запрос на
+   * её отрисовку не нужен. `enabled` — только в корзине: обычный список имён не
+   * показывает и платить чтением на каждый рост версии не должен.
+   */
+  const directory = useWorkspaceDirectory({
+    enabled: initialMode === 'trash',
+    revision: workspace.revision + localRevision + syncStatus.runs,
+  });
 
   const bumpLocalRevision = useCallback(() => {
     setLocalRevision((value) => value + 1);
@@ -551,6 +568,11 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
           onPress={mode === 'trash' ? undefined : openNote}
           hideSync={mode === 'trash'}
           metaCaption={trashMeta}
+          workspaceLabel={resolveNoteRowLabel({
+            mode,
+            workspaceId: item.note.workspaceId,
+            names: directory.names,
+          })}
           bordered={bordered}
           exiting={exitingIds.has(noteId)}
           onExitComplete={() => {
@@ -599,6 +621,7 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
       beginDeleteExit,
       cancelDeleteExit,
       finalizeDeleteExit,
+      directory.names,
     ],
   );
 
@@ -748,7 +771,11 @@ export function NotesListPage({ initialMode = 'list' }: NotesListPageProps = {})
             viewabilityConfig={VIEWABILITY_CONFIG}
             contentContainerStyle={{ paddingBottom: scrollBottomPad }}
             ListFooterComponent={footer}
-            extraData={{ previews: prefetch.previews, exitingIds }}
+            extraData={{
+              previews: prefetch.previews,
+              exitingIds,
+              workspaceNames: directory.names,
+            }}
             testID={inTrash ? NOTES_TRASH_LIST_TEST_ID : 'notes-list'}
           />
         </Box>

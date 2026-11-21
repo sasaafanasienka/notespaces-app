@@ -85,7 +85,7 @@ describe('openAppDatabase', () => {
     const second = await slice.openAppDatabase();
 
     expect(second).toBe(first);
-    expect(first.schemaVersion).toBe(7);
+    expect(first.schemaVersion).toBe(8);
     expect(openDatabaseAsync).toHaveBeenCalledTimes(1);
   });
 
@@ -95,7 +95,7 @@ describe('openAppDatabase', () => {
     const db = await slice.openAppDatabase();
     const rows = await db.driver.getAll<{ user_version: number }>('PRAGMA user_version');
 
-    expect(rows[0]?.user_version).toBe(7);
+    expect(rows[0]?.user_version).toBe(8);
   });
 
   it('keeps the node test driver out of the public API (AC1, AC2)', async () => {
@@ -121,7 +121,7 @@ describe('openAppDatabase', () => {
 
     const db = await slice.openAppDatabase();
 
-    expect(db.schemaVersion).toBe(7);
+    expect(db.schemaVersion).toBe(8);
     expect(openDatabaseAsync).toHaveBeenCalledTimes(2);
 
     // Второй сброс не трогает живое соединение: одна база на процесс (AD-25).
@@ -147,7 +147,7 @@ describe('openAppDatabase', () => {
     release();
     const db = await pending;
 
-    expect(db.schemaVersion).toBe(7);
+    expect(db.schemaVersion).toBe(8);
     expect(openDatabaseAsync).toHaveBeenCalledTimes(1);
   });
 

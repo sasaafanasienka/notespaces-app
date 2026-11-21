@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createApiClient, type NoteMetadata, type Workspace } from '@/shared/api';
 import type { Db } from '@/shared/lib/storage';
-import { count, listByWorkspace, upsertMany } from '@/shared/lib/storage';
+import {
+  count,
+  listByWorkspace,
+  listWorkspaceDirectory,
+  upsertMany,
+} from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
 
 import { FakeTransport, type FakeStep } from '@/shared/api/__tests__/fakeTransport';
@@ -393,6 +398,68 @@ describe('offline workspace restore from the local projection (AD-24, AC7)', () 
   });
 });
 
+describe('projection writes the workspace directory (v8, AD-24)', () => {
+  it('stores every workspace name from GET /workspaces and does not duplicate on a repeat pass', async () => {
+    const { refresher, db } = await makeHarness([
+      pageStep(
+        [
+          workspace({ id: WORKSPACE_ID, name: 'Личное' }),
+          workspace({ id: SHARED_WORKSPACE_ID, kind: 'SHARED', name: 'Команда' }),
+        ],
+        null,
+      ),
+      pageStep([note(1)], null),
+      // Второй проход: `GET /workspaces` не повторяется (список уже записан),
+      // поэтому следующая страница — снова заметки.
+      pageStep([note(1)], null),
+    ]);
+
+    await refresher.refresh({ enabled: true });
+
+    // В справочнике — области из ответа `GET /workspaces`, а не только личная:
+    // корзина подписывает строки всех папок.
+    const afterFirst = await listWorkspaceDirectory(db.driver);
+
+    expect(afterFirst.map(({ id, name }) => ({ id, name }))).toEqual([
+      { id: WORKSPACE_ID, name: 'Личное' },
+      { id: SHARED_WORKSPACE_ID, name: 'Команда' },
+    ]);
+
+    await refresher.refresh({ enabled: true });
+
+    // Повторный проход обновляет строки, а не создаёт вторые (ON CONFLICT).
+    const afterSecond = await listWorkspaceDirectory(db.driver);
+    expect(afterSecond).toHaveLength(2);
+    expect(afterSecond.map(({ id }) => id)).toEqual([WORKSPACE_ID, SHARED_WORKSPACE_ID]);
+  });
+
+  it('fills the directory on the first enabled pass when the workspace came from the local projection', async () => {
+    const db = await openDatabaseForTest();
+    await upsertMany(db.driver, [note(1)]);
+
+    const { refresher } = await makeHarness(
+      [
+        pageStep([workspace({ id: WORKSPACE_ID, name: 'Личное' })], null),
+        pageStep([note(1)], null),
+      ],
+      { db },
+    );
+
+    // Офлайн-старт: workspace восстановлен из локальной проекции, справочник пуст.
+    await refresher.refresh({ enabled: false });
+    expect(await listWorkspaceDirectory(db.driver)).toEqual([]);
+
+    // Первый включённый проход дособирает список областей, не перерезолвя личную.
+    await refresher.refresh({ enabled: true });
+
+    const directory = await listWorkspaceDirectory(db.driver);
+    expect(directory.map(({ id, name }) => ({ id, name }))).toEqual([
+      { id: WORKSPACE_ID, name: 'Личное' },
+    ]);
+    expect(refresher.getSnapshot().workspaceId).toBe(WORKSPACE_ID);
+  });
+});
+
 describe('projection triggers (AC6, AC7)', () => {
   it('runs one refresh for two triggers in a row (single-flight)', async () => {
     const { transport, refresher } = await makeHarness([
@@ -491,9 +558,10 @@ describe('projection epoch guard (AD-36, AD-37)', () => {
     const first = Array.from({ length: 100 }, (_, index) => note(100 - index));
     const second = Array.from({ length: 100 }, (_, index) => note(100 - index, { id: `late-${index}` }));
 
-    // Генерация читается пять раз: старт, после резолва, перед первой записью,
-    // перед второй. На четвёртом чтении «пользователь вышел».
-    const epochSequence = [7, 7, 7, 8, 8];
+    // Генерация читается на старте, после резолва, перед записью справочника,
+    // перед первой страницей и перед второй. На пятом чтении «пользователь
+    // вышел»: справочник и первая страница успели лечь, вторая — нет.
+    const epochSequence = [7, 7, 7, 7, 8, 8];
     let epochCalls = 0;
     const getEpoch = (): number => epochSequence[Math.min(epochCalls++, epochSequence.length - 1)] ?? 8;
 

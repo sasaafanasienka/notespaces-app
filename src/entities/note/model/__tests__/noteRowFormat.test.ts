@@ -460,3 +460,4 @@ describe('formatNoteSyncNotice (E6-S6, AC7)', () => {
     expect(NOTE_ROW_SYNC_NOTICES.unsaved.text.trim()).not.toBe('');
   });
 });
+

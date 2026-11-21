@@ -16,7 +16,8 @@
  *   на выходе, как и до стори;
  * - хранилище выбора не имеет ни одного импорта: ему нечем ни сходить в сеть, ни
  *   записать в SQLite (AC2, AC4);
- * - схема остаётся v7, `SESSION_SCOPED_TABLES` не меняется, и полная цепочка
+ * - схема остаётся v8, а состав `SESSION_SCOPED_TABLES` вырос на `workspaces`
+ *   (справочник имён, v8), и полная цепочка
  *   «выбор → чистый резолв → идентификатор → чтение SQLite» ничего не меняет в
  *   базе (AC1, AC2).
  */
@@ -261,8 +262,8 @@ describe('переключение не сбрасывает состояние 
     expect(read(APP_LAYOUT)).toContain('resetWorkspaceSelection()');
   });
 
-  it('схема остаётся v7, а список таблиц сессии — прежним', () => {
-    expect(LATEST_SCHEMA_VERSION).toBe(7);
+  it('схема остаётся v8, и справочник имён добавлен в таблицы сессии', () => {
+    expect(LATEST_SCHEMA_VERSION).toBe(8);
     expect(SESSION_SCOPED_TABLES).toEqual([
       'notes',
       'yjs_snapshot',
@@ -272,6 +273,7 @@ describe('переключение не сбрасывает состояние 
       'access_revocations',
       'schedules',
       'occurrences',
+      'workspaces',
     ]);
   });
 });

@@ -364,7 +364,11 @@ describe('вход на пустой базе (AC6, дефект E2-S5)', () => 
     const db = await openDatabaseForTest();
     await upsertMany(db.driver, [note(1)]);
 
-    const transport = createTransport([() => notesPage(25)]);
+    const transport = createTransport([
+      () => workspacesPageFor(personalWorkspace()),
+      () => notesPage(25),
+      () => notesPage(25),
+    ]);
     const refresher = await makeRefresher(transport, db);
     const trigger = createSessionTrigger(refresher);
     const session: Session = { state: 'DEGRADED', epoch: 0 };
@@ -378,14 +382,23 @@ describe('вход на пустой базе (AC6, дефект E2-S5)', () => 
     session.state = 'AUTHENTICATED';
     await trigger.notify(session);
 
-    // Workspace уже известен из кэша — `GET /workspaces` не повторяется.
-    expect(transport.requests.map((request) => request.url)).toEqual([notesUrl]);
+    // Workspace уже известен из кэша, поэтому личный workspace заново не
+    // резолвится; `GET /workspaces` здесь один раз и ради имён папок: офлайн-старт
+    // не мог их собрать, а без справочника корзина не подпишет строки (v8).
+    expect(transport.requests.map((request) => request.url)).toEqual([workspacesUrl, notesUrl]);
     expect(await count(db.driver, WORKSPACE_ID)).toBe(25);
 
     const snapshot = refresher.getSnapshot();
+    expect(snapshot.workspaceId).toBe(WORKSPACE_ID);
     expect(snapshot.appliedRows).toBe(25);
     // Новая версия — новый повод перечитать список.
     expect(snapshot.revision).toBeGreaterThan(revisionBeforeRefresh);
+
+    // Второй включённый проход имена уже не запрашивает: справочник собран в этой сессии.
+    await trigger.notify(session);
+    expect(
+      transport.requests.map((request) => request.url).filter((url) => url === workspacesUrl),
+    ).toHaveLength(1);
   });
 });
 

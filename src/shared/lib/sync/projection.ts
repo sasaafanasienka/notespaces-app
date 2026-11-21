@@ -32,7 +32,14 @@ import {
   type Workspace,
 } from '../../api';
 import { COPY } from '../../config';
-import { upsertMany, type Db, type NoteInput, type SqlDriver } from '../storage';
+import {
+  upsertMany,
+  upsertWorkspaceDirectory,
+  type Db,
+  type NoteInput,
+  type SqlDriver,
+  type WorkspaceDirectoryInput,
+} from '../storage';
 
 /**
  * Предохранитель от бесконечного прохода по курсору.
@@ -249,16 +256,23 @@ export function selectPersonalWorkspace(workspaces: readonly Workspace[]): Works
 }
 
 /**
- * Находит личный workspace, проходя страницы `GET /workspaces` до конца (AC1).
+ * Читает **все** страницы `GET /workspaces` до конца (AC1).
  *
  * Собираются все страницы, а не первая подходящая: личный workspace может
  * оказаться на любой из них, а решение «ровно один» принимается по полному
  * списку. Предел `PROJECTION_MAX_PAGES` защищает от зацикленного курсора.
+ *
+ * Отдельно от выбора личного workspace (`selectPersonalWorkspace`), потому что
+ * прочитанный список нужен дважды: чтобы найти личную область **и** чтобы
+ * записать справочник имён (`upsertWorkspaceDirectory`). Ранний выход по двум
+ * найденным личным областям остаётся: дальше решать нечего, но тогда справочник
+ * не пишется вовсе — при `WORKSPACE_AMBIGUOUS` проход всё равно терминален, а
+ * половина списка имён хуже, чем отсутствие записи.
  */
-export async function resolvePersonalWorkspace(
+export async function collectWorkspaces(
   client: ProjectionClient,
   options: { readonly pageSize?: number; readonly signal?: AbortSignal } = {},
-): Promise<Workspace> {
+): Promise<readonly Workspace[]> {
   const pageSize = options.pageSize ?? PROJECTION_PAGE_SIZE;
   const collected: Workspace[] = [];
   let cursor: string | null = null;
@@ -285,7 +299,45 @@ export async function resolvePersonalWorkspace(
     cursor = page.nextCursor;
   }
 
-  return selectPersonalWorkspace(collected);
+  return collected;
+}
+
+/**
+ * Находит личный workspace, проходя страницы `GET /workspaces` до конца (AC1).
+ *
+ * Собираются все страницы, а не первая подходящая: личный workspace может
+ * оказаться на любой из них, а решение «ровно один» принимается по полному
+ * списку. Предел `PROJECTION_MAX_PAGES` защищает от зацикленного курсора.
+ */
+export async function resolvePersonalWorkspace(
+  client: ProjectionClient,
+  options: { readonly pageSize?: number; readonly signal?: AbortSignal } = {},
+): Promise<Workspace> {
+  return selectPersonalWorkspace(await collectWorkspaces(client, options));
+}
+
+/**
+ * Прочитанные области → вход справочника (AD-38).
+ *
+ * Перевод один и в одном месте: справочник хранит `kind`/`lifecycle` строками,
+ * и второй такой перевод (в странице, в хуке) разошёлся бы с этим при первом же
+ * изменении контракта. Неизвестные значения не отбрасываются: они доезжают до
+ * таблицы как есть, а `Unsupported` решается слоем выше.
+ *
+ * `updatedAt` — метка записи, одна на весь снятый список: часы живут здесь, а не
+ * в репозитории (в хранилище даты не разбираются и не форматируются).
+ */
+export function toWorkspaceDirectoryInputs(
+  workspaces: readonly Workspace[],
+  updatedAt: string = new Date().toISOString(),
+): readonly WorkspaceDirectoryInput[] {
+  return workspaces.map((workspace) => ({
+    id: workspace.id,
+    name: workspace.name,
+    kind: workspace.kind,
+    lifecycle: workspace.lifecycle,
+    updatedAt,
+  }));
 }
 
 function countPersonalReady(workspaces: readonly Workspace[]): number {
@@ -409,6 +461,17 @@ export function createProjectionRefresher(
   let pass = 0;
   let inFlight: Promise<void> | null = null;
   let stopListening: (() => void) | null = null;
+  /**
+   * Записан ли справочник имён в текущей сессии.
+   *
+   * Нужен затем, что `workspaceId` может быть восстановлен из локальной проекции
+   * (холодный старт офлайн, AD-24): тогда личный workspace известен, а список
+   * областей в этой сессии ещё не читался, и справочник остался бы пустым до
+   * открытия экрана областей. Первый включённый проход дособирает список и
+   * записывает имена, не перерезолвя личную область. Сбрасывается вместе с
+   * состоянием проекции: таблица сессионная и после wipe пуста (AD-37).
+   */
+  let directorySynced = false;
 
   function notify(): void {
     for (const listener of Array.from(listeners)) {
@@ -461,6 +524,9 @@ export function createProjectionRefresher(
     pass += 1;
     workspaceId = null;
     inFlight = null;
+    // Справочник сессионный: после смены пользователя его таблица пуста, и
+    // первый проход новой сессии обязан прочитать список областей заново.
+    directorySynced = false;
 
     const next: ProjectionSnapshot = {
       ...INITIAL_PROJECTION_SNAPSHOT,
@@ -487,15 +553,17 @@ export function createProjectionRefresher(
     epoch: number | null,
   ): Promise<void> {
     let appliedRows = 0;
+    /** Прочитанный на этом проходе список областей — вход справочника имён. */
+    let collected: readonly Workspace[] | null = null;
 
     try {
       if (workspaceId === null) {
         publish(passId, { ...snapshot, phase: 'resolving', error: null, workspaceError: null });
-        const workspace = await resolvePersonalWorkspace(options.client, {
+        collected = await collectWorkspaces(options.client, {
           pageSize,
           signal: input.signal,
         });
-        workspaceId = workspace.id;
+        workspaceId = selectPersonalWorkspace(collected).id;
         publish(passId, {
           ...snapshot,
           phase: 'refreshing',
@@ -520,6 +588,44 @@ export function createProjectionRefresher(
       }
 
       const db = await options.openDatabase();
+
+      /**
+       * Справочник имён областей пишется **до** выгрузки заметок (AD-24).
+       *
+       * Порядок не косметический: имя папки нужно строке корзины, которая
+       * читается из той же базы, и запись после заметок оставила бы окно, в
+       * котором строки уже есть, а подписи к ним — ещё нет.
+       *
+       * Откуда берётся список. Если личный workspace резолвился на этом проходе,
+       * список уже прочитан (`collectWorkspaces`) — второй запрос не нужен. Если
+       * workspace восстановлен из локальной проекции, список в этой сессии ещё не
+       * читался: его приносит первый включённый проход. Отказ этого добора не
+       * роняет проход — справочник кеш имён (AD-24), строки заметок важнее, а
+       * следующий проход попробует снова.
+       *
+       * Поколение и проход проверяются непосредственно перед записью: между
+       * прошлой проверкой и этим местом прошёл `openDatabase`, а logout в этом
+       * окне снова заполнил бы сессионную таблицу после wipe (AD-36, AD-37).
+       */
+      if (collected === null && !directorySynced) {
+        try {
+          collected = await collectWorkspaces(options.client, {
+            pageSize,
+            signal: input.signal,
+          });
+        } catch {
+          // Личная область уже известна — проход продолжается без имён.
+          collected = null;
+        }
+      }
+
+      if (collected !== null && !directorySynced) {
+        assertSameEpoch(epoch, input.getEpoch);
+        assertCurrentPass(passId);
+        await upsertWorkspaceDirectory(db.driver, toWorkspaceDirectoryInputs(collected));
+        directorySynced = true;
+      }
+
       let cursor: string | null = null;
       let pages = 0;
 

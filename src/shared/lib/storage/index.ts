@@ -61,6 +61,13 @@ export {
   upsertSchedule,
 } from './repositories/schedulesRepository';
 export {
+  listAll as listWorkspaceDirectory,
+  upsertMany as upsertWorkspaceDirectory,
+  type WorkspaceDirectoryInput,
+  type WorkspaceDirectoryRecord,
+  type WorkspaceDirectoryRow,
+} from './repositories/workspacesRepository';
+export {
   UNSUPPORTED,
   type CountNotesOptions,
   type ListNotesOptions,

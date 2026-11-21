@@ -14,7 +14,8 @@
  *   SQLite/SecureStore/модуль (AC5, AD-39);
  * - у приёма нет `Idempotency-Key`, а путь объявлен один раз (AC3);
  * - в срезе нет `outbox`, очереди и таймеров (AC7, AD-48);
- * - схема остаётся v7, `SESSION_SCOPED_TABLES` не меняется, а приём не меняет ни
+ * - схема остаётся v8, а состав `SESSION_SCOPED_TABLES` вырос на `workspaces`
+ *   (справочник имён, v8), и приём не меняет ни
  *   одной локальной строки (AC7, AD-32);
  * - маршрут зарегистрирован в защищённой группе (AC6).
  */
@@ -346,8 +347,8 @@ describe('онлайн-контур и второй источник (AC7; AD-48
     expect(offenders).toEqual([]);
   });
 
-  it('схема остаётся v7, а список таблиц сессии — прежним', () => {
-    expect(LATEST_SCHEMA_VERSION).toBe(7);
+  it('схема остаётся v8, и справочник имён добавлен в таблицы сессии', () => {
+    expect(LATEST_SCHEMA_VERSION).toBe(8);
     expect(SESSION_SCOPED_TABLES).toEqual([
       'notes',
       'yjs_snapshot',
@@ -357,6 +358,7 @@ describe('онлайн-контур и второй источник (AC7; AD-48
       'access_revocations',
       'schedules',
       'occurrences',
+      'workspaces',
     ]);
   });
 });
@@ -387,8 +389,8 @@ describe('приём не трогает локальные строки (AC7; A
 
     // Данные, которые обязаны пережить приём: строка проекции и состояние
     // синхронизации (остальные таблицы остаются пустыми, но тоже считаются —
-    // «ни одна» значит ни одна). Схема v7 создаёт восемь таблиц; стори говорит
-    // «девять», и это расхождение названо в отчёте, а не спрятано.
+    // «ни одна» значит ни одна). Схема v8 создаёт девять таблиц, и список
+    // берётся из `SESSION_SCOPED_TABLES`, а не переписан здесь числом.
     await db.driver.run(
       `INSERT INTO notes (id, workspace_id, title, type, lifecycle, note_generation, version, raw_json, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,

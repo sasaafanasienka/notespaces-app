@@ -710,7 +710,7 @@ async function runScenarioOnce(): Promise<ScenarioNumbers> {
 
   expect(await s.a.schemaVersion()).toBe(LATEST_SCHEMA_VERSION);
   expect(await s.b.schemaVersion()).toBe(LATEST_SCHEMA_VERSION);
-  expect(LATEST_SCHEMA_VERSION).toBe(7);
+  expect(LATEST_SCHEMA_VERSION).toBe(8);
   expect(SESSION_SCOPED_TABLES).toEqual([
     'notes',
     'yjs_snapshot',
@@ -720,6 +720,7 @@ async function runScenarioOnce(): Promise<ScenarioNumbers> {
     'access_revocations',
     'schedules',
     'occurrences',
+    'workspaces',
   ]);
   expect(Object.keys(rowsA).sort()).toEqual([...SESSION_SCOPED_TABLES].sort());
 
@@ -916,7 +917,7 @@ describe('E10-S6 — два клиента, один документ: сигн�
     expect(first.rowsB['yjs_updates']).toBe(11);
     expect(first.rowsA['outbox']).toBe(0);
     expect(first.rowsB['outbox']).toBe(0);
-    expect(first.schemaVersion).toBe(7);
+    expect(first.schemaVersion).toBe(8);
 
     // Строка замера не содержит контента (AD-39): проверяется по форме, а не на
     // глаз — ни текста пункта, ни состояния awareness, ни base64.

@@ -485,7 +485,8 @@ export async function tableCount(
     | 'sync_state'
     | 'access_revocations'
     | 'schedules'
-    | 'occurrences',
+    | 'occurrences'
+    | 'workspaces',
 ): Promise<number> {
   const rows = await db.driver.getAll<{ total: number }>(
     `SELECT COUNT(*) AS total FROM ${table}`,

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Экран рабочых областей: список, создание общей области, роль, активный
  * workspace (E8-S1, E8-S6; AC7, AC8; AD-10, AD-11, AD-37, AD-38, AD-48, AD-50,
  * AD-51).
@@ -41,6 +41,7 @@ import {
   resolveActiveWorkspace,
   selectWorkspace,
   useCreateWorkspace,
+  useWorkspaceDirectory,
   useWorkspaceList,
   useWorkspaceSelection,
   workspaceCandidates,
@@ -59,6 +60,7 @@ import {
   useAppScrollPaddingBottom,
 } from '@/shared/ui';
 
+import { workspaceDirectoryRows } from '../model/directoryRows';
 import {
   WORKSPACES_SCREEN_TEST_IDS as IDS,
   WORKSPACES_SCREEN_TEXTS as TEXTS,
@@ -84,6 +86,7 @@ export function WorkspacesPage() {
   const list = useWorkspaceList({ auth: sessionAuth });
   const create = useCreateWorkspace({ auth: sessionAuth, sessionState: session.state });
   const selection = useWorkspaceSelection();
+  const directory = useWorkspaceDirectory();
 
   const [formOpen, setFormOpen] = useState(false);
 
@@ -138,6 +141,28 @@ export function WorkspacesPage() {
   const activate = useCallback((target: WorkspaceSelection) => {
     selectWorkspace(target);
   }, []);
+
+  /**
+   * Успешное чтение списка обновляет справочник имён (миграция v8).
+   *
+   * Зачем это здесь, а не только в проходе проекции: проход читает `GET
+   * /workspaces` при входе и возврате из background, а переименование области
+   * приходит этим экраном. Без записи бейдж в корзине показывал бы старое имя до
+   * следующего перезапуска — то есть до момента, когда проход снова прочитает
+   * список.
+   *
+   * Что именно писать, решает `workspaceDirectoryRows`: только полный
+   * прочитанный ответ (`ready`) даёт строки, `loading`/`error`/`unsupported` —
+   * ничего (AD-38), `empty` — пустой список, а не «стереть справочник».
+   */
+  const rowsToRemember = useMemo(
+    () => workspaceDirectoryRows(list.phase, list.rows),
+    [list.phase, list.rows],
+  );
+  const rememberRows = directory.remember;
+  useEffect(() => {
+    rememberRows(rowsToRemember);
+  }, [rowsToRemember, rememberRows]);
 
   /**
    * Открытие области: выбор (если она ещё не активна) и возврат к заметкам.
