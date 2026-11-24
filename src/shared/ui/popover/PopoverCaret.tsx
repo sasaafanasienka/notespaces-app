@@ -1,7 +1,6 @@
-import { useColorScheme } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
-import { tokens } from '@/shared/ui/tokens';
+import { tokens, useThemeScheme } from '@/shared/ui/tokens';
 
 import { buildPopoverBubblePath, type BubbleCaret } from './bubblePath';
 import type { PopoverPlacement } from './position';
@@ -31,7 +30,7 @@ export function PopoverBubble({
   placement,
   arrowOffset,
 }: PopoverBubbleProps) {
-  const scheme = useColorScheme() === 'dark' ? 'dark' : 'light';
+  const scheme = useThemeScheme();
   const height = contentHeight + POPOVER_CARET.height;
   const d = buildPopoverBubblePath({
     width,

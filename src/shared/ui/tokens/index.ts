@@ -9,6 +9,8 @@
  * `primitivesInternal` и в компонентах использоваться не должны: цвет задаётся
  * семантикой, иначе темы расходятся.
  */
+export { themeScheme } from './themeScheme';
+export { useThemeScheme } from './useThemeScheme';
 export {
   heroUIMap,
   palette as primitivesInternal,

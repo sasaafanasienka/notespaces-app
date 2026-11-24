@@ -186,7 +186,14 @@ export default function RootLayout() {
           под pill. Высоту бара репортит `AppBottomInsetProvider`. */}
       <AppBottomInsetProvider>
         <AppBlurTargetProvider>
-          <View className="flex-1">
+          {/*
+            Фон `bg-bg` здесь — подложка под навигатором. Сам этот `View` не
+            экран: корневой layout лежит выше `Stack`, поэтому своей темы у
+            него нет, а `NavigationContainer` красит подложку светлой темой
+            `react-navigation`, пока ни один экран не смонтирован. Без своего
+            фона эта подложка и была той светлой полосой на переходе (AD-53).
+          */}
+          <View className="flex-1 bg-bg">
             {/* Контент в BlurTarget: Android BlurView бара блюрит именно его. */}
             <AppBlurTarget style={{ flex: 1 }}>
               <SessionGate />

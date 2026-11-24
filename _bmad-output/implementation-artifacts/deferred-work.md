@@ -328,3 +328,13 @@ otes-list-workspace-missing.
 - source_spec: `_bmad-output/implementation-artifacts/spec-directory-lifecycle-and-prune.md`
   summary: Три стража независимо реализуют «прочитать исходник из корня проекта» и обход файлов со своими наборами исключений (workspaceFoldersBoundary, personalWorkspaceNaming, workspaceDirectoryTranslation).
   evidence: Копии расходятся в области сканирования (одни исключают `__tests__` и `src/test`, другие нет), поэтому одна и та же строка может упасть в одном страже и пройти в другом. Нужен общий `src/test/sources.ts` с одним набором исключений и проверкой существования файла.
+- source_spec: `_bmad-output/implementation-artifacts/spec-navigation-theme-no-flash.md`
+  summary: Поверхность WebView-редактора (контейнер и страница) не берёт фон из базового цвета темы: белое пятно на месте редактируемого текста при открытии заметки в тёмной теме.
+  evidence: Вынесено из общего запроса «нет белой вспышки при открытии заметки»: тема стека навигации и палитра страницы редактора правятся в разных слоях (app/providers против widgets/editor-host + editor-web/index.html). Этот кусок передан отдельному запуску bmad-build, спек-файл создаётся им по адресу _bmad-output/implementation-artifacts/spec-editor-surface-theme.md.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-navigation-theme-no-flash.md`
+  summary: В `.gitignore` нет правила для `builds/`, поэтому `builds/NoteSpaces-1.0.0-20261123.apk` (около 115 МБ) лежит незакоммиченным рядом с отслеживаемым APK, и один `git add -A` утащит его в историю.
+  evidence: `git status --short` показывает `?? builds/NoteSpaces-1.0.0-20261123.apk`, а `git ls-files` — уже отслеживаемый `builds/NoteSpaces-1.0.0.apk`; правила для каталога в `.gitignore` нет. Состояние было до этого изменения и к теме навигации отношения не имеет.
+- source_spec: `_bmad-output/implementation-artifacts/spec-navigation-theme-no-flash.md`
+  summary: Фон заставки в `app.json` задан сырым hex `#1B2531`, который дублирует `tokens.dark.bg` (около `#1C2632`, расхождение по каналу), а установленный `expo-system-ui` нигде не вызывается — нативный фон окна до монтирования JS-дерева не покрыт ни токенами, ни проверкой.
+  evidence: `app.json:33` (splash backgroundColor) и `app.json:9` (`userInterfaceStyle: automatic`); `expo-system-ui` в `package.json` без единого импорта (поиск по `src` и `app` — 0 совпадений). Кадр запуска вне рамок изменения: правилась тема стека, а не нативная тема и splash.
