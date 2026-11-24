@@ -32,6 +32,7 @@ context: []
 - Стражи: `src/shared/ui/tokens/__tests__/themeScheme.test.ts` (`dark`/`light`/`null`/`undefined`) и `src/test/__tests__/navigationTheme.test.ts` — сканирует код `navigationTheme.ts` без комментариев и проверяет, что все шесть ключей `colors` читают семантику, `card` равен `bg`, а сырых цветов нет. Импортировать `buildNavigationTheme` в тест нельзя: он в `app/` и тянет `expo-router`, а `vitest` собирает только тесты под `src`.
 - Проверка: `npm run typecheck` — 0; `npm run lint` — 0; `npm run steiger` — 0; `npm run test` — 254 файла / 3461 тест, зелёное.
 - На устройстве не проверялось: эмулятор в этой сессии не поднимался, платформа приёмки — Android (`expo run:android`, тёмная тема: список → заметка). Заявление «вспышки нет» опирается на чтение кода библиотеки, а не на запись экрана; проверяемое без устройства здесь — значения темы (страж `navigationTheme.test.ts`).
+- Вторая половина баг-репорта (белое пятно в области редактора) закрыта отдельной спекой `_bmad-output/implementation-artifacts/spec-editor-surface-theme.md` (коммит `d43cea87f658d4431ff99dc429ed02a1c0218b37`): контейнер `WebView` получает `tokens[theme].bg`, палитра страницы редактора — из того же резолвера. Общий прогон после обоих коммитов: `typecheck`/`lint`/`steiger` — 0, `test` — 256 файлов / 3473 теста.
 
 ## Review Triage Log
 
