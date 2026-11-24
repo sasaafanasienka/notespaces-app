@@ -7,9 +7,14 @@
   TS-модулем в `assets/editor/editor-web.bundle.ts`. Поэтому внешних источников
   скриптов и стилей здесь быть не может: стили лежат в этом же файле.
 
-  Цвета — системные (`Canvas`, `CanvasText`, `ButtonFace`, `Highlight`), поэтому
-  сырых hex нет ни в разметке, ни в панели (AD-53), а страница сама следует
-  светлой и тёмной теме WebView.
+  Цвета — CSS-переменные `--editor-*`, а не системные цвета напрямую. Значения
+  подставляет нативная сторона: виджет `widgets/editor-host` заменяет маркер
+  `editor-web:theme` ниже стилем из семантических токенов темы приложения
+  (AD-53), поэтому первый же кадр страницы уже в палитре приложения, а не в
+  палитре WebView. Системные `Canvas`/`CanvasText`/`ButtonFace`/`Highlight`
+  остаются только fallback'ом — для страницы, открытой без нативного слоя.
+  Сырых цветов здесь по-прежнему нет: их запрещает страж
+  `src/test/editor/boundaries.test.ts`.
 -->
 <html lang="ru">
   <head>
@@ -21,6 +26,20 @@
         color-scheme: light dark;
         font-family: system-ui, sans-serif;
         font-size: 16px;
+
+        /*
+          Палитра поверхности редактора: имена переменных — единственная точка,
+          где страница спрашивает цвет. Значения подставляет приложение
+          (`themeDocument` в `widgets/editor-host`), fallback — системный цвет,
+          чтобы страница без нативного слоя оставалась читаемой.
+        */
+        --editor-bg: Canvas;
+        --editor-text: CanvasText;
+        --editor-muted: GrayText;
+        --editor-border: color-mix(in srgb, CanvasText 16%, Canvas);
+        --editor-surface: ButtonFace;
+        --editor-accent: Highlight;
+        --editor-on-accent: HighlightText;
       }
 
       html,
@@ -32,8 +51,8 @@
         margin: 0;
         display: flex;
         flex-direction: column;
-        background: Canvas;
-        color: CanvasText;
+        background: var(--editor-bg);
+        color: var(--editor-text);
       }
 
       .editor-title {
@@ -42,8 +61,8 @@
         margin: 0;
         padding: 0.75rem 1rem 0.25rem;
         border: 0;
-        background: Canvas;
-        color: CanvasText;
+        background: var(--editor-bg);
+        color: var(--editor-text);
         font: inherit;
         font-size: 1.375rem;
         font-weight: 600;
@@ -51,11 +70,11 @@
       }
 
       .editor-title::placeholder {
-        color: GrayText;
+        color: var(--editor-muted);
       }
 
       .editor-toolbar-host {
-        border-block: 1px solid color-mix(in srgb, CanvasText 16%, Canvas);
+        border-block: 1px solid var(--editor-border);
       }
 
       .editor-toolbar {
@@ -69,19 +88,19 @@
         min-width: 2.25rem;
         min-height: 2.25rem;
         padding: 0 0.5rem;
-        border: 1px solid color-mix(in srgb, CanvasText 24%, Canvas);
+        border: 1px solid var(--editor-border);
         border-radius: 0.5rem;
-        background: ButtonFace;
-        color: ButtonText;
+        background: var(--editor-surface);
+        color: var(--editor-text);
         font: inherit;
         font-weight: 600;
         line-height: 1;
       }
 
       .editor-toolbar__button[aria-pressed='true'] {
-        border-color: Highlight;
-        background: Highlight;
-        color: HighlightText;
+        border-color: var(--editor-accent);
+        background: var(--editor-accent);
+        color: var(--editor-on-accent);
       }
 
       #editor {
@@ -118,6 +137,14 @@
         margin-top: 0;
       }
     </style>
+    <!--
+      Точка подстановки палитры приложения: виджет `widgets/editor-host`
+      заменяет маркер ниже стилем из `tokens[theme]`. Стиль оказывается
+      последним в `<head>`, поэтому перекрывает переменные `:root` выше, а не
+      дополняет их. Маркер, а не поиск `</style>`: страж проверяет, что он
+      ровно один, и правка шаблона не проходит молча.
+    -->
+    <!-- editor-web:theme -->
   </head>
   <body>
     <input

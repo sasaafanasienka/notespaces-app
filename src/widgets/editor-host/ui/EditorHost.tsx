@@ -16,15 +16,22 @@
  * Что видит пользователь при отказе. `unavailable` — нативный read-only
  * `fallback` внутри того же контента (UX-DR4): крэша нет, индикатор соединения и
  * существующие экраны `unavailable`/`error` не меняются.
+ *
+ * Почему тема читается здесь, а не приходит пропсом. Поверхность редактора —
+ * это поверхность `WebView`, и её цвет знает только тот, кто монтирует WebView:
+ * странице незачем знать, как именно красится редактор. Тема берётся из того же
+ * резолвера, что и у стека навигации (`useThemeScheme`), поэтому переход на
+ * заметку и сама заметка не могут разойтись по оттенку (AD-53).
  */
 
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { ComponentType, ReactNode, Ref } from 'react';
 import { WebView as NativeWebView, type WebViewProps } from 'react-native-webview';
 
-import { Box } from '@/shared/ui';
+import { Box, tokens, useThemeScheme } from '@/shared/ui';
 
 import { createEditorHost, type EditorHostBridge } from '../model/editorHost';
+import { themeDocument } from '../model/themeDocument';
 
 /**
  * Почему тип компонента переопределён.
@@ -52,11 +59,12 @@ export interface EditorHostProps {
 }
 
 /**
- * Единственное число вёрстки виджета: WebView растягивается по контейнеру.
+ * Геометрия контейнера: WebView растягивается по контейнеру.
  *
- * Это не токен цвета или типографики (AD-53 их не описывает), а геометрия
- * контейнера: без `flex: 1` WebView схлопнулся бы в ноль высоты. Поэтому число
- * локальное и одно, а не `StyleSheet` на весь виджет.
+ * Это не токен цвета или типографики (AD-53 их не описывает), а геометрия:
+ * без `flex: 1` WebView схлопнулся бы в ноль высоты. Поэтому число локальное и
+ * одно, а не `StyleSheet` на весь виджет. Цвет поверхности сюда добавляется
+ * отдельно, из токенов.
  */
 const WEBVIEW_FILL = { flex: 1 } as const;
 
@@ -73,6 +81,35 @@ export function EditorHost({
   testID = 'note-view-editor',
 }: EditorHostProps) {
   const webView = useRef<NativeWebView>(null);
+  const theme = useThemeScheme();
+  const palette = tokens[theme];
+
+  /**
+   * Почему фон задаётся контейнеру, а не только странице.
+   *
+   * `react-native-webview` 14.0.1 объявляет своему `WebView` белый фон
+   * (`WebView.styles.js`) и ставит наш `style` последним в список
+   * (`lib/WebView.android.js`: `webViewStyles = [container, webView, style]`),
+   * поэтому без явного `backgroundColor` нативный `WebView` до первого кадра
+   * страницы рисует белое пятно ровно на месте текста — то самое, что видел
+   * пользователь на тёмной теме. Значение — семантика `bg`, та же, что у
+   * страницы: два оттенка дали бы видимую полосу по краю.
+   */
+  const webViewStyle = useMemo(() => ({ ...WEBVIEW_FILL, backgroundColor: palette.bg }), [palette]);
+
+  /**
+   * Почему HTML подставляется здесь, а не приходит готовым сверху.
+   *
+   * `EDITOR_WEB_HTML` — закоммиченный ассет без знания о теме: палитра
+   * подставляется в его маркер (`themeDocument`), и подстановка должна быть в
+   * `source` до загрузки страницы. Смена темы перезагружает зеркало — это тот же
+   * путь, что `key={reloadCount}`: страница снова просит состояние у нативного
+   * `Y.Doc`, и правка не теряется.
+   */
+  const source = useMemo(
+    () => ({ html: themeDocument(html, theme, palette) }),
+    [html, theme, palette],
+  );
 
   const controller = useMemo(
     () =>
@@ -112,7 +149,7 @@ export function EditorHost({
       <WebView
         key={state.reloadCount}
         ref={webView}
-        source={{ html }}
+        source={source}
         originWhitelist={['*']}
         injectedJavaScriptBeforeContentLoaded={controller.injectedJavaScript()}
         onMessage={(event) => {
@@ -124,7 +161,7 @@ export function EditorHost({
         onRenderProcessGone={() => {
           controller.handleFailure();
         }}
-        style={WEBVIEW_FILL}
+        style={webViewStyle}
         testID={`${testID}-webview`}
       />
     </Box>
