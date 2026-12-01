@@ -108,9 +108,12 @@ function routeOf(file: string): string {
 }
 
 describe('адреса в одном месте (AD-50)', () => {
-  it('корень — список областей, корзина отдельным адресом', () => {
+  it('корень — список областей, корзина и календарь отдельными адресами', () => {
     expect(ROUTES.notes).toBe('/');
     expect(ROUTES.trash).toBe('/trash');
+    // Календарь — отдельный экран (CAP-1), а не режим списка заметок.
+    expect(ROUTES.calendar).toBe('/calendar');
+    expect(ROUTES.calendar).not.toBe(ROUTES.trash);
     expect(ROUTES.workspaces).toBe('/');
   });
 
@@ -129,6 +132,9 @@ describe('адреса в одном месте (AD-50)', () => {
     const routes = [
       { file: 'app/index.tsx', template: ROUTES.notes },
       { file: 'app/trash.tsx', template: ROUTES.trash },
+      // Календарь — отдельный адрес нижнего бара (CAP-1): пункт «назад» снят, его
+      // место занял пункт, ведущий сюда, поэтому шаблон обязан совпадать с файлом.
+      { file: 'app/calendar.tsx', template: ROUTES.calendar },
       // Тот же файл: у списка областей нет второго маршрута, и имя `workspaces`
       // адресует корень наравне с `notes`.
       { file: 'app/index.tsx', template: ROUTES.workspaces },

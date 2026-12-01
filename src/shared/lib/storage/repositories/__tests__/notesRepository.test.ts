@@ -784,6 +784,11 @@ describe('storage public API', () => {
     // (`replaceWorkspaceDirectory`), а перевод контрактной папки во вход
     // справочника один и живёт в хранилище (`toDirectoryInputs`). Обе функции
     // вызываются — «на будущее» здесь ничего не появилось.
+    // Переписано в стори 1 календаря: добавился ровно один читатель —
+    // `listCalendarRange`, диапазон по всем заметкам с заголовком из `notes`.
+    // Его потребитель — лента `entities/occurrence`; второго читателя «на
+    // будущее» нет, а `toCalendarNoteEntry` остаётся внутренним переводом строки,
+    // поэтому наружу не выходит.
     expect(Object.keys(storageApi).sort()).toEqual([
       'SchemaNewerThanAppError',
       'UNSUPPORTED',
@@ -803,6 +808,7 @@ describe('storage public API', () => {
       'listAfter',
       'listByIds',
       'listByWorkspace',
+      'listCalendarRange',
       'listOccurrencesInRange',
       'listTrash',
       'listWorkspaceDirectory',

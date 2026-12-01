@@ -47,9 +47,12 @@ export {
   deleteOccurrence,
   deleteOccurrencesBySchedule,
   deleteOccurrencesByWorkspace,
+  listCalendarRange,
   listOccurrencesInRange,
   readOccurrence,
   upsertOccurrence,
+  type CalendarNoteEntry,
+  type CalendarNoteRow,
   type OccurrenceRecord,
 } from './repositories/occurrencesRepository';
 export {

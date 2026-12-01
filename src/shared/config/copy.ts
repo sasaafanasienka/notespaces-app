@@ -209,6 +209,27 @@ export const COPY = {
     },
   },
 
+  /*
+   * Календарь — лента дней (CAP-1, CAP-2).
+   *
+   * Подпись дня собирается здесь, а не в разметке: «дата и день недели» — это
+   * правило показа, и второй формат в странице разошёлся бы с моделью. Дни
+   * недели — массив из семи имён в порядке «воскресенье первым»: индекс дня
+   * недели считает модель из гражданской даты, а не `Date`.
+   */
+  calendar: {
+    tab: 'Calendar',
+    title: 'Calendar',
+    dayEmpty: 'No notes',
+    untitledNote: 'Untitled note',
+    readFailed: 'Could not read the calendar',
+    dateUnavailable: 'Today’s date is unavailable on this device',
+    today: 'Today',
+    openNoteA11y: 'Open note',
+    weekdays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const,
+    dayLabel: (weekday: string, date: string): string => `${weekday}, ${date}`,
+  },
+
   noteView: {
     schedule: 'Schedule',
     loading: 'Opening the note…',

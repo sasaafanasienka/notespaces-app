@@ -41,6 +41,45 @@ export {
   type OccurrenceRange,
 } from './model/occurrenceRange';
 
+/*
+ * Лента календаря (CAP-1, CAP-2). Наружу — то, что нужно странице `calendar`:
+ * «сегодня» устройства, окно дней, модель ленты и хук локального чтения. Ни сети,
+ * ни второго пути записи `occurrences` здесь нет: лента только читает проекцию.
+ */
+export {
+  addDays,
+  CALENDAR_WINDOW_DAYS,
+  calendarWindowDays,
+  deviceToday,
+  parseCivilDate,
+  resetDeviceTodayCacheForTests,
+  weekdayIndex,
+  type CivilDate,
+  type DeviceTodayFormatFactory,
+  type DeviceTodayFormatter,
+  type DeviceTodayOptions,
+  type DeviceTodayPart,
+} from './model/calendarWindow';
+
+export {
+  buildCalendarFeed,
+  CALENDAR_FEED_PHASES,
+  createAppCalendarFeedController,
+  createCalendarFeedController,
+  EMPTY_CALENDAR_FEED_VIEW,
+  useCalendarFeed,
+  type CalendarFeed,
+  type CalendarFeedController,
+  type CalendarFeedControllerDeps,
+  type CalendarFeedDay,
+  type CalendarFeedInput,
+  type CalendarFeedNote,
+  type CalendarFeedPhase,
+  type CalendarFeedResult,
+  type CalendarFeedView,
+  type UseCalendarFeedOptions,
+} from './model/calendarDayFeed';
+
 export {
   resetSeriesTodayCacheForTests,
   seriesToday,

@@ -49,6 +49,13 @@ import {
 /** `testID` бара: контракт экранов списка и областей (E6-S8, E8-S6). */
 export const NOTES_TRASH_OPEN_TEST_ID = 'notes-trash-open';
 export const NOTES_WORKSPACES_OPEN_TEST_ID = 'notes-workspaces-open';
+/**
+ * `testID` пункта «календарь» (CAP-1).
+ *
+ * Объявлен рядом с остальными: статический страж и проверка на устройстве ищут
+ * пункт бара по идентификатору, а не по подписи из `COPY`.
+ */
+export const NOTES_CALENDAR_OPEN_TEST_ID = 'notes-calendar-open';
 
 export function AppTabBarHost() {
   const session = useSession();
@@ -177,6 +184,7 @@ export function AppTabBarHost() {
   };
 
   const inTrash = routePathname(pathname) === ROUTES.trash;
+  const inCalendar = routePathname(pathname) === ROUTES.calendar;
 
   return (
     <View
@@ -196,10 +204,11 @@ export function AppTabBarHost() {
       )}
 
       <AppTabBar
-        canGoBack={router.canGoBack()}
-        onBack={() => {
-          if (router.canGoBack()) router.back();
-        }}
+        // Как и «корзина»: пункт своего экрана не открывает его второй раз, а
+        // возвращает к заметкам. Иначе повторные нажатия строили бы стек из
+        // одинаковых экранов календаря.
+        onCalendar={() => router.push(inCalendar ? ROUTES.notes : ROUTES.calendar)}
+        calendarActive={inCalendar}
         onWorkspaces={() => router.push(ROUTES.workspaces)}
         createOptions={createOptions}
         // Ключ приходит из модели, и обработчик объявлен на каждый ключ: бар
@@ -235,6 +244,7 @@ export function AppTabBarHost() {
           },
         ]}
         testIDs={{
+          calendar: NOTES_CALENDAR_OPEN_TEST_ID,
           workspaces: NOTES_WORKSPACES_OPEN_TEST_ID,
           trash: NOTES_TRASH_OPEN_TEST_ID,
         }}

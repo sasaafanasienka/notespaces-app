@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Границы календаря и действий occurrence (E7-S6, E7-S7; AD-14, AD-20, AD-24,
  * AD-40, AD-49, AD-50, AD-51, AD-52, AD-53).
  *
@@ -35,6 +35,11 @@ const SOURCE_EXTENSIONS = ['.ts', '.tsx'];
 
 const ENTITY = join(PROJECT_ROOT, 'src', 'entities', 'occurrence');
 const PAGE = join(PROJECT_ROOT, 'src', 'pages', 'note-schedule');
+const CALENDAR_PAGE = join(PROJECT_ROOT, 'src', 'pages', 'calendar');
+const CALENDAR_ROUTE = join(PROJECT_ROOT, 'app', 'calendar.tsx');
+const APP_TAB_BAR = join(PROJECT_ROOT, 'src', 'widgets', 'app-tab-bar', 'ui', 'AppTabBar.tsx');
+const APP_TAB_BAR_HOST = join(PROJECT_ROOT, 'app', 'providers', 'AppTabBarHost.tsx');
+const APP_LAYOUT = join(PROJECT_ROOT, 'app', '_layout.tsx');
 const SKIP_FEATURE = join(PROJECT_ROOT, 'src', 'features', 'skip-occurrence');
 const TOGGLE_FEATURE = join(PROJECT_ROOT, 'src', 'features', 'toggle-checklist-item');
 const SYNC_CHANGES = join(PROJECT_ROOT, 'src', 'shared', 'lib', 'sync', 'changes.ts');
@@ -92,7 +97,7 @@ function projectPath(file: string): string {
   return relative(PROJECT_ROOT, file).replaceAll('\\', '/');
 }
 
-const SLICES = [ENTITY, PAGE, SKIP_FEATURE, TOGGLE_FEATURE];
+const SLICES = [ENTITY, PAGE, CALENDAR_PAGE, SKIP_FEATURE, TOGGLE_FEATURE];
 
 describe('разметка календаря (AC7)', () => {
   it('находит срез и страницу, а не пустоту', () => {
@@ -535,3 +540,188 @@ describe('слои срезов действий (E7-S7, AC5; AD-50)', () => {
     expect(offenders).toEqual([]);
   });
 });
+
+/*
+ * Календарь — лента из локальной проекции (CAP-1, CAP-2).
+ *
+ * Экран календаря этой стори не имеет права на сеть: ни окна
+ * `GET /notes/{id}/occurrences`, ни `pull`/`push`, ни `NetInfo`. Доказывается
+ * сканом, потому что рендерера в стеке нет и «сеть не вызывается» иначе осталось
+ * бы обещанием: появившийся `createApiClient` или `fetch(` в срезе или на
+ * странице роняет тест. Здесь же — контракт навбара: пункт «назад» уходит,
+ * пункт «календарь» приходит, а остальные пункты не меняются.
+ */
+describe('календарь читает только проекцию (CAP-1, CAP-2; AD-24, AD-51)', () => {
+  /** Файлы ленты: модель окна, модель ленты, страница и её маршрут. */
+  const FEED_FILES = [
+    join(ENTITY, 'model', 'calendarWindow.ts'),
+    join(ENTITY, 'model', 'calendarDayFeed.ts'),
+    join(CALENDAR_PAGE, 'model', 'calendarScreenState.ts'),
+    join(CALENDAR_PAGE, 'ui', 'CalendarPage.tsx'),
+    CALENDAR_ROUTE,
+  ];
+
+  it('файлы ленты существуют и читаются, а не вакуумны', () => {
+    for (const file of FEED_FILES) {
+      expect(read(file), projectPath(file)).not.toBe('');
+    }
+
+    expect(read(join(ENTITY, 'model', 'calendarDayFeed.ts'))).toContain('listCalendarRange');
+    expect(read(CALENDAR_PAGE + '/ui/CalendarPage.tsx')).toContain('useCalendarFeed');
+  });
+
+  it('не делает ни одного сетевого вызова', () => {
+    const forbidden = [
+      'createApiClient',
+      'createFetchTransport',
+      'fetch(',
+      'XMLHttpRequest',
+      'NetInfo',
+      'apiOrigin',
+      'listNoteOccurrences',
+      'createAppOccurrenceWindow',
+    ];
+    const offenders: string[] = [];
+
+    for (const file of FEED_FILES) {
+      const source = read(file);
+
+      for (const needle of forbidden) {
+        if (source.includes(needle)) offenders.push(`${projectPath(file)}: ${needle}`);
+      }
+    }
+
+    expect(offenders).toEqual([]);
+  });
+
+  it('не двигает курсор синхронизации и не ставит второй pull/push', () => {
+    const forbidden = [
+      'pullPages',
+      'createPullRunner',
+      'runPush',
+      'createPushRunner',
+      'pushSyncCommands',
+      'pullSyncChanges',
+      'writeSyncStateInTransaction',
+    ];
+    const offenders: string[] = [];
+
+    for (const file of FEED_FILES) {
+      const source = read(file);
+
+      for (const needle of forbidden) {
+        if (source.includes(needle)) offenders.push(`${projectPath(file)}: ${needle}`);
+      }
+    }
+
+    expect(offenders).toEqual([]);
+  });
+
+  it('не пишет в проекцию: лента только читает', () => {
+    const sql = /\b(INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b/;
+    const writers = [
+      'applyOccurrenceUpsertsInTransaction',
+      'upsertOccurrence',
+      'applyTombstone',
+      'withExclusiveTransaction',
+    ];
+    const offenders: string[] = [];
+
+    for (const file of FEED_FILES) {
+      const source = read(file);
+
+      if (sql.test(source)) offenders.push(`${projectPath(file)}: SQL`);
+
+      for (const needle of writers) {
+        if (source.includes(needle)) offenders.push(`${projectPath(file)}: ${needle}`);
+      }
+    }
+
+    expect(offenders).toEqual([]);
+  });
+
+  it('держит «сегодня» и арифметику дат на строках, без `Date`', () => {
+    const source = read(join(ENTITY, 'model', 'calendarWindow.ts'));
+
+    // «Сегодня» устройства — один `Intl` **без** опции `timeZone`: зона серии у
+    // глобального календаря не спрашивается.
+    expect(source.match(/new Intl\.DateTimeFormat\(/g)).toHaveLength(1);
+    expect(source).toContain('formatToParts');
+    expect(source).not.toContain('timeZone:');
+    expect(source).toContain('deviceToday');
+  });
+
+  it('тап по строке ведёт на существующий маршрут заметки', () => {
+    const page = read(join(CALENDAR_PAGE, 'ui', 'CalendarPage.tsx'));
+
+    // Нового маршрута «заметка на дату» нет: строка открывает `NOTE_ROUTE` с
+    // идентификатором заметки из модели ленты.
+    expect(page).toContain('NOTE_ROUTE');
+    expect(page).toMatch(/router\.push\(\{\s*pathname: NOTE_ROUTE, params: \{ noteId: note\.noteId \}/);
+    expect(page).not.toContain('CALENDAR_NOTE_ROUTE');
+  });
+});
+
+/*
+ * Навбар: «назад» уходит, «календарь» приходит (CAP-1).
+ *
+ * Пункт объявлен один раз в виджете и один раз в хосте — оба места проверяются по
+ * исходникам: без этого «кнопка ведёт на календарь» держалось бы только
+ * обещанием, а забытый `onBack` оставил бы вторую кнопку выхода.
+ */
+describe('пункт «календарь» в нижнем навбаре (CAP-1)', () => {
+  it('бар объявляет пункт календаря и не объявляет «назад»', () => {
+    const bar = read(APP_TAB_BAR);
+
+    expect(bar).toContain('COPY.calendar.tab');
+    expect(bar).toContain('calendar-outline');
+    expect(bar).toContain('testIDs?.calendar');
+    expect(bar).not.toContain('arrow-back');
+    expect(bar).not.toContain('canGoBack');
+    expect(bar).not.toContain('onBack');
+    expect(bar).not.toContain('testIDs?.back');
+  });
+
+  it('остальные пункты бара не изменились', () => {
+    const bar = read(APP_TAB_BAR);
+
+    for (const needle of [
+      'COPY.workspaces.title',
+      'COPY.notes.trashTitle',
+      'COPY.common.menu',
+      'COPY.common.create',
+      'testIDs?.workspaces',
+      'testIDs?.trash',
+      'testIDs?.create',
+    ]) {
+      expect(bar, needle).toContain(needle);
+    }
+  });
+
+  it('хост бара ведёт на календарь и больше не умеет «назад»', () => {
+    const host = read(APP_TAB_BAR_HOST);
+
+    expect(host).toContain('notes-calendar-open');
+    // Пункт ведёт на календарь, а на своём экране — назад к заметкам: как у
+    // корзины, иначе повторные нажатия строили бы стек одинаковых экранов.
+    expect(host).toContain('inCalendar ? ROUTES.notes : ROUTES.calendar');
+    expect(host).toContain('calendarActive');
+    expect(host).not.toContain('canGoBack');
+    expect(host).not.toContain('router.back');
+    expect(host).not.toContain('onBack');
+  });
+
+  it('маршрут календаря объявлен в защищённой группе', () => {
+    expect(read(CALENDAR_ROUTE)).toContain('CalendarPage');
+
+    const layout = read(APP_LAYOUT);
+    const protectedStart = layout.indexOf('<Stack.Protected guard={!needsSignIn}>');
+    const protectedEnd = layout.indexOf('</Stack.Protected>', protectedStart);
+
+    expect(protectedStart).toBeGreaterThan(-1);
+
+    const block = layout.slice(protectedStart, protectedEnd);
+    expect(block).toContain('name="calendar"');
+  });
+});
+

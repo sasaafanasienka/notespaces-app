@@ -107,6 +107,104 @@ WHERE id = ?
 `;
 
 /**
+ * Строка ленты календаря: дата occurrence вместе с заголовком её заметки.
+ *
+ * Отдельная форма, а не `OccurrenceRecord`: календарю нужны не все девять колонок,
+ * а день, заметка и её подпись. Заголовок приходит из `notes`, потому что в
+ * `occurrences` его нет — сервер заголовка не знает (AD-47).
+ */
+export interface CalendarNoteEntry {
+  /** Заметка, которой принадлежит дата. */
+  readonly noteId: string;
+  /** `YYYY-MM-DD` как есть: календарный день в таймзоне серии (AD-40). */
+  readonly localDate: string;
+  /** `NOTE`/`CHECKLIST` как пришло; неизвестное значение не подменяется (AD-38). */
+  readonly noteType: string;
+  /** `ACTIVE`/`SKIPPED` как пришло (AD-38). */
+  readonly status: string;
+  /** `notes.title` или `null`: заголовок — производная контентного слоя (AD-26). */
+  readonly title: string | null;
+}
+
+/** Колонки ленты в том виде, в каком их отдаёт драйвер (snake_case). */
+export interface CalendarNoteRow {
+  readonly note_id: string;
+  readonly local_date: string;
+  readonly note_type: string;
+  readonly status: string;
+  readonly title: string | null;
+}
+
+/**
+ * Даты всех доступных заметок за диапазон, с заголовком каждой заметки.
+ *
+ * Почему один запрос, а не диапазон по каждой заметке. Календарь показывает день,
+ * а не заметку: `listOccurrencesInRange` требует `note_id`, и вызов на заметку дал
+ * бы N проходов по индексу и N+1 чтений заголовков. Здесь диапазон читается одной
+ * выборкой, а `JOIN notes` даёт подпись и жизненный цикл без второго запроса.
+ *
+ * Почему `ORDER BY local_date, note_id`. Первое — порядок ленты (день за днём),
+ * второе — детерминированный порядок строк внутри дня: повторное чтение не
+ * переставляет строки, а модель схлопывает пару «дата + заметка» по этому же
+ * ключу. Заголовок в порядок не входит: он производный и может измениться, не
+ * меняя ленту.
+ *
+ * Почему `NOT IN` тремя литералами. Это тот же набор, что у списка заметок и
+ * корзины: `TOMBSTONED` (удалена), `PURGING` (вычищается) и `PURGED` (остался
+ * идентификатор). Незнакомое значение жизненного цикла в условие не попадает и
+ * доезжает до модели как есть — правило AD-38 фильтром не ослабляется.
+ *
+ * Индекс `idx_occurrences_note_date` начинается с `note_id`, поэтому диапазон по
+ * `local_date` его не использует. Второй индекс не заводится: миграция 0007
+ * объявляет существующий достаточным и для чтения календаря, а локальная
+ * проекция устройства мала.
+ */
+const SELECT_CALENDAR_RANGE_SQL = `
+SELECT
+  o.note_id AS note_id,
+  o.local_date AS local_date,
+  o.note_type AS note_type,
+  o.status AS status,
+  n.title AS title
+FROM occurrences o
+JOIN notes n ON n.id = o.note_id
+WHERE o.local_date BETWEEN ? AND ?
+  AND n.lifecycle NOT IN ('TOMBSTONED', 'PURGING', 'PURGED')
+ORDER BY o.local_date ASC, o.note_id ASC
+`;
+
+/** Строка ленты → запись среза (snake_case → camelCase), без разбора значений. */
+export function toCalendarNoteEntry(row: CalendarNoteRow): CalendarNoteEntry {
+  return {
+    noteId: row.note_id,
+    localDate: row.local_date,
+    noteType: row.note_type,
+    status: row.status,
+    title: row.title,
+  };
+}
+
+/**
+ * Даты всех заметок за диапазон `from`…`to` включительно (CAP-2).
+ *
+ * Границы — строки `YYYY-MM-DD` как есть: функция их не разбирает, поэтому смена
+ * таймзоны устройства не может сдвинуть ни одной даты (AD-40). `from > to` — не
+ * ошибка, а пустой результат, как у `listOccurrencesInRange`.
+ *
+ * Сети здесь нет: лента читает локальную проекцию (AD-24). Заметки в терминальном
+ * цикле не возвращаются — их даты в ленте были бы ссылками в никуда.
+ */
+export async function listCalendarRange(
+  driver: SqlDriver,
+  from: string,
+  to: string,
+): Promise<readonly CalendarNoteEntry[]> {
+  const rows = await driver.getAll<CalendarNoteRow>(SELECT_CALENDAR_RANGE_SQL, [from, to]);
+
+  return rows.map(toCalendarNoteEntry);
+}
+
+/**
  * Разбор `checklist_state` из колонки.
  *
  * `NULL` — поля нет: контракт разрешает `checklistState` только для

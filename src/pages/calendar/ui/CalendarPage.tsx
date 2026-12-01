@@ -1,0 +1,187 @@
+/**
+ * Экран календаря: лента дней и заметки в каждом дне (CAP-1, CAP-2; AD-24, AD-40,
+ * AD-50, AD-52, AD-53).
+ *
+ * Композиция срезов живёт здесь, потому что только странице разрешено
+ * импортировать несколько срезов (AD-50):
+ * - `entities/occurrence` даёт ленту (`useCalendarFeed`) — чтение локальной
+ *   проекции, ни одного сетевого вызова;
+ * - `shared/config` — адрес заметки и тексты;
+ * - `shared/ui` — единственная дверь к разметке (AD-52).
+ *
+ * Что решает страница, а что — модель: подпись дня, пометка «сегодня», подпись
+ * пустого дня, заголовок строки и `testID` приходят из `calendarScreenState`. В
+ * JSX не остаётся ни одного сравнения даты или состояния — иначе подсветка
+ * «сегодня» и пустой день защищались бы в разметке, а не в модели.
+ *
+ * Чего здесь нет:
+ * - **сети** — ни запроса, ни догрузки: это следующие стори, а календарь этой
+ *   стори показывает то, что уже лежит в SQLite (AD-24);
+ * - **своей стрелки «назад»** — возврат даёт система (Android), и вторая кнопка
+ *   обещала бы второй способ выйти;
+ * - **ссылок «раньше/позже»** — окно этой стори фиксировано семью днями;
+ * - **кэша ленты** — закрыл экран, лента забыта; следующий вход читает проекцию
+ *   заново (AD-51).
+ */
+
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useRef } from 'react';
+import { Pressable, ScrollView } from 'react-native';
+
+import { useCalendarFeed } from '@/entities/occurrence';
+import { NOTE_ROUTE } from '@/shared/config';
+import {
+  Box,
+  Button,
+  Screen,
+  Skeleton,
+  Text,
+  useAppScrollPaddingBottom,
+} from '@/shared/ui';
+
+import {
+  CALENDAR_SCREEN_TEST_IDS as IDS,
+  CALENDAR_SCREEN_TEXTS as TEXTS,
+  calendarScreenState,
+} from '../model/calendarScreenState';
+import type { CalendarScreenDay, CalendarScreenNote } from '../model/calendarScreenState';
+
+/** Сколько заглушек показывает первая загрузка: неделя «не пуста на глаз». */
+const LOADING_SKELETON_COUNT = 7;
+
+/**
+ * Экран календаря.
+ *
+ * `revision` не передаётся: своего источника роста версии проекции у экрана нет —
+ * он читает ленту при открытии, при возврате с заметки и по кнопке «Повторить».
+ * Это не «обновление по таймеру»: без сети и без записи проекции перечитывать
+ * нечего.
+ */
+export function CalendarPage() {
+  const router = useRouter();
+  const feed = useCalendarFeed();
+  const reload = feed.reload;
+
+  const view = calendarScreenState({ feed });
+  const scrollBottomPad = useAppScrollPaddingBottom();
+
+  /**
+   * Возврат с открытой заметки: лента перечитывается из проекции.
+   *
+   * Пока заметка открыта, окно `GET /notes/{id}/occurrences` могло дописать даты в
+   * `occurrences` — иначе календарь показывал бы состояние до открытия заметки.
+   * Первый фокус пропускается: начальное чтение уже делает хук, и второй проход на
+   * монтировании только мигал бы скелетонами (тот же приём, что у списка заметок).
+   */
+  const firstFocus = useRef(true);
+  useFocusEffect(
+    useCallback(() => {
+      if (firstFocus.current) {
+        firstFocus.current = false;
+
+        return;
+      }
+
+      reload();
+    }, [reload]),
+  );
+
+  const openNote = (note: CalendarScreenNote) => {
+    router.push({ pathname: NOTE_ROUTE, params: { noteId: note.noteId } });
+  };
+
+  return (
+    <Screen testID={IDS.screen}>
+      <ScrollView
+        className="flex-1"
+        contentContainerStyle={{ paddingBottom: scrollBottomPad }}
+      >
+        <Box gap="md" paddingY="md">
+          <Box paddingX="md">
+            {/* Заголовок как у остальных экранов: название и ничего больше.
+                «Назад» живёт в системе и не дублируется на странице. */}
+            <Text variant="title">{view.title}</Text>
+          </Box>
+
+          {view.kind === 'loading' ? (
+            <Box paddingX="md" gap="sm">
+              {Array.from({ length: LOADING_SKELETON_COUNT }, (_, index) => (
+                <Skeleton key={`calendar-skeleton-${index + 1}`} className="h-12 w-full" />
+              ))}
+            </Box>
+          ) : null}
+
+          {view.errorText === null ? null : (
+            // Отказ — состояние экрана, а не пустая лента: выдавать «не прочитали»
+            // за «заметок нет» значило бы врать о проекции. Уже прочитанные дни при
+            // этом не исчезают — отказ перечитывания не отменяет того, что видно.
+            <Box padding="lg" paddingX="md" gap="sm" align="center" testID={IDS.error}>
+              <Text variant="caption" tone="muted">
+                {view.errorText}
+              </Text>
+              <Button
+                size="sm"
+                onPress={reload}
+                testID={IDS.errorRetry}
+                accessibilityLabel={TEXTS.retry}
+              >
+                {TEXTS.retry}
+              </Button>
+            </Box>
+          )}
+
+          {view.days.length === 0 ? null : (
+            <Box testID={IDS.list}>
+              {view.days.map((day: CalendarScreenDay, index) => (
+                <Box
+                  key={day.date}
+                  testID={day.testID}
+                  gap="xs"
+                  paddingX="md"
+                  paddingY="sm"
+                  className={index < view.days.length - 1 ? 'border-b border-border' : ''}
+                >
+                  <Box className="flex-row items-center" gap="sm">
+                    <Text variant="label" testID={day.dateTestID}>
+                      {day.label}
+                    </Text>
+                    {day.isToday ? (
+                      <Text variant="caption" tone="accent" testID={IDS.dayToday}>
+                        {TEXTS.today}
+                      </Text>
+                    ) : null}
+                  </Box>
+
+                  {day.isEmpty ? (
+                    <Text variant="caption" tone="muted" testID={day.emptyTestID}>
+                      {day.emptyText}
+                    </Text>
+                  ) : (
+                    day.notes.map((note) => (
+                      <Pressable
+                        key={note.noteId}
+                        onPress={() => {
+                          openNote(note);
+                        }}
+                        // Отступ — часть цели нажатия: строка текста ростом в
+                        // строку была бы слишком мелкой мишенью.
+                        className="py-2"
+                        testID={note.testID}
+                        accessibilityRole="button"
+                        accessibilityLabel={note.accessibilityLabel}
+                      >
+                        <Text variant="body" testID={IDS.noteTitle}>
+                          {note.title}
+                        </Text>
+                      </Pressable>
+                    ))
+                  )}
+                </Box>
+              ))}
+            </Box>
+          )}
+        </Box>
+      </ScrollView>
+    </Screen>
+  );
+}

@@ -23,8 +23,12 @@ import {
  * семантике (`surface`, `border`).
  *
  * Почему «+» отдельным блоком. Создание — главное действие, его не смешиваем
- * с навигацией: слева frosted pill (BlurView) с back/areas/trash/menu,
+ * с навигацией: слева frosted pill (BlurView) с calendar/areas/trash/menu,
  * справа отдельная accent-кнопка. Два блока, не одна полоса.
+ *
+ * Почему без «назад». Возврат на Android даёт системная кнопка и жесты, а второй
+ * способ выйти из экрана только путал бы: пункт «назад» снят, и на его месте стоит
+ * «календарь» (CAP-1). Остальные пункты не меняются.
  */
 export type AppTabBarItem = {
   readonly key: string;
@@ -38,7 +42,7 @@ export type AppTabBarItem = {
 
 export type AppTabBarTestIDs = {
   readonly bar?: string;
-  readonly back?: string;
+  readonly calendar?: string;
   readonly workspaces?: string;
   readonly create?: string;
   readonly trash?: string;
@@ -48,9 +52,9 @@ export type AppTabBarTestIDs = {
 };
 
 export type AppTabBarProps = {
-  /** Есть ли куда вернуться: на корневом экране «назад» недоступен. */
-  readonly canGoBack: boolean;
-  readonly onBack: () => void;
+  readonly onCalendar: () => void;
+  /** Экран календаря открыт: пункт подсвечен, как «корзина» на своём экране. */
+  readonly calendarActive: boolean;
   readonly onWorkspaces: () => void;
   /**
    * Пункты меню «+»: что именно создать.
@@ -82,32 +86,36 @@ export type AppTabBarProps = {
 
 type MenuKind = 'create' | 'burger' | null;
 
+/**
+ * Пункт навигации в pill.
+ *
+ * Состояния два, а не три: пункт либо ведёт на свой экран, либо нет. Признака
+ * «недоступен» здесь больше нет — он существовал ровно для «назад» на корневом
+ * экране, а этот пункт снят (CAP-1); подсветка осталась одна — «где мы сейчас».
+ */
 function TabButton({
   icon,
   label,
   active = false,
-  disabled = false,
   onPress,
   testID,
 }: {
   readonly icon: IconName;
   readonly label: string;
   readonly active?: boolean;
-  readonly disabled?: boolean;
   readonly onPress: () => void;
   readonly testID?: string;
 }) {
   return (
     <Pressable
       onPress={onPress}
-      disabled={disabled}
       className="items-center justify-center px-3 py-3"
       testID={testID}
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ disabled, selected: active }}
+      accessibilityState={{ selected: active }}
     >
-      <Icon name={icon} size={24} tone={disabled ? 'muted' : active ? 'accent' : 'default'} />
+      <Icon name={icon} size={24} tone={active ? 'accent' : 'default'} />
     </Pressable>
   );
 }
@@ -147,8 +155,8 @@ function MenuRow({
 }
 
 export function AppTabBar({
-  canGoBack,
-  onBack,
+  onCalendar,
+  calendarActive,
   onWorkspaces,
   createOptions,
   onCreate,
@@ -197,11 +205,11 @@ export function AppTabBar({
         >
           <Box className="flex-row items-center justify-between bg-surface-glass px-2 py-1">
             <TabButton
-              icon="arrow-back"
-              label={COPY.common.back}
-              disabled={!canGoBack}
-              onPress={onBack}
-              testID={testIDs?.back}
+              icon="calendar-outline"
+              label={COPY.calendar.tab}
+              active={calendarActive}
+              onPress={onCalendar}
+              testID={testIDs?.calendar}
             />
             <TabButton
               icon="albums-outline"
