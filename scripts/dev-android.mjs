@@ -1,24 +1,19 @@
 #!/usr/bin/env node
 /**
- * Один шаг локальной разработки: эмулятор (если надо) + Metro + adb reverse +
- * запуск приложения.
+ * Локальный Android-дев: Metro + adb reverse + cold start debug-APK.
  *
- *   npm run dev:android
+ *   npm run dev:android:emu   — только эмулятор (`emulator-*`)
+ *   npm run dev:android:usb   — всё, что не `emulator-*` (USB; также
+ *                               `adb connect`/Wi‑Fi, если так подключено)
  *
- * Что делает:
- * 1. если нет device в `adb` — поднимает AVD (`ANDROID_AVD`, по умолчанию
- *    `Pixel_9`) и ждёт boot;
- * 2. выбирает устройство (`ANDROID_SERIAL` или то, где уже стоит debug APK);
- * 3. если Metro уже слушает порт — не поднимает второй, иначе `expo start`;
- * 4. `adb reverse` + `am start` установленного debug-приложения.
+ * Предпосылки (скрипт их не делает):
+ * - целевое устройство уже в `adb devices` (AVD не поднимаем);
+ * - debug-APK уже установлен (`npx expo run:android --device <serial> --port 8475`
+ *   после нативных зависимостей).
  *
- * Чего НЕ делает: не собирает и не устанавливает APK. Для первой сборки или
- * после нативной зависимости — `npx expo run:android --device <serial>`.
- *
- * Порты. На этой машине 8081 попадает в зарезервированный Windows диапазон,
- * поэтому по умолчанию 8475; переопределяется `EXPO_PORT`. `EXPO_CLEAR=1`
- * очищает кэш Metro (нужно после установки пакетов — Metro не следит за
- * `node_modules`).
+ * Порты. 8081 на этой машине в reserved-диапазоне Windows → Metro по умолчанию
+ * 8475 (`EXPO_PORT`). Debug-APK всё равно ходит на localhost:8081, поэтому
+ * всегда `adb reverse tcp:8081 tcp:$PORT`. `EXPO_CLEAR=1` — сброс кэша Metro.
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -28,8 +23,19 @@ const APP_ID = 'com.sasaafanasienka.notespacesapp';
 const ACTIVITY = `${APP_ID}/.MainActivity`;
 const PORT = process.env.EXPO_PORT ?? '8475';
 const CLEAR = process.env.EXPO_CLEAR === '1';
-const AVD = process.env.ANDROID_AVD ?? 'Pixel_9';
-const BOOT_TIMEOUT_MS = 180_000;
+
+const TARGETS = new Set(['emu', 'usb']);
+const target = (process.argv[2] ?? '').trim().toLowerCase();
+
+if (!TARGETS.has(target)) {
+  console.error(
+    '`dev:android` больше не угадывает устройство — выбери цель:\n'
+      + '  npm run dev:android:emu   # serial emulator-*\n'
+      + '  npm run dev:android:usb   # не emulator-* (USB / adb connect)\n'
+      + 'Опционально: ANDROID_SERIAL=<serial> EXPO_PORT=8475 EXPO_CLEAR=1',
+  );
+  process.exit(1);
+}
 
 const sdkRoot =
   process.env.ANDROID_HOME
@@ -41,105 +47,97 @@ const adb =
     (candidate) => candidate === 'adb' || existsSync(candidate),
   ) ?? 'adb';
 
-const emulatorBin =
-  [
-    join(sdkRoot, 'emulator', 'emulator.exe'),
-    join(sdkRoot, 'emulator', 'emulator'),
-    'emulator',
-  ].find((candidate) => candidate === 'emulator' || existsSync(candidate))
-  ?? 'emulator';
-
-const adbRun = (args, options = {}) =>
-  execFileSync(adb, args, { encoding: 'utf8', ...options }).trim();
+const adbRun = (args, options = {}) => {
+  try {
+    return execFileSync(adb, args, { encoding: 'utf8', ...options }).trim();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.error(
+      `adb ${args.join(' ')} упал.\n`
+        + `adb=${adb}\n`
+        + `ANDROID_HOME/SDK: ${sdkRoot}\n`
+        + detail,
+    );
+    process.exit(1);
+  }
+};
 
 /** Строки вывода adb: на Windows приходят с `\r`, поэтому режем оба перевода. */
-const adbLines = (text) => text.split(/\r?\n/).map((line) => line.trim());
+const adbLines = (text) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const listDevices = () =>
+/** Все строки `adb devices` после заголовка: [{ serial, state }]. */
+const listDeviceRows = () =>
   adbLines(adbRun(['devices']))
     .slice(1)
-    .map((line) => line.split('\t'))
-    .filter(([, state]) => state === 'device')
-    .map(([serial]) => serial);
+    .map((line) => {
+      const [serial, state = ''] = line.split(/\s+/);
+      return { serial, state };
+    })
+    .filter((row) => row.serial);
 
-const isInstalled = (target) =>
-  adbLines(adbRun(['-s', target, 'shell', 'pm', 'list', 'packages'])).includes(
+const formatDeviceRows = (rows) =>
+  rows.length
+    ? rows.map((row) => `${row.serial}\t${row.state}`).join('\n')
+    : '(пусто)';
+
+const isEmulator = (serial) => serial.startsWith('emulator-');
+
+const isInstalled = (serial) =>
+  adbLines(adbRun(['-s', serial, 'shell', 'pm', 'list', 'packages'])).includes(
     `package:${APP_ID}`,
   );
 
-const waitForBoot = async (timeoutMs) => {
-  const startedAt = Date.now();
+const pickSerial = () => {
+  const rows = listDeviceRows();
+  const ready = rows.filter((row) => row.state === 'device').map((row) => row.serial);
+  const matching = ready.filter((serial) =>
+    target === 'emu' ? isEmulator(serial) : !isEmulator(serial),
+  );
+  const stuck = rows.filter((row) => row.state !== 'device');
 
-  while (Date.now() - startedAt < timeoutMs) {
-    try {
-      const serials = listDevices();
-      if (serials.length > 0) {
-        const boot = adbRun(['-s', serials[0], 'shell', 'getprop', 'sys.boot_completed']);
-        if (boot.trim() === '1') return serials[0];
-      }
-    } catch {
-      // adb ещё не готов — крутим дальше
+  const wanted = process.env.ANDROID_SERIAL;
+  if (wanted) {
+    if (!matching.includes(wanted)) {
+      console.error(
+        `ANDROID_SERIAL=${wanted} не подходит под цель «${target}».\n`
+          + `Подходящие (state=device): ${matching.length ? matching.join(', ') : '(нет)'}\n`
+          + `adb devices:\n${formatDeviceRows(rows)}`,
+      );
+      process.exit(1);
     }
-    await sleep(2000);
+    return wanted;
   }
 
-  return undefined;
-};
-
-const ensureDevice = async () => {
-  let devices = listDevices();
-  if (devices.length > 0) return devices;
-
-  if (!existsSync(emulatorBin) && emulatorBin !== 'emulator') {
+  if (matching.length === 0) {
+    const hint =
+      target === 'emu'
+        ? 'Запусти свой AVD и дождись boot, потом снова npm run dev:android:emu.'
+        : 'Подключи телефон USB с отладкой (или adb connect), подтверди RSA.';
+    const stuckHint = stuck.length
+      ? `\nНе в state=device (часто unauthorized → подтверди отладку на экране):\n${formatDeviceRows(stuck)}`
+      : '';
     console.error(
-      `Эмулятор не найден (${emulatorBin}).\n`
-        + 'Поставь Android SDK Emulator или задай ANDROID_HOME.',
+      `Нет устройства для цели «${target}».\n`
+        + `adb devices:\n${formatDeviceRows(rows)}`
+        + stuckHint
+        + `\n${hint}`,
     );
     process.exit(1);
   }
 
-  console.log(`Нет device — поднимаю AVD ${AVD}…`);
-  const child = spawn(
-    emulatorBin,
-    ['-avd', AVD, '-netdelay', 'none', '-netspeed', 'full'],
-    {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    },
-  );
-  child.unref();
-
-  const booted = await waitForBoot(BOOT_TIMEOUT_MS);
-  if (booted === undefined) {
+  if (matching.length > 1) {
     console.error(
-      `AVD ${AVD} не загрузился за ${BOOT_TIMEOUT_MS / 1000}с.\n`
-        + 'Проверь Android Studio → Device Manager или `emulator -list-avds`.',
+      `Для «${target}» несколько устройств: ${matching.join(', ')}\n`
+        + `adb devices:\n${formatDeviceRows(rows)}\n`
+        + `Задай одно: ANDROID_SERIAL=<serial> npm run dev:android:${target}`,
     );
     process.exit(1);
   }
 
-  console.log(`Эмулятор готов (${booted}).`);
-  return listDevices();
+  return matching[0];
 };
-
-const devices = await ensureDevice();
-
-// Приоритет — устройство, где debug-сборка уже стоит: эмулятор может быть
-// подключён, но пуст, и тогда `adb shell am start` просто некуда идти.
-const withApp = devices.filter(isInstalled);
-const serial = process.env.ANDROID_SERIAL ?? withApp[0] ?? devices[0];
-
-if (serial === undefined) {
-  console.error(
-    'Нет подключённого устройства.\n'
-      + `Эмулятор: emulator -avd ${AVD}\n`
-      + 'Телефон: включи отладку по USB и проверь `adb devices`.',
-  );
-  process.exit(1);
-}
 
 const metroUp = async () => {
   try {
@@ -152,52 +150,82 @@ const metroUp = async () => {
 
 const waitForMetro = async (timeoutMs) => {
   const startedAt = Date.now();
-
   while (Date.now() - startedAt < timeoutMs) {
     if (await metroUp()) return true;
     await sleep(500);
   }
-
   return false;
 };
 
-const installed = () => isInstalled(serial);
-
-const forwardAndLaunch = () => {
+const forwardAndLaunch = (serial) => {
   // Debug APK после `expo run:android` по умолчанию лезет на 8081; Metro у нас
-  // на PORT (часто 8475 из‑за Windows reserved). Проброс 8081→PORT обязателен.
+  // на PORT (часто 8475). Проброс 8081→PORT обязателен.
   adbRun(['-s', serial, 'reverse', `tcp:${PORT}`, `tcp:${PORT}`]);
   if (PORT !== '8081') {
     adbRun(['-s', serial, 'reverse', 'tcp:8081', `tcp:${PORT}`]);
   }
-  console.log(`adb reverse tcp:${PORT} (+8081) — ok (${serial})`);
+  console.log(
+    `adb reverse tcp:${PORT}`
+      + (PORT !== '8081' ? ' + tcp:8081→PORT' : '')
+      + ` — ok (${serial})`,
+  );
 
-  if (!installed()) {
+  if (!isInstalled(serial)) {
     console.error(
-      `\nПриложение ${APP_ID} не установлено на ${serial}.\n`
-        + `Собери и поставь один раз: npx expo run:android --device ${serial}`,
+      `\n${APP_ID} не установлен на ${serial}.\n`
+        + `Один раз: npx expo run:android --device ${serial} --port ${PORT}`,
     );
     process.exit(1);
   }
 
+  // Без force-stop `am start` только поднимает старый task — JS остаётся
+  // от прошлого бандла, Fast Refresh молчит, правки «не видны».
+  adbRun(['-s', serial, 'shell', 'am', 'force-stop', APP_ID]);
   adbRun(['-s', serial, 'shell', 'am', 'start', '-n', ACTIVITY]);
-  console.log('Приложение запущено. Дальше правки в .tsx прилетают по Fast Refresh.');
+  console.log(
+    `Cold start ${APP_ID} на ${serial}. Правки в .tsx — через Fast Refresh.`,
+  );
 };
 
+const serial = pickSerial();
+console.log(`Цель «${target}» → ${serial}`);
+
 if (await metroUp()) {
-  console.log(`Metro уже работает на ${PORT}.`);
-  forwardAndLaunch();
+  console.log(`Metro уже на ${PORT}.`);
+  forwardAndLaunch(serial);
   process.exit(0);
 }
 
-const expoArgs = ['expo', 'start', '--port', PORT, '--localhost', ...(CLEAR ? ['--clear'] : [])];
+const expoArgs = [
+  'expo',
+  'start',
+  '--port',
+  PORT,
+  '--localhost',
+  ...(CLEAR ? ['--clear'] : []),
+];
 const metro = spawn('npx', expoArgs, { stdio: 'inherit', shell: true });
+
+const killMetro = () => {
+  if (metro.killed) return;
+  metro.kill('SIGTERM');
+};
+
+process.on('SIGINT', () => {
+  killMetro();
+  process.exit(130);
+});
+process.on('SIGTERM', () => {
+  killMetro();
+  process.exit(143);
+});
 
 metro.on('exit', (code) => process.exit(code ?? 0));
 
 if (!(await waitForMetro(90_000))) {
   console.error('Metro не поднялся за 90 секунд — смотри вывод выше.');
+  killMetro();
   process.exit(1);
 }
 
-forwardAndLaunch();
+forwardAndLaunch(serial);

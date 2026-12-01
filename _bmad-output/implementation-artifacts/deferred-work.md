@@ -357,3 +357,16 @@ otes-list-workspace-missing.
 - source_spec: `_bmad-output/implementation-artifacts/spec-calendar-s3-window-growth.md`
   summary: Проводка ссылок роста окна календаря (`onPress` → `feed.growEarlier`/`growLater` в `CalendarPage.tsx` и обвязка хука `useCalendarFeed`) подтверждена только статическим сканом исходников: если `onPress` поменять местами, ни один тест не упадёт.
   evidence: Рендерера в закреплённом стеке нет (NFR2), все экраны репозитория проверяются статически; `calendarDayFeed.test.ts` покрывает контроллер (`grow('earlier'|'later')`), но не разметку и не хук. Регрессия станет видна только на устройстве. Закрывается компонентным/браузерным harness, если он появится; тогда сканы `occurrenceBoundary` останутся дешёвым первым слоем.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-dev-android-emu-and-usb.md`
+  summary: `environment-notes.md` не описывает `dev:android:emu` / `dev:android:usb`, `EXPO_PORT` и одноразовый `expo run:android --port`.
+  evidence: Стендовые заметки всё ещё про ручной `adb`/флаги эмулятора; обновление доки не входило в Intent и не блокирует cold start.
+- source_spec: `_bmad-output/implementation-artifacts/spec-dev-android-emu-and-usb.md`
+  summary: `adb reverse` только добавляет маппинги, старые не снимаются (`--remove-all`).
+  evidence: Уже отмечалось в triage `spec-fix-dev-build`; `remove-all` может снести чужие reverse на том же device — нужен осознанный выбор, не silent side effect.
+- source_spec: `_bmad-output/implementation-artifacts/spec-dev-android-emu-and-usb.md`
+  summary: Ветка «Metro уже на порту» не проверяет, что это Metro этого проекта.
+  evidence: Healthcheck только `/status` на `EXPO_PORT`; чужой процесс даст ложный успех. Нужен маркер проекта или сравнение bundle root.
+- source_spec: `_bmad-output/implementation-artifacts/spec-dev-android-emu-and-usb.md`
+  summary: Цель `usb` = любой non-`emulator-*` serial, включая `adb connect`/Wi-Fi.
+  evidence: Имя команды говорит USB; поведение шире. Закрывается переименованием или явной третьей целью `wifi`, если понадобится.

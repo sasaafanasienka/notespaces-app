@@ -6,6 +6,8 @@
   "scripts": {
     "start": "expo start",
     "dev:android": "node scripts/dev-android.mjs",
+    "dev:android:emu": "node scripts/dev-android.mjs emu",
+    "dev:android:usb": "node scripts/dev-android.mjs usb",
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
