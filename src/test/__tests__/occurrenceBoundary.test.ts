@@ -545,9 +545,9 @@ describe('слои срезов действий (E7-S7, AC5; AD-50)', () => {
 });
 
 /*
- * Календарь — лента из локальной проекции (CAP-1, CAP-2).
+ * Календарь — лента из локальной проекции (CAP-1, CAP-2, CAP-3).
  *
- * Экран календаря этой стори не имеет права на сеть: ни окна
+ * Экран календаря не имеет права на сеть: ни окна
  * `GET /notes/{id}/occurrences`, ни `pull`/`push`, ни `NetInfo`. Доказывается
  * сканом, потому что рендерера в стеке нет и «сеть не вызывается» иначе осталось
  * бы обещанием: появившийся `createApiClient` или `fetch(` в срезе или на
@@ -622,6 +622,31 @@ describe('календарь читает только проекцию (CAP-1, 
     ]) {
       expect(read(file), projectPath(file)).not.toContain('createAppCalendarAutoload');
     }
+  });
+
+  it('растит окно в модели, а страница не считает даты (CAP-3)', () => {
+    const page = read(join(CALENDAR_PAGE, 'ui', 'CalendarPage.tsx'));
+    const feed = read(join(ENTITY, 'model', 'calendarDayFeed.ts'));
+    const window = read(join(ENTITY, 'model', 'calendarWindow.ts'));
+
+    // Рост объявлен в модели окна и в модели ленты: страница только зовёт готовый
+    // вызов. Иначе вторая арифметика дат и второй путь загрузки жили бы в разметке.
+    expect(page).toContain('IDS.growEarlier');
+    expect(page).toContain('IDS.growLater');
+    expect(page).toContain('feed.growEarlier');
+    expect(page).toContain('feed.growLater');
+    expect(page).not.toContain('addDays(');
+    expect(page).not.toContain('growCalendarWindow');
+    expect(page).not.toContain('calendarSpanDays');
+
+    expect(window).toContain('CALENDAR_WINDOW_GROWTH_DAYS');
+    expect(window).toContain('growCalendarWindow');
+    expect(window).toContain('calendarSpanDays');
+    expect(feed).toContain('growCalendarWindow');
+    expect(feed).toContain('calendarSpanDays');
+
+    // Одна догрузка на всю ленту: у открытия, перечитывания и роста общий вызов.
+    expect(feed.match(/await runner\.run\(/g)).toHaveLength(1);
   });
 
   it('не двигает курсор синхронизации и не ставит второй pull/push', () => {

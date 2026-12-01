@@ -1,14 +1,15 @@
 /**
- * Лента календаря: дни подряд и заметки в каждом дне (CAP-2, CAP-5; AD-14, AD-24,
- * AD-30, AD-36, AD-40, AD-41, AD-50, AD-51, AD-54).
+ * Лента календаря: дни подряд и заметки в каждом дне (CAP-2, CAP-3, CAP-5; AD-14,
+ * AD-24, AD-30, AD-36, AD-40, AD-41, AD-50, AD-51, AD-54).
  *
  * Что здесь есть:
  * - **модель ленты** — чистая функция, которая из прочитанных строк проекции и
  *   стартовой даты собирает дни окна: дата, номер дня недели, строки заметок.
  *   День без строк остаётся в ленте: «пусто» — состояние дня, а не отсутствие дня;
  * - **контроллер** без React: локальное чтение за окно, состояние
- *   `loading`/`ready`/`error`, границы окна как строки `YYYY-MM-DD` и
- *   **догрузка дат окна** — сеть живёт в `calendarAutoload`, а не здесь;
+ *   `loading`/`ready`/`error`, **границы окна** `from`/`to` как строки
+ *   `YYYY-MM-DD` с ростом на неделю в обе стороны и **догрузка дат окна** — сеть
+ *   живёт в `calendarAutoload`, а не здесь;
  * - **хук** — тонкая обвязка `useSyncExternalStore`, как у
  *   `useWorkspaceDirectory` и `useNoteOccurrences`.
  *
@@ -18,9 +19,17 @@
  * дни. После записи проекции окно **перечитывается из SQLite**: ответ сервера в
  * UI не отдаётся и не кешируется (AD-51).
  *
+ * Рост окна (CAP-3) — то же самое для большего окна: границы сдвигает
+ * `growCalendarWindow`, лента читается и публикуется за новый диапазон, а
+ * догружается **только добавленный участок** — тем же `CalendarAutoload.run`,
+ * что и стартовое окно. Показанные дни при этом не исчезают и не
+ * переупорядочиваются: дни всегда строятся из окна по возрастанию даты.
+ *
  * Чего здесь нет и почему:
  * - **сети в этом модуле.** Ни запроса, ни окна `GET /notes/{id}/occurrences`:
  *   догрузка — отдельный модуль сущности, а лента читает проекцию (AD-24);
+ * - **второго пути загрузки.** Рост окна не заводит ни своего запроса, ни своего
+ *   числа параллельности: он передаёт догрузке другие границы;
  * - **второй записи.** `occurrences` пишут только подтверждение сервера и окно
  *   (E7-S1/E7-S6); календарь к ним не добавляет ни строки;
  * - **вычисления дат повторения.** Окно — N подряд идущих календарных дней
@@ -28,7 +37,8 @@
  * - **кеша ответа.** Прочитанные строки — это и есть проекция; после записи
  *   экран перечитывает SQLite, а не запоминает ответ (AD-51);
  * - **кеша дат между монтированиями.** Контроллер живёт столько же, сколько
- *   экран: закрыл календарь — забыл ленту, следующий вход читает заново.
+ *   экран: закрыл календарь — забыл ленту (и её окно), следующий вход читает
+ *   заново.
  *
  * Дубли внутри дня схлопываются по `note_id`: две серии одной заметки на одну
  * дату — это одна заметка в этом дне, а не две одинаковые строки. Порядок строк —
@@ -53,9 +63,13 @@ import {
 import {
   addDays,
   CALENDAR_WINDOW_DAYS,
+  calendarSpanDays,
   calendarWindowDays,
   deviceToday,
+  growCalendarWindow,
   weekdayIndex,
+  type CalendarWindow,
+  type CalendarWindowEdge,
 } from './calendarWindow';
 import type { OccurrenceSessionAuth } from './useNoteOccurrences';
 
@@ -231,11 +245,18 @@ export const IDLE_CALENDAR_AUTOLOAD_VIEW: CalendarAutoloadView = {
   text: null,
 };
 
-/** Что видит экран: дни, «сегодня», фаза, текст отказа и состояние догрузки. */
+/** Что видит экран: дни, окно, «сегодня», фаза, текст отказа и состояние догрузки. */
 export interface CalendarFeedView {
   readonly days: readonly CalendarFeedDay[];
-  /** «Сегодня» устройства — первый день окна; `null` — дату взять неоткуда. */
+  /** «Сегодня» устройства — первый день стартового окна; `null` — взять неоткуда. */
   readonly today: string | null;
+  /**
+   * Границы видимого окна: `from`/`to` включительно (CAP-2, CAP-3).
+   *
+   * `null` — окна ещё нет (дата устройства неизвестна или первое чтение не
+   * начиналось): растить нечего, ссылок роста экран не показывает.
+   */
+  readonly window: CalendarWindow | null;
   readonly phase: CalendarFeedPhase;
   /** Текст отказа чтения; `null` — отказа нет. Без содержимого и кода (AD-39). */
   readonly errorText: string | null;
@@ -274,13 +295,21 @@ export interface CalendarFeedController {
   open(): Promise<void>;
   /** Перечитывание проекции без «первого чтения»: дни не исчезают с экрана. */
   reload(): Promise<void>;
+  /**
+   * Рост окна на неделю в выбранную сторону (CAP-3).
+   *
+   * Границы сдвигает модель окна, чтение идёт за новый диапазон, догрузка — за
+   * добавленный участок. Окна нет — рост ничего не делает.
+   */
+  grow(edge: CalendarWindowEdge): Promise<void>;
   dispose(): void;
 }
 
-/** Начальное состояние: ничего не прочитано, дни ещё не известны. */
+/** Начальное состояние: ничего не прочитано, окна и дней ещё нет. */
 export const EMPTY_CALENDAR_FEED_VIEW: CalendarFeedView = {
   days: [],
   today: null,
+  window: null,
   phase: CALENDAR_FEED_PHASES.loading,
   errorText: null,
   autoload: IDLE_CALENDAR_AUTOLOAD_VIEW,
@@ -299,6 +328,13 @@ export function createCalendarFeedController(
   const listeners = new Set<() => void>();
   let days: readonly CalendarFeedDay[] = [];
   let today: string | null = null;
+  /**
+   * Границы видимого окна — единственное состояние «сколько дней видно».
+   *
+   * `null` — окна ещё нет: дата устройства неизвестна или первое чтение не
+   * начиналось. Расти нечего, поэтому ссылки роста экран не показывает.
+   */
+  let window: CalendarWindow | null = null;
   let phase: CalendarFeedPhase = CALENDAR_FEED_PHASES.loading;
   let errorText: string | null = null;
   let autoload: CalendarAutoloadView = IDLE_CALENDAR_AUTOLOAD_VIEW;
@@ -332,17 +368,36 @@ export function createCalendarFeedController(
   let view: CalendarFeedView = EMPTY_CALENDAR_FEED_VIEW;
 
   const emit = (): void => {
-    view = { days, today, phase, errorText, autoload };
+    view = { days, today, window, phase, errorText, autoload };
 
     for (const listener of listeners) {
       listener();
     }
   };
 
-  async function readWindow(start: string): Promise<void> {
+  /**
+   * Стартовое окно от сегодняшнего дня устройства: сегодня и шесть следующих.
+   *
+   * `null` — дата не календарная: `addDays` уже проверил её форму и календарь, и
+   * подставлять «примерно эту» неделю нельзя.
+   */
+  function startWindow(start: string): CalendarWindow | null {
     const last = addDays(start, CALENDAR_WINDOW_DAYS - 1);
 
-    if (last === null) {
+    return last === null ? null : { from: start, to: last };
+  }
+
+  /**
+   * Читает проекцию за окно и публикует дни.
+   *
+   * Длина окна считается `calendarSpanDays`, а дни строит тот же
+   * `buildCalendarFeed`: второй формулы окна не появляется, поэтому `from`/`to` и
+   * лента не могут разойтись.
+   */
+  async function readWindow(target: CalendarWindow): Promise<void> {
+    const span = calendarSpanDays(target.from, target.to);
+
+    if (span === null) {
       days = [];
       phase = CALENDAR_FEED_PHASES.error;
       errorText = NO_DATE_TEXT;
@@ -351,11 +406,11 @@ export function createCalendarFeedController(
     }
 
     try {
-      const entries = await deps.read(start, last);
+      const entries = await deps.read(target.from, target.to);
 
       if (disposed) return;
 
-      days = buildCalendarFeed({ from: start, entries }).days;
+      days = buildCalendarFeed({ from: target.from, count: span, entries }).days;
       phase = CALENDAR_FEED_PHASES.ready;
       errorText = null;
     } catch {
@@ -396,23 +451,20 @@ export function createCalendarFeedController(
   }
 
   /**
-   * Догружает даты окна и перечитывает проекцию.
+   * Догружает даты участка окна и перечитывает проекцию.
    *
    * Вызывается **после** публикации локальных строк: открытие календаря не ждёт
    * сеть, а уже показанные дни не исчезают ни на время запроса, ни после отказа
-   * (CAP-5). Перечитывание — только при фактической записи: ответ окна в UI не
-   * отдаётся (AD-51).
+   * (CAP-5). Перечитывание — только при фактической записи, и всегда по текущему
+   * окну: ответ окна в UI не отдаётся (AD-51).
+   *
+   * При росте (CAP-3) участок — ровно добавленные дни, но перечитывается весь
+   * выросший диапазон: догрузка одна и та же, границы у неё другие.
    */
-  async function autoloadWindow(start: string, current: number): Promise<void> {
+  async function autoloadWindow(segment: CalendarWindow, current: number): Promise<void> {
     const runner = deps.autoload;
 
     if (runner === undefined) {
-      return;
-    }
-
-    const last = addDays(start, CALENDAR_WINDOW_DAYS - 1);
-
-    if (last === null) {
       return;
     }
 
@@ -422,7 +474,7 @@ export function createCalendarFeedController(
     let summary: CalendarAutoloadSummary | null;
 
     try {
-      summary = await runner.run(start, last);
+      summary = await runner.run(segment.from, segment.to);
     } catch {
       summary = null;
     }
@@ -430,7 +482,9 @@ export function createCalendarFeedController(
     if (disposed || current !== pass) return;
 
     if (summary !== null && summary.applied > 0) {
-      await readWindow(start);
+      const reread = window ?? segment;
+
+      await readWindow(reread);
 
       if (disposed || current !== pass) return;
     }
@@ -465,7 +519,10 @@ export function createCalendarFeedController(
       const start = deps.today();
       today = start;
 
-      if (start === null) {
+      const initial = start === null ? null : startWindow(start);
+      window = initial;
+
+      if (initial === null) {
         days = [];
         phase = CALENDAR_FEED_PHASES.error;
         errorText = NO_DATE_TEXT;
@@ -474,14 +531,14 @@ export function createCalendarFeedController(
         return;
       }
 
-      await readWindow(start);
+      await readWindow(initial);
 
       if (disposed || current !== pass) return;
 
       // Локальные строки — на экран; только потом сеть (CAP-5).
       emit();
 
-      await autoloadWindow(start, current);
+      await autoloadWindow(initial, current);
     },
 
     async reload(): Promise<void> {
@@ -492,7 +549,13 @@ export function createCalendarFeedController(
       const start = deps.today();
       today = start;
 
-      if (start === null) {
+      // Окно сохраняется: возврат с заметки и «Повторить» перечитывают то, что
+      // видно, а не откатывают выращенные недели к семи дням (CAP-3). Новое окно
+      // строится только тогда, когда его ещё нет.
+      const target = window ?? (start === null ? null : startWindow(start));
+      window = target;
+
+      if (target === null) {
         days = [];
         phase = CALENDAR_FEED_PHASES.error;
         errorText = NO_DATE_TEXT;
@@ -502,13 +565,41 @@ export function createCalendarFeedController(
         return;
       }
 
-      await readWindow(start);
+      await readWindow(target);
 
       if (disposed || current !== pass) return;
 
       emit();
 
-      await autoloadWindow(start, current);
+      await autoloadWindow(target, current);
+    },
+
+    async grow(edge: CalendarWindowEdge): Promise<void> {
+      if (disposed || window === null) {
+        return;
+      }
+
+      const growth = growCalendarWindow(window, edge);
+
+      if (growth === null) {
+        // Границы окна не календарные или перевёрнуты: растить нечего, и молча
+        // выдумывать неделю нельзя. Окно и дни остаются как были.
+        return;
+      }
+
+      const current = beginPass();
+
+      window = growth.window;
+
+      // Сначала перечитывание и публикация нового диапазона, затем догрузка
+      // добавленного участка (CAP-3): порядок тот же, что при открытии.
+      await readWindow(growth.window);
+
+      if (disposed || current !== pass) return;
+
+      emit();
+
+      await autoloadWindow(growth.segment, current);
     },
 
     dispose(): void {
@@ -565,7 +656,10 @@ export interface UseCalendarFeedOptions {
    */
   readonly auth: OccurrenceSessionAuth;
   /**
-   * Версия локальной проекции: рост перечитывает ленту.
+   * Версия локальной проекции: её рост перечитывает ленту.
+   *
+   * («Рост» здесь — рост версии, а не рост окна: окно растят ссылки «раньше» и
+   * «позже», и это другой механизм.)
    *
    * Тот же приём, что у `useWorkspaceDirectory`: массив зависимостей эффекта React
    * Compiler сохраняет как написан.
@@ -575,9 +669,13 @@ export interface UseCalendarFeedOptions {
   readonly now?: () => number;
 }
 
-/** Результат хука: представление плюс перечитывание. */
+/** Результат хука: представление, перечитывание и рост окна (CAP-3). */
 export interface CalendarFeedResult extends CalendarFeedView {
   readonly reload: () => void;
+  /** Добавить семь предыдущих дней сверху. */
+  readonly growEarlier: () => void;
+  /** Добавить семь следующих дней снизу. */
+  readonly growLater: () => void;
 }
 
 /**
@@ -621,5 +719,15 @@ export function useCalendarFeed(options: UseCalendarFeedOptions): CalendarFeedRe
     void controller.reload();
   }, [controller]);
 
-  return { ...view, reload };
+  // Рост — тот же проход, что и перечитывание: своего механизма у ссылок роста
+  // нет, они лишь называют сторону (CAP-3).
+  const growEarlier = useCallback(() => {
+    void controller.grow('earlier');
+  }, [controller]);
+
+  const growLater = useCallback(() => {
+    void controller.grow('later');
+  }, [controller]);
+
+  return { ...view, reload, growEarlier, growLater };
 }

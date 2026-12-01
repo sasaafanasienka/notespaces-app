@@ -1,10 +1,11 @@
 /**
  * Окно календаря: календарный день устройства и арифметика по строкам
- * `YYYY-MM-DD` (CAP-2; AD-14, AD-40).
+ * `YYYY-MM-DD` (CAP-2, CAP-3; AD-14, AD-40).
  *
  * Что здесь есть. Одна точка, где считается «сегодня» для **глобального**
- * календаря, и три чистые функции над календарными строками: сдвиг на N дней,
- * номер дня недели и окно из N подряд идущих дней.
+ * календаря, и чистые функции над календарными строками: сдвиг на N дней, номер
+ * дня недели, окно из N подряд идущих дней, длина окна между двумя границами и
+ * рост окна на неделю в обе стороны.
  *
  * Чего здесь нет и почему:
  * - **`Date` в любом виде.** Ни создания объекта даты, ни разбора строки, ни
@@ -20,7 +21,8 @@
  *   день;
  * - **вычисления дат повторения.** Окно — это N подряд идущих календарных дат, а
  *   не даты серии: их раскрывает сервер (AD-14), и здесь ни `recurrence`, ни
- *   `start_date` не читаются.
+ *   `start_date` не читаются. Рост окна (CAP-3) — тоже календарная арифметика:
+ *   он сдвигает границу на неделю и ничего не знает о расписаниях.
  *
  * Деградация честная. Если рантайм не умеет `formatToParts` или форматтер не
  * отдал одну из трёх частей, `deviceToday` отвечает `null`; экран показывает
@@ -29,6 +31,30 @@
 
 /** Сколько дней в стартовом окне: сегодня и шесть следующих (CAP-2). */
 export const CALENDAR_WINDOW_DAYS = 7;
+
+/** Сколько дней добавляет один рост окна: «раньше» и «позже» — по неделе (CAP-3). */
+export const CALENDAR_WINDOW_GROWTH_DAYS = 7;
+
+/** Окно ленты: две границы календарными датами `YYYY-MM-DD` включительно. */
+export interface CalendarWindow {
+  readonly from: string;
+  readonly to: string;
+}
+
+/** Сторона роста: предыдущие дни сверху или следующие снизу (CAP-3). */
+export type CalendarWindowEdge = 'earlier' | 'later';
+
+/**
+ * Итог роста окна.
+ *
+ * `window` — новое окно целиком (его и читает проекция), `segment` — ровно
+ * добавленные дни: только их и надо догружать. Границы участка считает этот же
+ * модуль, иначе вторая арифметика появилась бы у вызывающего.
+ */
+export interface CalendarWindowGrowth {
+  readonly window: CalendarWindow;
+  readonly segment: CalendarWindow;
+}
 
 /** Три числа календарной даты — вход арифметики. */
 export interface CivilDate {
@@ -183,6 +209,65 @@ export function calendarWindowDays(start: string, count: number): readonly strin
   }
 
   return days;
+}
+
+/**
+ * Длина окна между двумя границами включительно, или `null`.
+ *
+ * Нужна, чтобы `from`/`to` превратились в число дней для `calendarWindowDays`:
+ * второй формулы окна не появляется. `null` — граница не календарная дата или
+ * окно перевёрнуто (`from > to`): «окно ниоткуда» рисовать нечего.
+ */
+export function calendarSpanDays(from: string, to: string): number | null {
+  const start = parseCivilDate(from);
+  const end = parseCivilDate(to);
+
+  if (start === null || end === null) {
+    return null;
+  }
+
+  const span = daysFromCivil(end) - daysFromCivil(start) + 1;
+
+  return span > 0 ? span : null;
+}
+
+/**
+ * Рост окна на неделю в выбранную сторону (CAP-3), или `null`.
+ *
+ * «Раньше» сдвигает `from` на семь дней назад, «позже» — `to` на семь вперёд.
+ * Сдвиг идёт через `addDays`, то есть по гражданскому календарю: граница месяца,
+ * года и 29 февраля считаются так же, как везде в этом модуле.
+ *
+ * `null` — границы окна не календарные или перевёрнуты: растить нечего, а
+ * выдумывать «примерно эту» неделю нельзя.
+ */
+export function growCalendarWindow(
+  window: CalendarWindow,
+  edge: CalendarWindowEdge,
+): CalendarWindowGrowth | null {
+  if (calendarSpanDays(window.from, window.to) === null) {
+    return null;
+  }
+
+  if (edge === 'earlier') {
+    const from = addDays(window.from, -CALENDAR_WINDOW_GROWTH_DAYS);
+    const last = addDays(window.from, -1);
+
+    if (from === null || last === null) {
+      return null;
+    }
+
+    return { window: { from, to: window.to }, segment: { from, to: last } };
+  }
+
+  const to = addDays(window.to, CALENDAR_WINDOW_GROWTH_DAYS);
+  const first = addDays(window.to, 1);
+
+  if (to === null || first === null) {
+    return null;
+  }
+
+  return { window: { from: window.from, to }, segment: { from: first, to } };
 }
 
 /** Часть форматирования: `type` — `year`/`month`/`day`, `value` — цифры. */

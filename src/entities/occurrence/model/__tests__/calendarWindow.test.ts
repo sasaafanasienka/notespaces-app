@@ -1,5 +1,5 @@
 /**
- * Окно календаря и «сегодня» устройства (CAP-2; AD-14, AD-40).
+ * Окно календаря и «сегодня» устройства (CAP-2, CAP-3; AD-14, AD-40).
  *
  * Доказывается без сети, без таймзоны серии и без подмены глобального `Intl`:
  * - сдвиг идёт по гражданскому календарю: границы месяца, года и 29 февраля
@@ -9,7 +9,9 @@
  * - строка не той формы и несуществующая дата (`2026-02-30`) не превращаются в
  *   «примерно эту» дату, а дают `null`;
  * - «сегодня» зависит от мгновения, а не от кеша: два разных мгновения дают две
- *   разные даты, а рантайм без `formatToParts` — честный `null`.
+ *   разные даты, а рантайм без `formatToParts` — честный `null`;
+ * - рост окна (CAP-3) добавляет ровно неделю и возвращает границы добавленного
+ *   участка: повторный рост не пересекается с прежним окном и не теряет дни.
  */
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -17,8 +19,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   addDays,
   CALENDAR_WINDOW_DAYS,
+  CALENDAR_WINDOW_GROWTH_DAYS,
+  calendarSpanDays,
   calendarWindowDays,
   deviceToday,
+  growCalendarWindow,
   parseCivilDate,
   resetDeviceTodayCacheForTests,
   weekdayIndex,
@@ -26,6 +31,9 @@ import {
   type DeviceTodayFormatter,
   type DeviceTodayPart,
 } from '../calendarWindow';
+
+/** Окно для тестов роста: сегодня и шесть следующих. */
+const WINDOW = { from: '2026-12-01', to: '2026-12-07' };
 
 /** Мгновение: 2026-12-01T09:00:00Z. */
 const INSTANT_MS = Date.UTC(2026, 11, 1, 9, 0, 0);
@@ -121,6 +129,91 @@ describe('окно дней (CAP-2)', () => {
     expect(calendarWindowDays('2026-02-30', CALENDAR_WINDOW_DAYS)).toEqual([]);
     expect(calendarWindowDays('2026-12-01', 0)).toEqual([]);
     expect(calendarWindowDays('2026-12-01', 2.5)).toEqual([]);
+  });
+});
+
+describe('рост окна (CAP-3)', () => {
+  it('добавляет неделю сверху и отдаёт границы добавленного участка', () => {
+    const growth = growCalendarWindow(WINDOW, 'earlier');
+
+    expect(CALENDAR_WINDOW_GROWTH_DAYS).toBe(7);
+    expect(growth).toEqual({
+      window: { from: '2026-11-24', to: '2026-12-07' },
+      // Участок — ровно семь добавленных дней, а не всё окно: догружать надо
+      // только то, чего ещё не спрашивали.
+      segment: { from: '2026-11-24', to: '2026-11-30' },
+    });
+  });
+
+  it('добавляет неделю снизу и отдаёт границы добавленного участка', () => {
+    expect(growCalendarWindow(WINDOW, 'later')).toEqual({
+      window: { from: '2026-12-01', to: '2026-12-14' },
+      segment: { from: '2026-12-08', to: '2026-12-14' },
+    });
+  });
+
+  it('сохраняет порядок дат и не теряет прежние дни при повторном росте', () => {
+    const first = growCalendarWindow(WINDOW, 'earlier');
+    const second = first === null ? null : growCalendarWindow(first.window, 'earlier');
+
+    expect(second).not.toBeNull();
+
+    const span = calendarSpanDays(second?.window.from ?? '', second?.window.to ?? '');
+    const days = calendarWindowDays(second?.window.from ?? '', span ?? 0);
+
+    // 7 стартовых + 7 + 7: подряд, без повторов и без перестановки.
+    expect(days).toHaveLength(21);
+    expect(new Set(days).size).toBe(21);
+    expect(days[0]).toBe('2026-11-17');
+    expect(days[20]).toBe('2026-12-07');
+    expect(days).toEqual([...days].sort());
+  });
+
+  it('не пересекает участок с уже показанным окном', () => {
+    const earlier = growCalendarWindow(WINDOW, 'earlier');
+    const later = growCalendarWindow(WINDOW, 'later');
+
+    // Последний день участка «раньше» и первый день участка «позже» — это
+    // прежние границы окна, а не повторение уже показанных дней.
+    expect(earlier?.segment.to).toBe(addDays(WINDOW.from, -1));
+    expect(later?.segment.from).toBe(addDays(WINDOW.to, 1));
+    expect(calendarSpanDays(earlier?.segment.from ?? '', earlier?.segment.to ?? '')).toBe(7);
+    expect(calendarSpanDays(later?.segment.from ?? '', later?.segment.to ?? '')).toBe(7);
+  });
+
+  it('переходит через месяц и год без пропусков и повторов', () => {
+    const growth = growCalendarWindow({ from: '2026-12-28', to: '2027-01-03' }, 'earlier');
+
+    expect(growth?.window).toEqual({ from: '2026-12-21', to: '2027-01-03' });
+    expect(growth?.segment).toEqual({ from: '2026-12-21', to: '2026-12-27' });
+  });
+
+  it('содержит 29 февраля, когда участок переходит через него', () => {
+    const growth = growCalendarWindow({ from: '2028-03-01', to: '2028-03-07' }, 'earlier');
+    const span = calendarSpanDays(growth?.segment.from ?? '', growth?.segment.to ?? '');
+
+    expect(calendarWindowDays(growth?.segment.from ?? '', span ?? 0)).toContain('2028-02-29');
+  });
+
+  it('мусор и перевёрнутое окно не растут', () => {
+    expect(growCalendarWindow({ from: '2026-02-30', to: '2026-12-07' }, 'later')).toBeNull();
+    expect(growCalendarWindow({ from: '2026-12-07', to: '2026-12-01' }, 'earlier')).toBeNull();
+    expect(growCalendarWindow({ from: '', to: '2026-12-07' }, 'later')).toBeNull();
+  });
+});
+
+describe('длина окна между границами (CAP-3)', () => {
+  it('считает дни включительно', () => {
+    expect(calendarSpanDays('2026-12-01', '2026-12-07')).toBe(7);
+    expect(calendarSpanDays('2026-12-01', '2026-12-01')).toBe(1);
+    expect(calendarSpanDays('2026-12-01', '2026-12-14')).toBe(14);
+    expect(calendarSpanDays('2026-02-28', '2026-03-01')).toBe(2);
+  });
+
+  it('даёт `null` на мусоре и перевёрнутом окне', () => {
+    expect(calendarSpanDays('2026-12-07', '2026-12-01')).toBeNull();
+    expect(calendarSpanDays('2026-02-30', '2026-03-01')).toBeNull();
+    expect(calendarSpanDays('2026-12-01', 'сегодня')).toBeNull();
   });
 });
 

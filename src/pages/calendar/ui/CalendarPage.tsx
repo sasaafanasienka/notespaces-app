@@ -1,27 +1,28 @@
 /**
- * Экран календаря: лента дней и заметки в каждом дне (CAP-1, CAP-2, CAP-5; AD-24,
- * AD-36, AD-40, AD-50, AD-52, AD-53).
+ * Экран календаря: лента дней и заметки в каждом дне (CAP-1, CAP-2, CAP-3, CAP-5;
+ * AD-24, AD-36, AD-40, AD-50, AD-52, AD-53).
  *
  * Композиция срезов живёт здесь, потому что только странице разрешено
  * импортировать несколько срезов (AD-50):
- * - `entities/occurrence` даёт ленту (`useCalendarFeed`) вместе с догрузкой дат
- *   окна — сеть живёт в сущности, страница её не касается;
+ * - `entities/occurrence` даёт ленту (`useCalendarFeed`) вместе с ростом окна и
+ *   догрузкой дат — сеть живёт в сущности, страница её не касается;
  * - `entities/session` — доступ к сессии: от её имени сущность спрашивает даты;
  * - `shared/config` — адрес заметки и тексты;
  * - `shared/ui` — единственная дверь к разметке (AD-52).
  *
  * Что решает страница, а что — модель: подпись дня, пометка «сегодня», подпись
- * пустого дня, заголовок строки, текст состояния догрузки и `testID` приходят из
- * `calendarScreenState`. В JSX не остаётся ни одного сравнения даты или
- * состояния — иначе подсветка «сегодня», пустой день и тон отказа защищались бы
- * в разметке, а не в модели.
+ * пустого дня, заголовок строки, текст состояния догрузки, доступность ссылок
+ * роста и `testID` приходят из `calendarScreenState`. В JSX не остаётся ни одного
+ * сравнения даты или состояния, а границы окна страница не сдвигает — это делает
+ * модель окна.
  *
  * Чего здесь нет:
  * - **сети** — ни запроса, ни клиента, ни `fetch`: догрузку делает сущность, а
  *   страница только передаёт ей доступ к сессии (AD-50);
  * - **своей стрелки «назад»** — возврат даёт система (Android), и вторая кнопка
  *   обещала бы второй способ выйти;
- * - **ссылок «раньше/позже»** — окно этой стори фиксировано семью днями;
+ * - **арифметики дат** — рост окна приходит готовым вызовом `feed.growEarlier` /
+ *   `feed.growLater`; `addDays` и границы окна в разметке не считаются;
  * - **кэша ленты** — закрыл экран, лента забыта; следующий вход читает проекцию
  *   заново (AD-51).
  */
@@ -64,6 +65,8 @@ export function CalendarPage() {
   const router = useRouter();
   const feed = useCalendarFeed({ auth: sessionAuth });
   const reload = feed.reload;
+  const growEarlier = feed.growEarlier;
+  const growLater = feed.growLater;
 
   const view = calendarScreenState({ feed });
   const scrollBottomPad = useAppScrollPaddingBottom();
@@ -143,6 +146,25 @@ export function CalendarPage() {
             </Box>
           )}
 
+          {view.canGrowEarlier ? (
+            // Рост окна сверху: добавляет ровно предыдущую неделю (CAP-3).
+            // Отступ `py-3` — часть цели нажатия: строка акцентного текста без
+            // отступа была бы слишком мелкой мишенью.
+            <Box paddingX="md">
+              <Pressable
+                onPress={growEarlier}
+                className="py-3"
+                testID={IDS.growEarlier}
+                accessibilityRole="button"
+                accessibilityLabel={TEXTS.loadEarlier}
+              >
+                <Text variant="label" tone="accent">
+                  {TEXTS.loadEarlier}
+                </Text>
+              </Pressable>
+            </Box>
+          ) : null}
+
           {view.days.length === 0 ? null : (
             <Box testID={IDS.list}>
               {view.days.map((day: CalendarScreenDay, index) => (
@@ -193,6 +215,24 @@ export function CalendarPage() {
               ))}
             </Box>
           )}
+
+          {view.canGrowLater ? (
+            // Рост окна снизу: добавляет ровно следующую неделю (CAP-3). Ссылка
+            // стоит под лентой, потому что «позже» — это вниз по времени.
+            <Box paddingX="md">
+              <Pressable
+                onPress={growLater}
+                className="py-3"
+                testID={IDS.growLater}
+                accessibilityRole="button"
+                accessibilityLabel={TEXTS.loadLater}
+              >
+                <Text variant="label" tone="accent">
+                  {TEXTS.loadLater}
+                </Text>
+              </Pressable>
+            </Box>
+          ) : null}
         </Box>
       </ScrollView>
     </Screen>

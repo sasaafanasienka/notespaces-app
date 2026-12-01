@@ -354,3 +354,6 @@ otes-list-workspace-missing.
 - source_spec: `_bmad-output/implementation-artifacts/spec-editor-format-panel.md`
   summary: Метка кнопки сброса `A` выбрана делегированием и остаётся неоднозначной: человек может прочитать её как «шрифт», а не «снять оформление».
   evidence: Решение записано в `## Open Questions` спеки; критериев читаемости на устройстве нет. Переименование — одна строка в `LABELS` (`editor-web/src/toolbar.ts`) плюс пересборка ассета, поэтому правка дёшева, когда человек посмотрит на экран.
+- source_spec: `_bmad-output/implementation-artifacts/spec-calendar-s3-window-growth.md`
+  summary: Проводка ссылок роста окна календаря (`onPress` → `feed.growEarlier`/`growLater` в `CalendarPage.tsx` и обвязка хука `useCalendarFeed`) подтверждена только статическим сканом исходников: если `onPress` поменять местами, ни один тест не упадёт.
+  evidence: Рендерера в закреплённом стеке нет (NFR2), все экраны репозитория проверяются статически; `calendarDayFeed.test.ts` покрывает контроллер (`grow('earlier'|'later')`), но не разметку и не хук. Регрессия станет видна только на устройстве. Закрывается компонентным/браузерным harness, если он появится; тогда сканы `occurrenceBoundary` останутся дешёвым первым слоем.

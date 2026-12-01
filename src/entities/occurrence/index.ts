@@ -42,18 +42,25 @@ export {
 } from './model/occurrenceRange';
 
 /*
- * Лента календаря (CAP-1, CAP-2, CAP-5). Наружу — то, что нужно странице
- * `calendar`: «сегодня» устройства, окно дней, модель ленты, автодогрузка дат
- * окна и хук. Догрузка — сеть сущности: страница запросов не делает.
+ * Лента календаря (CAP-1, CAP-2, CAP-3, CAP-5). Наружу — то, что нужно странице
+ * `calendar`: «сегодня» устройства, окно дней, рост окна на неделю, модель ленты,
+ * автодогрузка дат окна и хук. Догрузка — сеть сущности: страница запросов не
+ * делает.
  */
 export {
   addDays,
   CALENDAR_WINDOW_DAYS,
+  CALENDAR_WINDOW_GROWTH_DAYS,
+  calendarSpanDays,
   calendarWindowDays,
   deviceToday,
+  growCalendarWindow,
   parseCivilDate,
   resetDeviceTodayCacheForTests,
   weekdayIndex,
+  type CalendarWindow,
+  type CalendarWindowEdge,
+  type CalendarWindowGrowth,
   type CivilDate,
   type DeviceTodayFormatFactory,
   type DeviceTodayFormatter,

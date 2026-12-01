@@ -1,10 +1,10 @@
 /**
- * Состояние экрана календаря (CAP-1, CAP-2; AD-24, AD-40, AD-50).
+ * Состояние экрана календаря (CAP-1, CAP-2, CAP-3, CAP-5; AD-24, AD-40, AD-50).
  *
  * Рендерера в закреплённом стеке нет, поэтому экран проверяется этой чистой
  * функцией и словарями `testID`/текстов. В JSX не остаётся ни одного решения:
- * подпись дня, пометка «сегодня», подпись пустого дня, текст отказа и состояние
- * (`loading`/`ready`/`error`) приходят отсюда.
+ * подпись дня, пометка «сегодня», подпись пустого дня, текст отказа, состояние
+ * (`loading`/`ready`/`error`) и доступность роста окна приходят отсюда.
  *
  * Что здесь решается:
  * - **подпись дня** — «дата и день недели» (`dayLabel`), собранная словарём COPY по
@@ -16,10 +16,12 @@
  *   `COPY.calendar.untitledNote`: заголовок — производная контентного слоя
  *   (AD-26), и дыры вместо подписи быть не должно;
  * - **строка состояния догрузки** (CAP-5) — текст приходит из модели ленты, а тон
- *   (`muted`/`danger`) решается здесь, а не в разметке.
+ *   (`muted`/`danger`) решается здесь, а не в разметке;
+ * - **рост окна** (CAP-3) — доступность ссылок «раньше/позже» решается по наличию
+ *   границ окна: без окна растить нечего.
  *
- * Чего здесь нет: сети и запросов — догрузка живёт в сущности, а ссылки
- * «раньше/позже» и рост окна — следующая стори. Экран показывает ровно то, что
+ * Чего здесь нет: сети, запросов и арифметики дат — рост и догрузка живут в
+ * сущности, а границы окна сдвигает модель окна. Экран показывает ровно то, что
  * прочитано из проекции, плюс состояние того, удалось ли её пополнить.
  */
 
@@ -28,7 +30,7 @@ import { COPY } from '@/shared/config';
 import type { CalendarFeedNote, CalendarFeedView } from '@/entities/occurrence';
 
 /**
- * `testID`-контракт разметки (CAP-1, CAP-2).
+ * `testID`-контракт разметки (CAP-1, CAP-2, CAP-3).
  *
  * Один словарь на страницу, тест и статический страж: второй список
  * идентификаторов разошёлся бы с разметкой молча.
@@ -56,6 +58,10 @@ export const CALENDAR_SCREEN_TEST_IDS = {
   errorRetry: 'calendar-error-retry',
   /** Состояние автодогрузки дат окна: идёт она, закончилась или отказала. */
   autoload: 'calendar-autoload',
+  /** Рост окна на предыдущую неделю: добавляет дни сверху (CAP-3). */
+  growEarlier: 'calendar-load-earlier',
+  /** Рост окна на следующую неделю: добавляет дни снизу (CAP-3). */
+  growLater: 'calendar-load-later',
 } as const;
 
 /**
@@ -75,6 +81,8 @@ export const CALENDAR_SCREEN_REQUIRED_TEST_IDS = [
   'calendar-note-title',
   'calendar-error',
   'calendar-autoload',
+  'calendar-load-earlier',
+  'calendar-load-later',
 ] as const;
 
 /**
@@ -92,6 +100,8 @@ export const CALENDAR_SCREEN_TEXTS = {
   untitledNote: COPY.calendar.untitledNote,
   today: COPY.calendar.today,
   openNoteA11y: COPY.calendar.openNoteA11y,
+  loadEarlier: COPY.calendar.loadEarlier,
+  loadLater: COPY.calendar.loadLater,
   retry: COPY.common.retry,
 } as const;
 
@@ -146,6 +156,10 @@ export interface CalendarScreenView {
    * наличию текста, и отказ читался бы как обычная подпись.
    */
   readonly autoloadTone: CalendarAutoloadTone;
+  /** Есть ли что растить сверху: без границ окна ссылки роста нет (CAP-3). */
+  readonly canGrowEarlier: boolean;
+  /** Есть ли что растить снизу: без границ окна ссылки роста нет (CAP-3). */
+  readonly canGrowLater: boolean;
 }
 
 /** Тон строки состояния автодогрузки. */
@@ -187,14 +201,20 @@ function dayLabel(weekdayIndex: number, date: string): string {
 }
 
 /**
- * Собирает состояние экрана (CAP-1, CAP-2).
+ * Собирает состояние экрана (CAP-1, CAP-2, CAP-3).
  *
- * Дни берутся из ленты как есть: модель ленты уже дала семь подряд идущих дат и
- * строки в порядке `noteId`. Экран добавляет только подписи и `testID` — второй
- * порядок или второй фильтр здесь разошёлся бы с моделью.
+ * Дни берутся из ленты как есть: модель ленты уже дала подряд идущие даты и
+ * строки в порядке `noteId`. Экран добавляет только подписи, `testID` и признак
+ * доступности роста — второй порядок или второй фильтр здесь разошёлся бы с
+ * моделью.
  */
 export function calendarScreenState(input: CalendarScreenInput): CalendarScreenView {
   const { feed } = input;
+
+  // Пока первое чтение не закончилось, ленты нет и растить нечего: ссылки роста
+  // на месте скелетонов только мигали бы при каждом входе в календарь. Отказ
+  // чтения окно не отменяет — из него рост как раз и выводит.
+  const growthAvailable = feed.window !== null && feed.phase !== 'loading';
 
   const days: readonly CalendarScreenDay[] = feed.days.map((day) => {
     const notes = day.notes.map((note) => ({
@@ -226,5 +246,9 @@ export function calendarScreenState(input: CalendarScreenInput): CalendarScreenV
     // формулировок из фазы и не отличает «нет сети» от прочих отказов сама.
     autoloadText: feed.autoload.text,
     autoloadTone: feed.autoload.phase === 'error' ? 'danger' : 'muted',
+    // Границы окна — единственный признак, что растить есть от чего: ссылки
+    // роста не должны появляться, когда окна нет вовсе (CAP-3).
+    canGrowEarlier: growthAvailable,
+    canGrowLater: growthAvailable,
   };
 }

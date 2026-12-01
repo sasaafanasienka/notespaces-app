@@ -1,6 +1,6 @@
 /**
- * Лента календаря: дни, строки и состояния (CAP-2, CAP-5; AD-14, AD-24, AD-36,
- * AD-40, AD-51).
+ * Лента календаря: дни, строки, состояния и рост окна (CAP-2, CAP-3, CAP-5; AD-14,
+ * AD-24, AD-36, AD-40, AD-51).
  *
  * Доказывается на чистой модели и на контроллере с подменёнными портами чтения и
  * догрузки — без рендера, без сети и без SQLite:
@@ -13,7 +13,9 @@
  * - контроллер читает ровно один раз за окно и передаёт в порт границы окна;
  * - локальные строки публикуются раньше догрузки, а проекция перечитывается
  *   только после фактической записи (CAP-5; AD-51);
- * - отказ сети остаётся честным состоянием и не стирает дни.
+ * - отказ сети остаётся честным состоянием и не стирает дни;
+ * - рост окна (CAP-3) идёт тем же порядком, догружает только добавленный участок,
+ *   не теряет и не переставляет показанные дни, а перечитывание не сжимает окно.
  */
 
 import { describe, expect, it, vi } from 'vitest';
@@ -583,5 +585,330 @@ describe('догрузка дат окна (CAP-5; AD-24, AD-36, AD-51)', () => 
 
     expect(controller.getView().autoload).toEqual(IDLE_CALENDAR_AUTOLOAD_VIEW);
     expect(controller.getView().days).toHaveLength(7);
+  });
+});
+
+/**
+ * Контроллер поверх мутируемой проекции: `read` отдаёт строки за диапазон, а
+ * догрузка записывает вызовы и итог. Так рост проверяется без SQLite и без сети.
+ */
+function growthController(
+  initial: readonly CalendarNoteEntry[],
+  detail: (from: string, to: string) => string | null = () => null,
+) {
+  const entries: CalendarNoteEntry[] = [...initial];
+  const calls: string[][] = [];
+  const read = vi.fn(async (from: string, to: string) =>
+    entries.filter((item) => item.localDate >= from && item.localDate <= to),
+  );
+  const run = vi.fn(async (from: string, to: string) => {
+    calls.push([from, to]);
+
+    // Догрузка пишет в проекцию, как настоящее окно: экран увидит это только
+    // после перечитывания, а не из ответа (AD-51).
+    const added = detail(from, to);
+
+    if (added !== null) {
+      entries.push(entry({ localDate: added, noteId: 'FRESH' }));
+    }
+
+    return added === null ? summary({ requested: 1 }) : summary({ requested: 1, applied: 1 });
+  });
+
+  const controller = createCalendarFeedController({
+    today: () => '2026-12-01',
+    read,
+    autoload: { run, dispose() {} },
+  });
+
+  return { controller, entries, read, run, calls };
+}
+
+describe('рост окна (CAP-3)', () => {
+  it('добавляет неделю сверху: публикует новое окно, потом догружает участок', async () => {
+    const read = vi.fn(async (from: string, _to: string) => [entry({ localDate: from })]);
+    let daysAtRequest = -1;
+    let windowAtRequest = '';
+
+    const controller = createCalendarFeedController({
+      today: () => '2026-12-01',
+      read,
+      autoload: {
+        async run() {
+          // Догрузка участка застаёт уже опубликованное выросшее окно: экран не
+          // ждёт сеть, а дни добавленной недели уже видны.
+          daysAtRequest = controller.getView().days.length;
+          windowAtRequest = `${controller.getView().window?.from ?? ''}…${controller.getView().window?.to ?? ''}`;
+
+          return summary({ requested: 1, applied: 0 });
+        },
+        dispose() {},
+      },
+    });
+
+    await controller.open();
+    await controller.grow('earlier');
+
+    expect(daysAtRequest).toBe(14);
+    expect(windowAtRequest).toBe('2026-11-24…2026-12-07');
+    // Догрузка идёт по добавленному участку, а не по всему окну.
+    expect(read).toHaveBeenLastCalledWith('2026-11-24', '2026-12-07');
+  });
+
+  it('передаёт в догрузку границы участка, а в чтение — всё новое окно', async () => {
+    const { controller, calls, read } = growthController([entry()]);
+
+    await controller.open();
+    await controller.grow('earlier');
+
+    expect(calls).toEqual([
+      ['2026-12-01', '2026-12-07'],
+      ['2026-11-24', '2026-11-30'],
+    ]);
+    expect(read).toHaveBeenCalledWith('2026-11-24', '2026-12-07');
+
+    const view = controller.getView();
+
+    expect(view.window).toEqual({ from: '2026-11-24', to: '2026-12-07' });
+    expect(view.days.map((day) => day.date)).toEqual([
+      '2026-11-24',
+      '2026-11-25',
+      '2026-11-26',
+      '2026-11-27',
+      '2026-11-28',
+      '2026-11-29',
+      '2026-11-30',
+      '2026-12-01',
+      '2026-12-02',
+      '2026-12-03',
+      '2026-12-04',
+      '2026-12-05',
+      '2026-12-06',
+      '2026-12-07',
+    ]);
+  });
+
+  it('добавляет неделю снизу и наполняет её перечитыванием, а не ответом', async () => {
+    const { controller, calls } = growthController(
+      [entry()],
+      (_from, _to) => '2026-12-10',
+    );
+
+    await controller.open();
+    await controller.grow('later');
+
+    expect(calls.at(-1)).toEqual(['2026-12-08', '2026-12-14']);
+
+    const view = controller.getView();
+
+    expect(view.window).toEqual({ from: '2026-12-01', to: '2026-12-14' });
+    expect(view.days).toHaveLength(14);
+    // Строка пришла из проекции после перечитывания: догрузка её только записала.
+    expect(view.days[9]?.notes.map((note) => note.noteId)).toEqual(['FRESH']);
+    expect(view.autoload).toEqual({ phase: 'ready', text: null });
+  });
+
+  it('повторный рост не даёт дублей дат и не переставляет дни', async () => {
+    const { controller } = growthController([entry({ noteId: 'A' })]);
+
+    await controller.open();
+    await controller.grow('earlier');
+    await controller.grow('earlier');
+
+    const twice = controller.getView().days.map((day) => day.date);
+
+    // Два роста «раньше»: 7 стартовых + 7 + 7 = 21 подряд идущий день.
+    expect(twice).toHaveLength(21);
+    expect(new Set(twice).size).toBe(21);
+    expect(twice).toEqual([...twice].sort());
+    // Прежние дни остались на своих местах: 12-01 — пятнадцатый день окна
+    // (индекс 14), и единственная строка прежней проекции стоит в нём.
+    expect(twice[14]).toBe('2026-12-01');
+    expect(controller.getView().days[14]?.notes.map((note) => note.noteId)).toEqual(['A']);
+
+    await controller.grow('later');
+
+    const full = controller.getView().days.map((day) => day.date);
+
+    expect(full).toHaveLength(28);
+    expect(new Set(full).size).toBe(28);
+    expect(full).toEqual([...full].sort());
+    expect(full[0]).toBe(twice[0]);
+  });
+
+  it('добавленная неделя без заметок остаётся видимой', async () => {
+    const { controller } = growthController([]);
+
+    await controller.open();
+    await controller.grow('earlier');
+
+    const added = controller.getView().days.slice(0, 7);
+
+    expect(added).toHaveLength(7);
+    expect(added.every((day) => day.notes.length === 0)).toBe(true);
+    expect(added.map((day) => day.date)).toEqual([
+      '2026-11-24',
+      '2026-11-25',
+      '2026-11-26',
+      '2026-11-27',
+      '2026-11-28',
+      '2026-11-29',
+      '2026-11-30',
+    ]);
+  });
+
+  it('отказ сети на участке не убирает показанные дни', async () => {
+    const read = vi.fn(async () => [entry()]);
+    const controller = createCalendarFeedController({
+      today: () => '2026-12-01',
+      read,
+      autoload: {
+        async run() {
+          return summary({ requested: 2, failed: 2, failure: 'offline' });
+        },
+        dispose() {},
+      },
+    });
+
+    await controller.open();
+    await controller.grow('earlier');
+
+    const view = controller.getView();
+
+    expect(view.days).toHaveLength(14);
+    expect(view.autoload).toEqual({ phase: 'error', text: COPY.calendar.autoloadOffline });
+    expect(view.autoload.phase === 'error').toBe(true);
+  });
+
+  it('отказ чтения после роста оставляет прежние дни и говорит об отказе', async () => {
+    let fail = false;
+    const controller = createCalendarFeedController({
+      today: () => '2026-12-01',
+      read: async () => {
+        if (fail) throw new Error('disk');
+
+        return [entry()];
+      },
+      autoload: {
+        async run() {
+          return summary({ requested: 1 });
+        },
+        dispose() {},
+      },
+    });
+
+    await controller.open();
+    fail = true;
+    await controller.grow('earlier');
+
+    const view = controller.getView();
+
+    expect(view.window).toEqual({ from: '2026-11-24', to: '2026-12-07' });
+    expect(view.days).toHaveLength(7);
+    expect(view.phase).toBe('error');
+    expect(view.errorText).not.toBeNull();
+
+    // Повтор перечитывает то же выросшее окно: отказ не откатывает рост.
+    fail = false;
+    await controller.reload();
+
+    expect(controller.getView().days).toHaveLength(14);
+    expect(controller.getView().phase).toBe('ready');
+  });
+
+  it('перечитывание не сжимает выросшее окно', async () => {
+    const { controller, calls, read } = growthController([entry()]);
+
+    await controller.open();
+    await controller.grow('earlier');
+
+    read.mockClear();
+    calls.length = 0;
+
+    await controller.reload();
+
+    // Возврат с заметки перечитывает то, что видно, а не откатывает неделю.
+    expect(read).toHaveBeenCalledWith('2026-11-24', '2026-12-07');
+    expect(calls).toEqual([['2026-11-24', '2026-12-07']]);
+    expect(controller.getView().days).toHaveLength(14);
+  });
+
+  it('схлопывает две даты одной заметки в добавленном дне', async () => {
+    const { controller } = growthController([
+      entry({ localDate: '2026-11-25', noteId: 'A' }),
+      entry({ localDate: '2026-11-25', noteId: 'A', status: 'SKIPPED' }),
+    ]);
+
+    await controller.open();
+    await controller.grow('earlier');
+
+    expect(controller.getView().days[1]?.notes.map((note) => note.noteId)).toEqual(['A']);
+  });
+
+  it('пересечение роста и перечитывания не теряет дни и не дублирует их', async () => {
+    /** Отложенное чтение: тесту нужно отпустить оба прохода в выбранном порядке. */
+    const gates: (() => void)[] = [];
+    const read = vi.fn(
+      (from: string, _to: string) =>
+        new Promise<CalendarNoteEntry[]>((done) => {
+          gates.push(() => done([entry({ localDate: from })]));
+        }),
+    );
+    const run = vi.fn(async () => summary({ requested: 1, applied: 0 }));
+
+    const controller = createCalendarFeedController({
+      today: () => '2026-12-01',
+      read,
+      autoload: { run, dispose() {} },
+    });
+
+    const opening = controller.open();
+
+    // Первое чтение отпускается сразу: окно и дни на экране.
+    gates.shift()?.();
+    await opening;
+
+    // Рост и возврат с заметки идут одновременно: второй проход старше и его
+    // окно — уже выросшее, поэтому сжатия до семи дней быть не должно.
+    const growing = controller.grow('earlier');
+    const reloading = controller.reload();
+
+    // Отпускаем чтения в порядке старта; итог старшего прохода и виден.
+    while (gates.length > 0) {
+      gates.shift()?.();
+      await Promise.resolve();
+    }
+
+    await Promise.all([growing, reloading]);
+
+    const view = controller.getView();
+    const dates = view.days.map((day) => day.date);
+
+    expect(view.window).toEqual({ from: '2026-11-24', to: '2026-12-07' });
+    expect(dates).toHaveLength(14);
+    expect(new Set(dates).size).toBe(14);
+  });
+
+  it('без окна и без порта догрузки рост безопасен', async () => {
+    const { controller, read } = controllerWith([entry()], null);
+
+    await controller.open();
+
+    expect(controller.getView().window).toBeNull();
+
+    await controller.grow('earlier');
+
+    // Даты нет — растить нечего: ни чтения, ни дней.
+    expect(read).not.toHaveBeenCalled();
+    expect(controller.getView().days).toEqual([]);
+    expect(controller.getView().window).toBeNull();
+
+    const local = controllerWith([entry()]).controller;
+
+    await local.open();
+    await local.grow('later');
+
+    // Порт догрузки необязателен: рост всё равно работает на локальном чтении.
+    expect(local.getView().days).toHaveLength(14);
   });
 });

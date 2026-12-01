@@ -1,5 +1,5 @@
 /**
- * Состояние экрана календаря (CAP-1, CAP-2, CAP-5; AD-38, AD-40, AD-50).
+ * Состояние экрана календаря (CAP-1, CAP-2, CAP-3, CAP-5; AD-38, AD-40, AD-50).
  *
  * Рендерера нет, поэтому доказывается чистая функция и словари:
  * - пустой день остаётся в ленте и получает подпись «нет заметок» — это то же
@@ -9,7 +9,9 @@
  * - пустой и пробельный заголовок подменяется подписью, а не пропадает;
  * - отказ чтения и отсутствие даты остаются отказом, а не пустой лентой;
  * - текст состояния догрузки приходит из модели ленты, а тон — решение экрана
- *   (CAP-5).
+ *   (CAP-5);
+ * - ссылки роста окна доступны ровно тогда, когда у ленты есть границы окна
+ *   (CAP-3).
  */
 
 import { describe, expect, it } from 'vitest';
@@ -37,6 +39,7 @@ function feed(overrides: Partial<CalendarFeedView> = {}): CalendarFeedView {
       day('2026-12-02', 3),
     ],
     today: '2026-12-01',
+    window: { from: '2026-12-01', to: '2026-12-07' },
     phase: 'ready',
     errorText: null,
     autoload: { phase: 'idle', text: null },
@@ -181,13 +184,45 @@ describe('состояние догрузки на экране (CAP-5)', () => 
   });
 });
 
-describe('словари разметки (CAP-1, CAP-2)', () => {
+describe('словари разметки (CAP-1, CAP-2) и рост окна (CAP-3)', () => {
   it('обязательный минимум `testID` объявлен и совпадает со словарём', () => {
     const values = Object.values(CALENDAR_SCREEN_TEST_IDS);
 
     for (const testID of CALENDAR_SCREEN_REQUIRED_TEST_IDS) {
       expect(values, testID).toContain(testID);
     }
+  });
+
+  it('объявляет `testID` и тексты ссылок роста', () => {
+    expect(CALENDAR_SCREEN_TEST_IDS.growEarlier).toBe('calendar-load-earlier');
+    expect(CALENDAR_SCREEN_TEST_IDS.growLater).toBe('calendar-load-later');
+    expect(CALENDAR_SCREEN_REQUIRED_TEST_IDS).toContain('calendar-load-earlier');
+    expect(CALENDAR_SCREEN_REQUIRED_TEST_IDS).toContain('calendar-load-later');
+    expect(CALENDAR_SCREEN_TEXTS.loadEarlier).toBe(COPY.calendar.loadEarlier);
+    expect(CALENDAR_SCREEN_TEXTS.loadLater).toBe(COPY.calendar.loadLater);
+  });
+
+  it('делает рост доступным, когда у ленты есть границы окна', () => {
+    const view = calendarScreenState({ feed: feed() });
+
+    expect(view.canGrowEarlier).toBe(true);
+    expect(view.canGrowLater).toBe(true);
+  });
+
+  it('не показывает рост, пока идёт первое чтение', () => {
+    const view = calendarScreenState({ feed: feed({ phase: 'loading', days: [] }) });
+
+    expect(view.canGrowEarlier).toBe(false);
+    expect(view.canGrowLater).toBe(false);
+  });
+
+  it('прячет ссылки роста, когда окна нет: растить нечего', () => {
+    const view = calendarScreenState({
+      feed: feed({ window: null, days: [], phase: 'error', errorText: COPY.calendar.dateUnavailable }),
+    });
+
+    expect(view.canGrowEarlier).toBe(false);
+    expect(view.canGrowLater).toBe(false);
   });
 
   it('каждый день и каждая строка получают `testID` из словаря', () => {
