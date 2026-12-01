@@ -43,7 +43,7 @@ import {
   checklistReorderReason,
 } from '@/features/edit-checklist';
 import { COPY, NOTE_SCHEDULE_ROUTE } from '@/shared/config';
-import { Box, Button, Screen, Text, useAppScrollPaddingBottom } from '@/shared/ui';
+import { Box, Button, EditorBottomPadded, Screen, Text, useAppScrollPaddingBottom } from '@/shared/ui';
 import { EditorHost } from '@/widgets/editor-host';
 
 import { logNoteConnection, logNoteViewOpened } from '../model/noteViewDiagnostics';
@@ -441,17 +441,25 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
               на каждое нажатие в заголовке. Поэтому он остался только в fallback,
               когда WebView не поднялся (UX-DR4): там без него заголовка нет вовсе.
             */}
-            <EditorHost
-              bridge={note.editor}
-              html={EDITOR_WEB_HTML}
-              fallback={
-                <>
-                  {view.showTitle ? <NoteTitle title={note.title} /> : null}
-                  <NoteBody blocks={note.blocks} />
-                </>
-              }
-              testID="note-view-editor"
-            />
+            {/*
+              Запас под плавающую нижнюю навигацию и клавиатуру (CAP-2, CAP-3).
+              Панель форматирования теперь закреплена внутри страницы у нижнего
+              края области редактирования, поэтому край этот должен быть выше
+              pill: высоту бара страница не знает, её сообщает `shared/ui`.
+            */}
+            <EditorBottomPadded testID="note-view-editor-area">
+              <EditorHost
+                bridge={note.editor}
+                html={EDITOR_WEB_HTML}
+                fallback={
+                  <>
+                    {view.showTitle ? <NoteTitle title={note.title} /> : null}
+                    <NoteBody blocks={note.blocks} />
+                  </>
+                }
+                testID="note-view-editor"
+              />
+            </EditorBottomPadded>
           </Box>
         )
       ) : null}

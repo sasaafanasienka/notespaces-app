@@ -342,3 +342,15 @@ otes-list-workspace-missing.
 - source_spec: `_bmad-output/implementation-artifacts/spec-workspaces-home.md`
   summary: В словаре `WORKSPACES_SCREEN_TEST_IDS` остался `back: 'workspaces-back'`, которого нет ни в одной разметке: «назад» живёт в нижнем баре, а главная своей стрелки не имеет.
   evidence: Поиск по `src` и `app` находит `workspaces-back` только в объявлении словаря; `IDS.back` не читается ни страницей, ни стражем. Ключ был мёртвым и до инверсии корня (бар владеет «назад»), поэтому удаление не входит в объём этой правки: оно меняет чужой срез без нужды.
+- source_spec: `_bmad-output/implementation-artifacts/spec-editor-format-panel.md`
+  summary: Положение плаки форматирования (порядок узлов страницы, «не прокручивается с текстом») проверяется сканом текста шаблона, поэтому CSS-регрессия вроде `position: fixed` у `.editor-toolbar-host` пройдёт все гейты.
+  evidence: `src/test/editor/formatPanel.test.ts` читает `editor-web/index.html` строкой; рендерера в закреплённом стеке нет (NFR2), WebView в тестах не поднимается. Закрывается приёмкой на устройстве или компонентным/браузерным harness, если он появится; тогда сканы шаблона можно оставить как дешёвый первый слой.
+- source_spec: `_bmad-output/implementation-artifacts/spec-editor-format-panel.md`
+  summary: Отсутствие `aria-pressed` у кнопки сброса не проверяется ни одним тестом: DOM-часть `mountToolbar` в тестах не исполняется.
+  evidence: `src/test/editor/toolbar.test.ts` проверяет `toolbarItems(…).toggle`, но не атрибуты отрисованной кнопки; `mountToolbar` требует `document`, которого в `environment: 'node'` нет. Регрессия («сброс стал нажатой кнопкой» для скринридера) пройдёт гейты молча. Закрывается вместе с компонентным harness.
+- source_spec: `_bmad-output/implementation-artifacts/spec-editor-format-panel.md`
+  summary: Уменьшенный нижний отступ `.ProseMirror` и то, что последняя строка текста доезжает до верхнего края плаки, подтверждены только текстом шаблона, а не наблюдением.
+  evidence: Страж `formatPanel.test.ts` утверждает `padding: 0.75rem 1rem` и отсутствие `4rem`, но не показывает читаемость последней строки на устройстве; проверяется при приёмке (`expo run:android`, длинная заметка, прокрутка до конца).
+- source_spec: `_bmad-output/implementation-artifacts/spec-editor-format-panel.md`
+  summary: Метка кнопки сброса `A` выбрана делегированием и остаётся неоднозначной: человек может прочитать её как «шрифт», а не «снять оформление».
+  evidence: Решение записано в `## Open Questions` спеки; критериев читаемости на устройстве нет. Переименование — одна строка в `LABELS` (`editor-web/src/toolbar.ts`) плюс пересборка ассета, поэтому правка дёшева, когда человек посмотрит на экран.

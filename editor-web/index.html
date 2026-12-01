@@ -73,8 +73,27 @@
         color: var(--editor-muted);
       }
 
+      #editor {
+        flex: 1 1 auto;
+        overflow: auto;
+      }
+
+      /*
+        Панель — плака, прикреплённая к нижнему краю области редактирования.
+
+        Она последний элемент колонки, а прокручивается только `#editor` выше:
+        поэтому панель не уезжает вместе с текстом и не может оказаться поверх
+        него. Ни `position: fixed`, ни `sticky` не нужны. Отступ снизу, который
+        отделяет её от плавающей нижней навигации и от клавиатуры, даёт нативная
+        сторона (см. `EditorBottomPadded`): страница не знает ни высоты бара, ни
+        того, открыта ли клавиатура.
+      */
       .editor-toolbar-host {
+        flex: 0 0 auto;
         border-block: 1px solid var(--editor-border);
+        border-top-left-radius: 0.75rem;
+        border-top-right-radius: 0.75rem;
+        background: var(--editor-surface);
       }
 
       .editor-toolbar {
@@ -90,7 +109,7 @@
         padding: 0 0.5rem;
         border: 1px solid var(--editor-border);
         border-radius: 0.5rem;
-        background: var(--editor-surface);
+        background: var(--editor-bg);
         color: var(--editor-text);
         font: inherit;
         font-weight: 600;
@@ -103,15 +122,14 @@
         color: var(--editor-on-accent);
       }
 
-      #editor {
-        flex: 1 1 auto;
-        overflow: auto;
-      }
-
       .ProseMirror {
         box-sizing: border-box;
         min-height: 100%;
-        padding: 0.75rem 1rem 4rem;
+        /*
+          Без нижнего запаса: плака больше не лежит поверх текста, поэтому
+          последняя строка доезжает до её верхнего края и остаётся читаемой.
+        */
+        padding: 0.75rem 1rem;
         outline: none;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
@@ -156,8 +174,14 @@
       placeholder="Заголовок"
       aria-label="Заголовок заметки"
     />
-    <div id="toolbar-host" class="editor-toolbar-host"></div>
     <main id="editor" aria-label="Текст заметки"></main>
+    <!--
+      Панель идёт после текста: между полем заголовка и первой строкой текста
+      кнопок форматирования нет, а плака стоит у нижнего края области
+      редактирования. Порядок узлов проверяет страж
+      `src/test/editor/formatPanel.test.ts`.
+    -->
+    <div id="toolbar-host" class="editor-toolbar-host"></div>
     <!-- editor-web:bundle -->
   </body>
 </html>

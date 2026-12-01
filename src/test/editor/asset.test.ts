@@ -62,7 +62,7 @@ describe('ассет редактора', () => {
     expect(EDITOR_WEB_BUNDLE_HTML).not.toContain('https://');
   });
 
-  it('содержит панель с шестью testID и схему v1', () => {
+  it('содержит панель с семью testID и схему v1', () => {
     for (const testId of Object.values(EDITOR_FORMAT_TEST_IDS)) {
       expect(EDITOR_WEB_BUNDLE_HTML).toContain(testId);
     }

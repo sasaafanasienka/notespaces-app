@@ -1,10 +1,15 @@
 /**
- * Панель форматирования (E4-S1, AC6, UX-DR1).
+ * Панель форматирования (E4-S1, AC6, UX-DR1; CAP-4, CAP-5).
  *
  * Панель проверяется без DOM: `toolbarItems` считает активное состояние из
- * `EditorState`, `toggleMark`/`toggleHeading` возвращают транзакции. Дом-часть
- * (`mountToolbar`) в тестах не поднимается — WebView не эмулируется (NFR2), а
- * факт наличия панели в бандле проверяет скан ассета.
+ * `EditorState`, `toggleMark`/`toggleHeading`/`clearMarks` возвращают транзакции.
+ * Дом-часть (`mountToolbar`) в тестах не поднимается — WebView не эмулируется
+ * (NFR2), а факт наличия панели в бандле проверяет скан ассета.
+ *
+ * Семь кнопок — не шесть: сброс добавлен к составу UX-DR1 как действие, а не как
+ * новый вид форматирования. Поэтому ожидания состава и `testID` расширены, а
+ * проверки поведения не ослаблены: каждая кнопка по-прежнему либо переключает
+ * один mark/уровень, либо снимает стили, и ничего больше.
  */
 
 import { EditorState, TextSelection } from 'prosemirror-state';
@@ -13,9 +18,12 @@ import { describe, expect, it } from 'vitest';
 import { editorSchema } from '../../../editor-web/src/schema';
 import {
   EDITOR_FORMAT_TEST_IDS,
+  EDITOR_TOGGLE_KEYS,
   EDITOR_TOOLBAR_KEYS,
   activeHeadingLevel,
+  clearMarks,
   isMarkActive,
+  isToggleKey,
   mountToolbar,
   toolbarCommand,
   toolbarItems,
@@ -41,7 +49,7 @@ function paragraph(text: string, marks: string[] = []): ReturnType<typeof editor
 }
 
 describe('testID и активное состояние', () => {
-  it('содержит ровно шесть testID из UX-DR1', () => {
+  it('содержит ровно семь testID: шесть форматов и сброс', () => {
     expect(Object.values(EDITOR_FORMAT_TEST_IDS)).toEqual([
       'editor-format-h1',
       'editor-format-h2',
@@ -49,16 +57,41 @@ describe('testID и активное состояние', () => {
       'editor-format-italic',
       'editor-format-underline',
       'editor-format-strike',
+      'editor-format-reset',
     ]);
-    expect([...EDITOR_TOOLBAR_KEYS]).toEqual(['h1', 'h2', 'bold', 'italic', 'underline', 'strike']);
+    expect([...EDITOR_TOOLBAR_KEYS]).toEqual([
+      'h1',
+      'h2',
+      'bold',
+      'italic',
+      'underline',
+      'strike',
+      'reset',
+    ]);
   });
 
   it('в пустом документе все элементы неактивны', () => {
     const items = toolbarItems(emptyState());
 
-    expect(items).toHaveLength(6);
+    expect(items).toHaveLength(7);
     expect(items.every((item) => !item.active)).toBe(true);
     expect(items.map((item) => item.testId)).toEqual(Object.values(EDITOR_FORMAT_TEST_IDS));
+  });
+
+  it('переключатели отмечены, сброс — действие, а не переключатель', () => {
+    const items = toolbarItems(emptyState());
+
+    expect(items.filter((item) => item.toggle).map((item) => item.key)).toEqual([
+      ...EDITOR_TOGGLE_KEYS,
+    ]);
+    // Два списка ключей не должны разъезжаться: новый формат, забытый в
+    // `EDITOR_TOGGLE_KEYS`, молча стал бы «действием» без активного состояния.
+    expect([...EDITOR_TOOLBAR_KEYS].filter((key) => key !== 'reset')).toEqual([
+      ...EDITOR_TOGGLE_KEYS,
+    ]);
+    expect(isToggleKey('reset')).toBe(false);
+    expect(items.find((item) => item.key === 'reset')?.active).toBe(false);
+    expect(items.find((item) => item.key === 'reset')?.label).toBe('A');
   });
 
   it('активный mark виден в панели', () => {
@@ -80,6 +113,16 @@ describe('testID и активное состояние', () => {
 
     expect(items.filter((item) => item.active).map((item) => item.key)).toEqual(['h2']);
     expect(activeHeadingLevel(inside)).toBe(2);
+  });
+
+  it('заголовок первого уровня отмечен H1 — кнопка H1 осталась', () => {
+    const heading = editorSchema.nodes.heading.create({ level: 1 }, editorSchema.text('Раздел'));
+    const state = stateWith(() => editorSchema.nodes.doc.create(null, [heading]));
+    const inside = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 2)));
+    const items = toolbarItems(inside);
+
+    expect(items.filter((item) => item.active).map((item) => item.key)).toEqual(['h1']);
+    expect(activeHeadingLevel(inside)).toBe(1);
   });
 });
 
@@ -125,6 +168,55 @@ describe('команды панели', () => {
     const h2 = h1.apply(toolbarCommand(h1, 'h2'));
 
     expect(h2.doc.child(0).attrs.level).toBe(2);
+  });
+});
+
+describe('сброс форматирования (CAP-5)', () => {
+  it('снимает B/I/U/S с выделения, оставляя заголовок второго уровня', () => {
+    const heading = editorSchema.nodes.heading.create(
+      { level: 2 },
+      editorSchema.text('Раздел', ['bold', 'italic', 'underline', 'strike'].map((name) =>
+        editorSchema.marks[name].create(),
+      )),
+    );
+    const base = stateWith(() => editorSchema.nodes.doc.create(null, [heading]));
+    const state = base.apply(base.tr.setSelection(TextSelection.create(base.doc, 1, 7)));
+
+    expect(collectTypes(state.doc).marks).toEqual(['bold', 'italic', 'strike', 'underline']);
+
+    const cleared = state.apply(toolbarCommand(state, 'reset'));
+
+    expect(collectTypes(cleared.doc).marks).toEqual([]);
+    expect(cleared.doc.child(0).type.name).toBe('heading');
+    expect(cleared.doc.child(0).attrs.level).toBe(2);
+    // Заголовок остаётся, поэтому H2 по-прежнему отмечен: сброс снимает стили,
+    // а не возвращает параграф.
+    expect(toolbarItems(cleared).filter((item) => item.active).map((item) => item.key)).toEqual([
+      'h2',
+    ]);
+  });
+
+  it('при схлопнутом курсоре очищает сохранённые стили, а не только выделение', () => {
+    const state = stateWith(() => editorSchema.nodes.doc.create(null, [paragraph('жирный', ['bold'])]));
+    const inside = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 3)));
+
+    expect(isMarkActive(inside, 'bold')).toBe(true);
+
+    const cleared = inside.apply(clearMarks(inside));
+
+    expect(cleared.storedMarks).toEqual([]);
+    expect(isMarkActive(cleared, 'bold')).toBe(false);
+  });
+
+  it('не возвращает параграф вместо заголовка первого уровня', () => {
+    const heading = editorSchema.nodes.heading.create({ level: 1 }, editorSchema.text('Раздел'));
+    const base = stateWith(() => editorSchema.nodes.doc.create(null, [heading]));
+    const state = base.apply(base.tr.setSelection(TextSelection.create(base.doc, 2)));
+
+    const cleared = state.apply(toolbarCommand(state, 'reset'));
+
+    expect(cleared.doc.child(0).type.name).toBe('heading');
+    expect(cleared.doc.child(0).attrs.level).toBe(1);
   });
 });
 

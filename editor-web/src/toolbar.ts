@@ -10,24 +10,50 @@
  * Почему команды, а не `prosemirror-commands`. В закреплённом стеке AR13 этого
  * пакета нет, а зависимостей сверх AR13 стори не добавляет. Переключение mark'а и
  * заголовка выражено транзакцией `prosemirror-state`, поэтому оно проверяется
- * без DOM: `toggleMark`/`toggleHeading` — чистые функции над `EditorState`.
+ * без DOM: `toggleMark`/`toggleHeading`/`clearMarks` — чистые функции над
+ * `EditorState`.
+ *
+ * Почему сброс — отдельная команда, а не «снять все mark'и» через
+ * `removeMark(from, to)` без типа. Явный список `EDITOR_MARK_NAMES` держит сброс
+ * ровно на четырёх mark'ах схемы v1: будущий mark не начнёт сниматься кнопкой
+ * молча, и заголовок (свойство блока) не задевается по построению.
  */
 
 import type { EditorState, Transaction } from 'prosemirror-state';
 
 import {
+  EDITOR_MARK_NAMES,
   editorSchema,
+  isEditorMarkName,
   parseHeadingLevel,
   type EditorHeadingLevel,
   type EditorMarkName,
 } from './schema';
 
-/** Шесть элементов UX-DR1 в порядке панели. */
-export const EDITOR_TOOLBAR_KEYS = ['h1', 'h2', 'bold', 'italic', 'underline', 'strike'] as const;
+/**
+ * Семь элементов панели в порядке её рядов (UX-DR1 плюс сброс).
+ *
+ * `reset` — не формат, а действие: он не входит ни в схему документа, ни в
+ * контракт, а снимает уже наложенные mark'и. Поэтому состав форматирования
+ * прежний (два уровня заголовка и четыре mark'а), а седьмая кнопка не расширяет
+ * модель документа.
+ */
+export const EDITOR_TOOLBAR_KEYS = [
+  'h1',
+  'h2',
+  'bold',
+  'italic',
+  'underline',
+  'strike',
+  'reset',
+] as const;
 
 export type EditorToolbarKey = (typeof EDITOR_TOOLBAR_KEYS)[number];
 
-/** `testID` панели: ровно те строки, что требует UX-DR1 (AC6). */
+/** Ключи-переключатели: у них есть активное состояние, у сброса его нет. */
+export const EDITOR_TOGGLE_KEYS = ['h1', 'h2', 'bold', 'italic', 'underline', 'strike'] as const;
+
+/** `testID` панели: строки UX-DR1 плюс `editor-format-reset` (AC6). */
 export const EDITOR_FORMAT_TEST_IDS: Readonly<Record<EditorToolbarKey, string>> = {
   h1: 'editor-format-h1',
   h2: 'editor-format-h2',
@@ -35,6 +61,7 @@ export const EDITOR_FORMAT_TEST_IDS: Readonly<Record<EditorToolbarKey, string>> 
   italic: 'editor-format-italic',
   underline: 'editor-format-underline',
   strike: 'editor-format-strike',
+  reset: 'editor-format-reset',
 };
 
 const LABELS: Readonly<Record<EditorToolbarKey, string>> = {
@@ -44,6 +71,9 @@ const LABELS: Readonly<Record<EditorToolbarKey, string>> = {
   italic: 'I',
   underline: 'U',
   strike: 'S',
+  // Метка «обычный текст»: та же буква, что у выбора шрифта в редакторах, и
+  // она не шире прочих кнопок, поэтому ряд из семи остаётся в одну строку.
+  reset: 'A',
 };
 
 const TITLES: Readonly<Record<EditorToolbarKey, string>> = {
@@ -53,6 +83,7 @@ const TITLES: Readonly<Record<EditorToolbarKey, string>> = {
   italic: 'Курсив',
   underline: 'Подчёркнутый',
   strike: 'Зачёркнутый',
+  reset: 'Сбросить форматирование',
 };
 
 /** Состояние одного элемента панели: чем рисовать и что нажато (AC6). */
@@ -61,20 +92,41 @@ export interface EditorToolbarItem {
   readonly testId: string;
   readonly label: string;
   readonly title: string;
+  /** Переключатель ли это: у действия (сброса) `aria-pressed` не ставится. */
+  readonly toggle: boolean;
   readonly active: boolean;
 }
 
 /** Вид панели для текущего выделения: активный mark или уровень заголовка. */
 export function toolbarItems(state: EditorState): readonly EditorToolbarItem[] {
-  const level = activeHeadingLevel(state);
-
   return EDITOR_TOOLBAR_KEYS.map((key) => ({
     key,
     testId: EDITOR_FORMAT_TEST_IDS[key],
     label: LABELS[key],
     title: TITLES[key],
-    active: key === 'h1' ? level === 1 : key === 'h2' ? level === 2 : isMarkActive(state, key),
+    toggle: isToggleKey(key),
+    active: isActive(state, key),
   }));
+}
+
+/** Переключатель ли ключ: только у переключателей есть активное состояние. */
+export function isToggleKey(key: EditorToolbarKey): boolean {
+  return (EDITOR_TOGGLE_KEYS as readonly string[]).includes(key);
+}
+
+/** Активен ли элемент панели в текущем выделении (у сброса — никогда). */
+function isActive(state: EditorState, key: EditorToolbarKey): boolean {
+  if (!isToggleKey(key)) return false;
+
+  if (key === 'h1') return activeHeadingLevel(state) === 1;
+  if (key === 'h2') return activeHeadingLevel(state) === 2;
+
+  // Переключатель, которого нет в схеме v1, не должен ронять панель: без этой
+  // проверки `editorSchema.marks[h3]` вернул бы `undefined`, и `rangeHasMark`
+  // упал бы на первом же рендере после добавления нового ключа.
+  if (!isEditorMarkName(key)) return false;
+
+  return isMarkActive(state, key);
 }
 
 /** Активен ли mark в текущем выделении (включая схлопнутое). */
@@ -143,8 +195,34 @@ export function toggleHeading(state: EditorState, level: EditorHeadingLevel): Tr
   return tr;
 }
 
+/**
+ * Транзакция «сбросить форматирование»: снять четыре mark'а, не трогая блок.
+ *
+ * Уровень заголовка — свойство блока, а не inline-стиль, поэтому H2 после сброса
+ * остаётся H2: снимается только то, что нажимается кнопками B/I/U/S. При
+ * схлопнутом курсоре очищаются «сохранённые» стили — иначе следующий набранный
+ * символ унаследовал бы жирность, которую пользователь только что снял.
+ */
+export function clearMarks(state: EditorState): Transaction {
+  const { from, to } = state.selection;
+  const tr = state.tr;
+
+  if (from === to) {
+    const marks = (state.storedMarks ?? state.selection.$from.marks()).filter(
+      (mark) => !(EDITOR_MARK_NAMES as readonly string[]).includes(mark.type.name),
+    );
+
+    return tr.setStoredMarks(marks);
+  }
+
+  for (const name of EDITOR_MARK_NAMES) tr.removeMark(from, to, editorSchema.marks[name]);
+
+  return tr;
+}
+
 /** Транзакция для элемента панели: единственная точка, где решается команда. */
 export function toolbarCommand(state: EditorState, key: EditorToolbarKey): Transaction {
+  if (key === 'reset') return clearMarks(state);
   if (key === 'h1') return toggleHeading(state, 1);
   if (key === 'h2') return toggleHeading(state, 2);
 
@@ -187,7 +265,9 @@ export function mountToolbar(view: EditorViewLike, parent: HTMLElement): EditorT
     button.textContent = item.label;
     button.title = item.title;
     button.setAttribute('aria-label', item.title);
-    button.setAttribute('aria-pressed', item.active ? 'true' : 'false');
+    // `aria-pressed` — только у переключателей: сброс ничего не «держит», он
+    // снимает стили, и нажатое состояние у него было бы ложью для скринридера.
+    if (item.toggle) button.setAttribute('aria-pressed', item.active ? 'true' : 'false');
 
     button.addEventListener('mousedown', (event) => {
       event.preventDefault();
@@ -207,7 +287,10 @@ export function mountToolbar(view: EditorViewLike, parent: HTMLElement): EditorT
       const button = buttons.get(item.key);
       if (button === undefined) continue;
 
-      button.setAttribute('aria-pressed', item.active ? 'true' : 'false');
+      if (item.toggle) {
+        button.setAttribute('aria-pressed', item.active ? 'true' : 'false');
+      }
+
       button.classList.toggle('editor-toolbar__button--active', item.active);
     }
   };
