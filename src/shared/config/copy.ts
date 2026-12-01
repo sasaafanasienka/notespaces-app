@@ -226,6 +226,16 @@ export const COPY = {
     dateUnavailable: 'Today’s date is unavailable on this device',
     today: 'Today',
     openNoteA11y: 'Open note',
+    /*
+     * Состояние автодогрузки дат окна (CAP-5). Формулировки те же по смыслу, что
+     * у экрана расписания (`schedule.calendar`), но живут в секции календаря: у
+     * экранов разные причины обновления, и общий словарь связал бы их молча.
+     * «Нет сети» отделено от «не удалось обновить»: первое — состояние
+     * устройства, второе — отказ запроса.
+     */
+    autoloadLoading: 'Refreshing dates…',
+    autoloadOffline: 'No network — showing saved dates.',
+    autoloadFailed: 'Could not refresh dates.',
     weekdays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const,
     dayLabel: (weekday: string, date: string): string => `${weekday}, ${date}`,
   },

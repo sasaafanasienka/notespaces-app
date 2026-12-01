@@ -95,6 +95,7 @@ const DATE_PATHS = [
   'entities/occurrence/model/occurrenceListState.ts',
   'entities/occurrence/model/occurrenceWindow.ts',
   'entities/occurrence/model/useNoteOccurrences.ts',
+  'entities/occurrence/model/calendarAutoload.ts',
   'entities/schedule/model/recurrenceForm.ts',
   'entities/schedule/model/scheduleState.ts',
 ].map((path) => join(SOURCE_ROOT, path));

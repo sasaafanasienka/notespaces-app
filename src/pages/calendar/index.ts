@@ -1,5 +1,5 @@
 /**
- * Публичный API страницы `pages/calendar` (CAP-1, CAP-2; AD-50).
+ * Публичный API страницы `pages/calendar` (CAP-1, CAP-2, CAP-5; AD-50).
  *
  * Наружу — экран и чистые решения о его состоянии: маршрут `app` монтирует
  * страницу, тесты проверяют `calendarScreenState` без рендера. Второго словаря
@@ -13,6 +13,7 @@ export {
   CALENDAR_SCREEN_TEST_IDS,
   CALENDAR_SCREEN_TEXTS,
   calendarScreenState,
+  type CalendarAutoloadTone,
   type CalendarScreenDay,
   type CalendarScreenInput,
   type CalendarScreenKind,

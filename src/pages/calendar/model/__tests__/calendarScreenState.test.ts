@@ -1,5 +1,5 @@
 /**
- * Состояние экрана календаря (CAP-1, CAP-2; AD-38, AD-40, AD-50).
+ * Состояние экрана календаря (CAP-1, CAP-2, CAP-5; AD-38, AD-40, AD-50).
  *
  * Рендерера нет, поэтому доказывается чистая функция и словари:
  * - пустой день остаётся в ленте и получает подпись «нет заметок» — это то же
@@ -7,7 +7,9 @@
  * - «сегодня» помечается ровно у дня, совпавшего с сегодняшней датой, сравнением
  *   строк, без пересчёта даты;
  * - пустой и пробельный заголовок подменяется подписью, а не пропадает;
- * - отказ чтения и отсутствие даты остаются отказом, а не пустой лентой.
+ * - отказ чтения и отсутствие даты остаются отказом, а не пустой лентой;
+ * - текст состояния догрузки приходит из модели ленты, а тон — решение экрана
+ *   (CAP-5).
  */
 
 import { describe, expect, it } from 'vitest';
@@ -37,6 +39,7 @@ function feed(overrides: Partial<CalendarFeedView> = {}): CalendarFeedView {
     today: '2026-12-01',
     phase: 'ready',
     errorText: null,
+    autoload: { phase: 'idle', text: null },
     ...overrides,
   };
 }
@@ -142,6 +145,39 @@ describe('состояния экрана (AD-24)', () => {
 
   it('заголовок экрана — из словаря', () => {
     expect(calendarScreenState({ feed: feed() }).title).toBe(COPY.calendar.title);
+  });
+});
+
+describe('состояние догрузки на экране (CAP-5)', () => {
+  it('показывает текст модели и не выделяет его как отказ, пока догрузка идёт', () => {
+    const view = calendarScreenState({
+      feed: feed({ autoload: { phase: 'loading', text: COPY.calendar.autoloadLoading } }),
+    });
+
+    expect(view.autoloadText).toBe(COPY.calendar.autoloadLoading);
+    expect(view.autoloadTone).toBe('muted');
+  });
+
+  it('выделяет отказ догрузки тоном `danger`', () => {
+    const offline = calendarScreenState({
+      feed: feed({ autoload: { phase: 'error', text: COPY.calendar.autoloadOffline } }),
+    });
+
+    expect(offline.autoloadText).toBe(COPY.calendar.autoloadOffline);
+    expect(offline.autoloadTone).toBe('danger');
+  });
+
+  it('молчит, когда сказать нечего, и дни при этом остаются', () => {
+    const view = calendarScreenState({ feed: feed() });
+
+    expect(view.autoloadText).toBeNull();
+    expect(view.autoloadTone).toBe('muted');
+    expect(view.days).toHaveLength(2);
+  });
+
+  it('объявляет `testID` строки состояния в словаре', () => {
+    expect(CALENDAR_SCREEN_TEST_IDS.autoload).toBe('calendar-autoload');
+    expect(CALENDAR_SCREEN_REQUIRED_TEST_IDS).toContain('calendar-autoload');
   });
 });
 

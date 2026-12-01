@@ -18,7 +18,10 @@
  *   `yjs` вовсе (AD-20, AD-49);
  * - `pages/note-schedule` не импортирует `shared/lib`/`heroui-native`, срезы
  *   действий не импортируют друг друга и внутренности чужих срезов, а
- *   `heroui-native`, hex и `StyleSheet.create` не появляются вне `shared/ui`.
+ *   `heroui-native`, hex и `StyleSheet.create` не появляются вне `shared/ui`;
+ * - автодогрузка дат окна (CAP-5) живёт в сущности (`calendarAutoload.ts`): в
+ *   странице и модели экрана нет ни запроса, ни проводки догрузки, а сама
+ *   догрузка идёт существующим окном и существующей параллельностью.
  *
  * Тест живёт в `src/test`, потому что смотрит сразу на срез, страницу, срезы
  * действий и движок: граница нарушается появлением вызова в любом из них.
@@ -592,6 +595,33 @@ describe('календарь читает только проекцию (CAP-1, 
     }
 
     expect(offenders).toEqual([]);
+  });
+
+  it('держит догрузку в сущности: сеть есть только там (CAP-5; AD-50)', () => {
+    const autoload = join(ENTITY, 'model', 'calendarAutoload.ts');
+    const source = read(autoload);
+
+    // Догрузка идёт существующим окном, а параллельность берётся существующая:
+    // своего числа и второго запроса не появляется.
+    expect(source).toContain('createAppOccurrenceWindow');
+    expect(source).toContain('resolveConcurrency');
+    expect(source).toContain('createFetchTransport');
+    // Список целей — читатель хранилища, а не SQL по месту (AD-24).
+    expect(source).not.toMatch(/\b(SELECT|INSERT\s+INTO|DELETE\s+FROM)\b/);
+
+    // Страница сети не касается: проводка догрузки живёт в сущности, а страница
+    // только передаёт ей доступ к сессии. Иначе «догрузка в сущности» держалась
+    // бы только обещанием.
+    expect(read(join(ENTITY, 'model', 'calendarDayFeed.ts'))).toContain(
+      'createAppCalendarAutoload',
+    );
+
+    for (const file of [
+      join(CALENDAR_PAGE, 'ui', 'CalendarPage.tsx'),
+      join(CALENDAR_PAGE, 'model', 'calendarScreenState.ts'),
+    ]) {
+      expect(read(file), projectPath(file)).not.toContain('createAppCalendarAutoload');
+    }
   });
 
   it('не двигает курсор синхронизации и не ставит второй pull/push', () => {

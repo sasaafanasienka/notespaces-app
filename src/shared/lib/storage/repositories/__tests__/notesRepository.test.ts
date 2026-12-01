@@ -789,6 +789,9 @@ describe('storage public API', () => {
     // Его потребитель — лента `entities/occurrence`; второго читателя «на
     // будущее» нет, а `toCalendarNoteEntry` остаётся внутренним переводом строки,
     // поэтому наружу не выходит.
+    // Стори 2 календаря добавила второго: `listCalendarScheduleTargets` — цели
+    // автодогрузки дат окна. Его потребитель тот же срез, а `toCalendarScheduleTarget`
+    // так же остаётся внутренним переводом строки.
     expect(Object.keys(storageApi).sort()).toEqual([
       'SchemaNewerThanAppError',
       'UNSUPPORTED',
@@ -809,6 +812,7 @@ describe('storage public API', () => {
       'listByIds',
       'listByWorkspace',
       'listCalendarRange',
+      'listCalendarScheduleTargets',
       'listOccurrencesInRange',
       'listTrash',
       'listWorkspaceDirectory',

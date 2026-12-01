@@ -59,9 +59,12 @@ export {
   deleteScheduleById,
   deleteScheduleByNote,
   deleteSchedulesByWorkspace,
+  listCalendarScheduleTargets,
   readScheduleById,
   readScheduleByNote,
   upsertSchedule,
+  type CalendarScheduleTarget,
+  type CalendarScheduleTargetRow,
 } from './repositories/schedulesRepository';
 export {
   listAll as listWorkspaceDirectory,

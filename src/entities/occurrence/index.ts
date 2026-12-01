@@ -42,9 +42,9 @@ export {
 } from './model/occurrenceRange';
 
 /*
- * Лента календаря (CAP-1, CAP-2). Наружу — то, что нужно странице `calendar`:
- * «сегодня» устройства, окно дней, модель ленты и хук локального чтения. Ни сети,
- * ни второго пути записи `occurrences` здесь нет: лента только читает проекцию.
+ * Лента календаря (CAP-1, CAP-2, CAP-5). Наружу — то, что нужно странице
+ * `calendar`: «сегодня» устройства, окно дней, модель ленты, автодогрузка дат
+ * окна и хук. Догрузка — сеть сущности: страница запросов не делает.
  */
 export {
   addDays,
@@ -62,12 +62,28 @@ export {
 } from './model/calendarWindow';
 
 export {
+  createAppCalendarAutoload,
+  createCalendarAutoload,
+  EMPTY_CALENDAR_AUTOLOAD_SUMMARY,
+  type AppCalendarAutoloadInput,
+  type CalendarAutoload,
+  type CalendarAutoloadPorts,
+  type CalendarAutoloadSummary,
+  type CalendarAutoloadTarget,
+} from './model/calendarAutoload';
+
+export {
   buildCalendarFeed,
+  CALENDAR_AUTOLOAD_PHASES,
   CALENDAR_FEED_PHASES,
   createAppCalendarFeedController,
   createCalendarFeedController,
   EMPTY_CALENDAR_FEED_VIEW,
+  IDLE_CALENDAR_AUTOLOAD_VIEW,
   useCalendarFeed,
+  type AppCalendarFeedInput,
+  type CalendarAutoloadPhase,
+  type CalendarAutoloadView,
   type CalendarFeed,
   type CalendarFeedController,
   type CalendarFeedControllerDeps,

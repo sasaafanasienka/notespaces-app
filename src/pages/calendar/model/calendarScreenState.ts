@@ -14,10 +14,13 @@
  *   в ленте, а его строки заменяет подпись «нет заметок» (CAP-2);
  * - **заголовок строки** — `notes.title` как есть, а пустой/пробельный подменяется
  *   `COPY.calendar.untitledNote`: заголовок — производная контентного слоя
- *   (AD-26), и дыры вместо подписи быть не должно.
+ *   (AD-26), и дыры вместо подписи быть не должно;
+ * - **строка состояния догрузки** (CAP-5) — текст приходит из модели ленты, а тон
+ *   (`muted`/`danger`) решается здесь, а не в разметке.
  *
- * Чего здесь нет: сети, догрузки, ссылок «раньше/позже» и роста окна — это
- * следующие стори. Экран показывает ровно то, что прочитано из проекции.
+ * Чего здесь нет: сети и запросов — догрузка живёт в сущности, а ссылки
+ * «раньше/позже» и рост окна — следующая стори. Экран показывает ровно то, что
+ * прочитано из проекции, плюс состояние того, удалось ли её пополнить.
  */
 
 import { COPY } from '@/shared/config';
@@ -51,6 +54,8 @@ export const CALENDAR_SCREEN_TEST_IDS = {
   error: 'calendar-error',
   /** Повтор чтения после отказа: локальное чтение тоже может не удаться. */
   errorRetry: 'calendar-error-retry',
+  /** Состояние автодогрузки дат окна: идёт она, закончилась или отказала. */
+  autoload: 'calendar-autoload',
 } as const;
 
 /**
@@ -69,6 +74,7 @@ export const CALENDAR_SCREEN_REQUIRED_TEST_IDS = [
   'calendar-note-row',
   'calendar-note-title',
   'calendar-error',
+  'calendar-autoload',
 ] as const;
 
 /**
@@ -76,7 +82,8 @@ export const CALENDAR_SCREEN_REQUIRED_TEST_IDS = [
  *
  * Живут здесь, а не в JSX: их проверяет тест состояния, и они не должны меняться
  * от того, как разметка разложена. Ни содержимого заметок, ни адресов в текстах
- * нет (AD-39).
+ * нет (AD-39). Текст автодогрузки приходит из модели ленты, потому что причина
+ * отказа известна только ей.
  */
 export const CALENDAR_SCREEN_TEXTS = {
   title: COPY.calendar.title,
@@ -128,9 +135,21 @@ export interface CalendarScreenView {
   readonly title: string;
   /** Дни в порядке возрастания даты: порядок задан моделью ленты. */
   readonly days: readonly CalendarScreenDay[];
-  /** Текст отказа; `null` — отказа нет. */
+  /** Текст отказа чтения; `null` — отказа нет. */
   readonly errorText: string | null;
+  /** Текст состояния автодогрузки; `null` — сказать нечего. */
+  readonly autoloadText: string | null;
+  /**
+   * Тон строки состояния: отказ выделяется, а «обновляю» — нет.
+   *
+   * Решение живёт здесь, а не в разметке: иначе `danger` появлялся бы по
+   * наличию текста, и отказ читался бы как обычная подпись.
+   */
+  readonly autoloadTone: CalendarAutoloadTone;
 }
+
+/** Тон строки состояния автодогрузки. */
+export type CalendarAutoloadTone = 'muted' | 'danger';
 
 /** Вход решения: только прочитанная лента. */
 export interface CalendarScreenInput {
@@ -203,5 +222,9 @@ export function calendarScreenState(input: CalendarScreenInput): CalendarScreenV
     title: CALENDAR_SCREEN_TEXTS.title,
     days,
     errorText: feed.errorText,
+    // Текст и причину догрузки знает модель ленты: страница не собирает
+    // формулировок из фазы и не отличает «нет сети» от прочих отказов сама.
+    autoloadText: feed.autoload.text,
+    autoloadTone: feed.autoload.phase === 'error' ? 'danger' : 'muted',
   };
 }
