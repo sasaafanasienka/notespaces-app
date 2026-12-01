@@ -338,3 +338,7 @@ otes-list-workspace-missing.
 - source_spec: `_bmad-output/implementation-artifacts/spec-navigation-theme-no-flash.md`
   summary: Фон заставки в `app.json` задан сырым hex `#1B2531`, который дублирует `tokens.dark.bg` (около `#1C2632`, расхождение по каналу), а установленный `expo-system-ui` нигде не вызывается — нативный фон окна до монтирования JS-дерева не покрыт ни токенами, ни проверкой.
   evidence: `app.json:33` (splash backgroundColor) и `app.json:9` (`userInterfaceStyle: automatic`); `expo-system-ui` в `package.json` без единого импорта (поиск по `src` и `app` — 0 совпадений). Кадр запуска вне рамок изменения: правилась тема стека, а не нативная тема и splash.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-workspaces-home.md`
+  summary: В словаре `WORKSPACES_SCREEN_TEST_IDS` остался `back: 'workspaces-back'`, которого нет ни в одной разметке: «назад» живёт в нижнем баре, а главная своей стрелки не имеет.
+  evidence: Поиск по `src` и `app` находит `workspaces-back` только в объявлении словаря; `IDS.back` не читается ни страницей, ни стражем. Ключ был мёртвым и до инверсии корня (бар владеет «назад»), поэтому удаление не входит в объём этой правки: оно меняет чужой срез без нужды.

@@ -108,10 +108,19 @@ function routeOf(file: string): string {
 }
 
 describe('адреса в одном месте (AD-50)', () => {
-  it('корень, корзина и список областей объявлены реестром', () => {
+  it('корень — список областей, корзина отдельным адресом', () => {
     expect(ROUTES.notes).toBe('/');
     expect(ROUTES.trash).toBe('/trash');
-    expect(ROUTES.workspaces).toBe('/workspaces');
+    expect(ROUTES.workspaces).toBe('/');
+  });
+
+  it('у списка областей одна точка входа, а не два адреса', () => {
+    // Два литерала дали бы второй вход в тот же экран, а бар, берущий адреса
+    // отсюда, повёл бы человека на переставленный маршрут. Два имени на один
+    // адрес — одна дверь и две роли: `workspaces` называет экран, `notes` —
+    // возврат из корзины и правило бара «корень — личная папка».
+    expect(ROUTES.workspaces).toBe(ROUTES.notes);
+    expect(routePathname(ROUTES.workspaces)).toBe(ROUTES.notes);
   });
 
   it('шаблоны маршрутов совпадают с настоящими файлами в `app`', () => {
@@ -120,7 +129,9 @@ describe('адреса в одном месте (AD-50)', () => {
     const routes = [
       { file: 'app/index.tsx', template: ROUTES.notes },
       { file: 'app/trash.tsx', template: ROUTES.trash },
-      { file: 'app/workspaces.tsx', template: ROUTES.workspaces },
+      // Тот же файл: у списка областей нет второго маршрута, и имя `workspaces`
+      // адресует корень наравне с `notes`.
+      { file: 'app/index.tsx', template: ROUTES.workspaces },
       { file: 'app/workspace/[workspaceId]/notes.tsx', template: FOLDER_NOTES_ROUTE },
       { file: 'app/workspace/[workspaceId].tsx', template: FOLDER_SETTINGS_ROUTE },
       { file: 'app/note/[noteId].tsx', template: NOTE_ROUTE },
@@ -131,6 +142,13 @@ describe('адреса в одном месте (AD-50)', () => {
       expect(existsSync(join(PROJECT_ROOT, file)), file).toBe(true);
       expect(routeOf(file), file).toBe(template);
     }
+  });
+
+  it('второго файла-маршрута списка областей нет', () => {
+    // Прежний адрес `/workspaces` снят: второй вход в тот же экран означал бы,
+    // что «дом» выбирается из двух мест. Проверяется отсутствие файла, а не
+    // отсутствие строки в реестре: маршрут объявляет `app`, а не константа.
+    expect(existsSync(join(PROJECT_ROOT, 'app', 'workspaces.tsx'))).toBe(false);
   });
 });
 

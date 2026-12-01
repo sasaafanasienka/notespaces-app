@@ -219,6 +219,10 @@ export interface WorkspacesScreenCreateView {
 export interface WorkspacesScreenView {
   readonly kind: WorkspacesScreenKind;
   readonly title: string;
+  /**
+   * Строки в порядке показа: личная первой, остальные — в порядке сервера
+   * (CAP-3). Разметка порядок не решает.
+   */
   readonly rows: readonly WorkspacesScreenRow[];
   readonly personalCount: number;
   readonly sharedCount: number;
@@ -276,14 +280,34 @@ function unsupportedTextOf(field: WorkspaceListState['unsupportedField']): strin
  * Список и форма независимы: `DEGRADED` оставляет список на экране (данные уже
  * прочитаны), но запрещает создание, и это два разных сообщения. «Активной»
  * области нет вовсе (E8-S7): строка либо открывает папку, либо не открывает —
- * и это единственное решение, которое принимается здесь про неё.
+ * и это единственное решение, которое принимается здесь про неё. Порядок строк
+ * (личная первой) — тоже решение экрана: теперь это главный экран приложения, и
+ * его первая строка обещает вход в «мои заметки».
  */
 export function workspacesScreenState(
   input: WorkspacesScreenInput,
 ): WorkspacesScreenView {
   const { list, form, formOpen } = input;
 
-  const rows: readonly WorkspacesScreenRow[] = list.rows.map((row) => {
+  /**
+   * Порядок строк — часть контракта главной (CAP-3): личная первой, остальные —
+   * в порядке ответа сервера.
+   *
+   * Почему здесь, а не в данных. `buildWorkspaceListState` держит «строки в
+   * порядке сервера» — это факт о проекции, а «личная первой» — правило экрана.
+   * Контракт порядок не гарантирует (`GET /workspaces` отдаёт страницу без
+   * обещания места личной), поэтому экран выносит личную вперёд сам и не
+   * пересортировывает остальные: порядок сервера для общих областей остаётся
+   * тем, что пришло.
+   *
+   * Опорный инвариант: `personal` и `shared` — фильтры одного `rows`, поэтому
+   * склейка покрывает все прочитанные строки и ни одна не пропадает из вида.
+   * Если `buildWorkspaceListState` когда-нибудь перестанет выводить их из
+   * `rows`, строки исчезнут молча — тест это и проверяет.
+   */
+  const orderedRows = [...list.personal, ...list.shared];
+
+  const rows: readonly WorkspacesScreenRow[] = orderedRows.map((row) => {
     return {
       id: row.id,
       name: row.name,

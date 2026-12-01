@@ -17,10 +17,12 @@
  * - в срезе нет `outbox`/`enqueue`/`CREATE_WORKSPACE`: создание не стало вторым
  *   путём записи (AD-48);
  * - в `package.json` нет `@tanstack` и NetInfo: второго кеша нет (AD-51);
- * - маршрут `app/workspaces.tsx` существует и объявлен в защищённой группе.
+ * - маршрут `app/index.tsx` рендерит `WorkspacesPage` и объявлен в защищённой
+ *   группе, а второго файла-маршрута списка областей (`app/workspaces.tsx`) нет:
+ *   точка входа одна.
  */
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -46,7 +48,8 @@ const SCREEN_STATE = join(
 );
 const APP_TAB_BAR_HOST = join(PROJECT_ROOT, 'app', 'providers', 'AppTabBarHost.tsx');
 const APP_LAYOUT = join(PROJECT_ROOT, 'app', '_layout.tsx');
-const WORKSPACES_ROUTE = join(PROJECT_ROOT, 'app', 'workspaces.tsx');
+const WORKSPACES_ROUTE = join(PROJECT_ROOT, 'app', 'index.tsx');
+const REMOVED_WORKSPACES_ROUTE = join(PROJECT_ROOT, 'app', 'workspaces.tsx');
 const ENTITIES_WORKSPACE = join(PROJECT_ROOT, 'src', 'entities', 'workspace');
 const PAGES_WORKSPACES = join(PROJECT_ROOT, 'src', 'pages', 'workspaces');
 const PACKAGE_JSON = join(PROJECT_ROOT, 'package.json');
@@ -119,14 +122,35 @@ describe('testID-контракт разметки (AC7, AC8)', () => {
     }
   });
 
-  it('вход в список областей есть в списке заметок', () => {
+  it('вход в список областей есть в нижнем баре', () => {
     // Кнопка живёт в общем нижнем баре (layout), а не в странице: бар ведёт в
-    // области с любого экрана.
+    // области с любого экрана, и после инверсии корня этот пункт ведёт на
+    // главную — сам бар при этом не меняется.
     expect(read(APP_TAB_BAR_HOST)).toContain('notes-workspaces-open');
   });
 
+  it('строка открывает папку, а настройки — экран настроек (CAP-2, CAP-4)', () => {
+    // Главный экран приложения теперь этот, поэтому оба перехода проверяются по
+    // разметке: адреса собирает реестр, а страница обязана их использовать, а не
+    // рисовать путь литералом. Без этой проверки «строка открывает заметки» и
+    // «строка открывает настройки области» держались бы только обещанием.
+    const page = read(WORKSPACES_PAGE);
+
+    expect(page).toContain('folderNotesTarget');
+    expect(page).toContain('FOLDER_SETTINGS_ROUTE');
+  });
+
   it('маршрут существует и объявлен в защищённой группе', () => {
-    expect(read(WORKSPACES_ROUTE)).toContain('WorkspacesPage');
+    const route = read(WORKSPACES_ROUTE);
+
+    // Корень рендерит список областей, а не заметки: с инверсии точки входа
+    // главная — «где я работаю», и второго адреса у неё нет.
+    expect(route).toContain('WorkspacesPage');
+    expect(route).not.toContain('NotesListPage');
+
+    // Прежний адрес снят: файл-маршрут отсутствует, иначе у списка областей
+    // появился бы второй вход.
+    expect(existsSync(REMOVED_WORKSPACES_ROUTE)).toBe(false);
 
     const layout = read(APP_LAYOUT);
     const protectedStart = layout.indexOf('<Stack.Protected guard={!needsSignIn}>');
@@ -135,7 +159,10 @@ describe('testID-контракт разметки (AC7, AC8)', () => {
     expect(protectedStart).toBeGreaterThan(-1);
 
     const block = layout.slice(protectedStart, protectedEnd);
-    expect(block).toContain('name="workspaces"');
+    expect(block).toContain('name="index"');
+    // Объявления удалённого маршрута не осталось: иначе стек ссылался бы на
+    // экран, которого нет.
+    expect(block).not.toContain('name="workspaces"');
   });
 });
 

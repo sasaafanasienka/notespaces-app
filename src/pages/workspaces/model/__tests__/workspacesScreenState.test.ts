@@ -10,6 +10,7 @@
  * - роль видна в строке (AD-11), а `PERSONAL` не получает ни одного действия —
  *   их просто нет в модели строки (AD-10);
  * - пустота, отказ и нераспознанное значение — три разных вида экрана (AD-38);
+ * - порядок строк: личная первой, остальные — в порядке сервера (CAP-3);
  * - форма создания показывает код отказа, повтор и «нужна сеть» (AC4, AC5).
  */
 
@@ -174,6 +175,39 @@ describe('виды экрана (AC8, AD-38)', () => {
     expect(view.rows[1]?.roleLabel).toBe(WORKSPACES_SCREEN_TEXTS.memberLabel);
     expect(view.personalCount).toBe(1);
     expect(view.sharedCount).toBe(1);
+  });
+
+  it('порядок: личная первой, даже когда сервер вернул её после общих (CAP-3)', () => {
+    const view = workspacesScreenState({
+      list: state({
+        rows: [
+          row('01JSHARED1', 'Дача', 'shared', 'owner'),
+          row('01JPERSONAL', 'Личная', 'personal', 'owner'),
+          row('01JSHARED2', 'Работа', 'shared', 'member'),
+        ],
+      }),
+      form: form(),
+      formOpen: false,
+    });
+
+    // Контракт порядок не гарантирует, поэтому экран выносит личную вперёд и
+    // сохраняет порядок сервера для общих: сортировки по имени здесь нет.
+    expect(view.rows.map((entry) => entry.id)).toEqual([
+      '01JPERSONAL',
+      '01JSHARED1',
+      '01JSHARED2',
+    ]);
+    expect(view.rows[0]?.testID).toBe(WORKSPACES_SCREEN_TEST_IDS.personalRow);
+
+    // Порядок — это перестановка, а не фильтр: склейка `personal + shared`
+    // обязана покрывать все прочитанные строки, иначе строка исчезла бы с
+    // главного экрана молча.
+    expect(view.rows.map((entry) => entry.id).sort()).toEqual([
+      '01JPERSONAL',
+      '01JSHARED1',
+      '01JSHARED2',
+    ]);
+    expect(view.rows).toHaveLength(3);
   });
 
   it('empty — объяснение, а не ошибка', () => {
