@@ -1,0 +1,235 @@
+- id: "1"
+  title: "Общая шапка PageHeader и навигация «назад» на списке заметок и в открытой заметке"
+  description: >-
+    Вводит общий PageHeader из header-contract.md (кнопка «назад» 44×44, заголовок с
+    необязательным подзаголовком, область правых действий) и правило «история или fallback»
+    в общем навигационном хуке, а затем убирает самодельные верхние строки списка заметок и
+    открытой заметки — CAP-1 и CAP-2 в части этих двух экранов. Границы раскладки, testID и
+    доступность заданы в SPEC.md и header-contract.md; корзина получает ту же шапку, а
+    заголовок заметки в этой стори ещё остаётся в контенте.
+  spec_checkpoint: false
+  done_checkpoint: false
+  invoke_dev_with: >-
+    Гейты: npm run typecheck, npm run lint, npm run steiger, npm run test — все зелёные, любой
+    красный гейт останавливает стори. Рабочее дерево чистое (WIP закоммичен отдельно): не откатывать и не
+    переформатировать ранее закоммиченные правки (сейчас src/shared/ui/text/Text.tsx,
+    src/pages/workspaces/ui/WorkspacesPage.tsx, src/pages/workspaces/ui/WorkspaceRowItem.tsx,
+    package.json, scripts/dev-android.mjs — список сверить через git status), в коммит только
+    файлы этой стори. Не менять нижний таббар (src/widgets/app-tab-bar/**,
+    app/providers/AppTabBarHost.tsx), маршруты и Stack в app/_layout.tsx (headerShown: false уже
+    стоит, новых экранов нет), документную модель и контентный протокол моста
+    (editor-web/src/schema.ts, апдейты и чанки), экран расписания. Контракт —
+    _bmad-output/specs/spec-notes-pages-redesign/SPEC.md вместе с header-contract.md и
+    page-layouts.md; ни одного решения по вёрстке вне них, подписи только из
+    src/shared/config/copy.ts (страж src/test/__tests__/englishCopyBoundary.test.ts), цвета
+    только из семантических токенов (src/shared/ui/tokens/tokens.generated.ts, источник
+    tokens/tokens.json, генерация npm run tokens:gen).
+
+    Новый срез src/shared/ui/page-header (PageHeader.tsx плюс index.ts, экспорт из
+    src/shared/ui/index.ts): высота 56, фон bg, нижняя граница border, горизонтальные отступы
+    16, промежуток между зонами 8, заголовок variant="title" в одну строку с многоточием,
+    подзаголовок variant="hint" tone="muted", правые действия 0..N и не сжимаются; верхний
+    safe-area даёт Screen, второй отступ не добавлять. testID: page-header, page-header-back,
+    page-header-title, page-header-subtitle, page-header-actions; accessibilityRole="header"
+    ровно один на экран, порядок фокуса «назад» → заголовок → правые действия, зона нажатия
+    44×44, иконка chevron-back через Icon. Шапка не знает ни про базу, ни про маршруты: onBack и
+    действия приходят пропсами.
+
+    Правило «история или fallback» живёт в хуке того же среза (usePageBack({ fallback }) →
+    router.canGoBack() ? router.back() : router.replace(fallback)). Не класть его в
+    src/shared/lib: правило local/pages-no-shared-lib в steiger.config.ts и страж
+    src/test/__tests__/notesListBoundary.test.ts запрещают pages и widgets импортировать
+    shared/lib, а шапка обязана остаться тупой и получить готовый onBack.
+
+    NotesListPage.tsx: блок с бейджем папки, notes-sync-status и Text variant="title"
+    заменяется шапкой; title = COPY.notes.title, в корзине COPY.notes.trashTitle, subtitle —
+    имя папки вместо notes-folder и notes-folder-label (эти id переезжают на
+    page-header-subtitle, тест обновить явно), справа — существующий индикатор синхронизации с
+    сохранённым testID notes-sync-status. Действие «настройки папки» из таблицы
+    header-contract.md — существующий маршрут FOLDER_SETTINGS_ROUTE для folder.id: добавить
+    шестерёнку в правую зону, новой функции не появляется. Шапка стоит вне FlashList и не
+    прокручивается; контент прокручивается ниже с
+    прежним useAppScrollPaddingBottom, состояния загрузки, пустоты, ошибки, недоступности и
+    баннеры остаются под шапкой и не прячут её.
+
+    NoteViewPage.tsx: Box со строкой Schedule и NoteConnectionBadge убирается в пользу шапки;
+    справа — индикатор соединения (view.connectionTestID сохраняется) без роли кнопки, «назад»
+    ведёт в список заметок этой папки. Дату и кнопку расписания сюда не добавлять — это стори 3.
+
+    Fallback «в список своей папки» требует workspaceId: OpenNoteResult и NoteSessionView в
+    src/entities/note/model/noteSession.ts и useOpenNote.ts его не отдают. Решено: entities/note
+    отдаёт workspace_id и updated_at из уже читаемой строки notes (чтение строки проекции, не
+    документ и не новое поле схемы); параметры маршрута второй источник не заводят. Оставить
+    «назад» без fallback молча нельзя.
+
+    Тесты в src/test: новый страж таблицы fallback (заметка → список папки, список → области,
+    области без кнопки, системный возврат не отключён) и правки тестов, которые ждут
+    notes-folder, notes-folder-label или старые back-id; правила не ослаблять, id менять только
+    явной заменой. Приёмка — первый и второй пункты Success signal из SPEC.md на устройстве или
+    эмуляторе.
+- id: "2"
+  title: "Сетка двухколоночных карточек в списке заметок"
+  description: >-
+    Переводит список заметок на сетку из двух колонок карточек с заголовком, превью, чипом типа
+    и датой, сохраняя меню карточки, конфликт, скелетоны, догрузку и пустое состояние — CAP-3 и
+    состояния CAP-6 в части списка. Раскладка, чипы и мета-строка описаны в page-layouts.md;
+    корзина остаётся построчной, а слой данных, пагинация и префетч из SPEC.md не меняются.
+  spec_checkpoint: false
+  done_checkpoint: false
+  invoke_dev_with: >-
+    Гейты: npm run typecheck, npm run lint, npm run steiger, npm run test — все зелёные, любой
+    красный гейт останавливает стори. Рабочее дерево чистое (WIP закоммичен отдельно): не откатывать и не
+    переформатировать ранее закоммиченные правки (src/shared/ui/text/Text.tsx,
+    src/pages/workspaces/ui/WorkspacesPage.tsx, src/pages/workspaces/ui/WorkspaceRowItem.tsx,
+    package.json, scripts/dev-android.mjs — сверять через git status), в коммит только файлы этой
+    стори. Не менять нижний таббар (src/widgets/app-tab-bar/**,
+    app/providers/AppTabBarHost.tsx), маршруты и Stack в app/_layout.tsx, документную модель и
+    контентный протокол моста. Контракт — _bmad-output/specs/spec-notes-pages-redesign/SPEC.md
+    вместе с header-contract.md и page-layouts.md; подписи только из
+    src/shared/config/copy.ts (страж src/test/__tests__/englishCopyBoundary.test.ts).
+
+    Сетка: NotesListPage.tsx переводится на FlashList 2.3.3 с numColumns={2} (одна заметка
+    остаётся в левой колонке, две и более занимают обе; masonry не включать, все карточки одной
+    высоты), промежуток 12, верхний отступ 12, горизонтальные 16, снизу прежний
+    useAppScrollPaddingBottom; пагинация, onEndReached, префетч, видимость строк и оптимистичное
+    удаление не меняются. Карточка — новый компонент src/entities/note/ui/NoteCard.tsx плюс
+    NoteCardSkeleton.tsx, чип — src/entities/note/ui/NoteTypeChip.tsx: фон surface, радиус 16,
+    граница border, внутренние отступы 12, минимальная высота 148; заголовок variant="subtitle"
+    в две строки, превью variant="caption" tone="muted" в три строки, отступ между ними 4,
+    мета-строка прижата к низу (чип слева, formatNoteDate(note.updatedAt) справа,
+    variant="hint"), под мета-строкой отдельной строкой прежние подписи синхронизации (конфликт,
+    не сохранено); меню — иконка 20 в области нажатия 40 в правом верхнем углу с резервом 40
+    справа, только в обычном списке; карточка целиком нажимается и открывает заметку, а нажатие
+    при конфликте по-прежнему открывает лист конфликта. Если заголовка нет, карточка показывает
+    существующий плейсхолдер «тип и дата», а не пустую строку.
+
+    Источники данных карточки — те же, что у строки сегодня, новых чтений не появляется: title и
+    preview из useNoteContentPrefetch (prefetch.titles и prefetch.previews), contentState из
+    prefetch.contentStateFor, sync из useNoteSyncStates, onPress из resolveRowPress. Меню
+    по-прежнему собирает страница: DeleteNoteButton и RestoreNoteButton с appearance="menu" и
+    прежними testID NOTE_DELETE_TEST_ID, NOTE_RESTORE_TEST_ID, NOTE_PURGE_TEST_ID, а карточка
+    отдаёт только слот 40×40 в правом верхнем углу. Бейдж типа сегодня это Badge с testID
+    note-row-type и подписью formatNoteType(note.type): чип сохраняет эту подпись, а старый
+    testID либо остаётся, либо заменяется явно с правкой теста — молча терять нельзя.
+
+    Чип: в списке папки — тип заметки из formatNoteType (TEXT — заливка accent с текстом
+    on-accent, CHECKLIST — нейтральная заливка с текстом или контуром success), в корзине
+    остаётся прежний бейдж папки. Только семантические токены из
+    src/shared/ui/tokens/tokens.generated.ts (источник tokens/tokens.json, генерация
+    npm run tokens:gen): сырых hex и новых оттенков нет, контраст текста на чипе проверить на
+    4.5:1 в обеих темах, и если пара не проходит — менять заливку или контур, а не добавлять
+    цвет; текст чипа в одну строку с многоточием, ширина не больше половины карточки.
+
+    Корзина остаётся построчной: NoteListRow.tsx, её бейджи папки и срок удаления не
+    переделываются, сетка и меню только для обычного списка. Скелетоны идут в той же сетке,
+    догрузка добавляет скелетоны туда же; пустое состояние и ошибка занимают область контента
+    под шапкой без карточек и меню; на 320 dp две колонки без горизонтального скролла и без
+    обрезки, длинные заголовки обрезаются, высота ряда не прыгает.
+
+    Стражи: src/test/__tests__/notesListBoundary.test.ts (контракт testID, запрет импортов
+    shared/lib и движков в pages и widgets), src/test/__tests__/epic*Boundaries.test.ts (списки
+    расширять, правила не ослаблять). Прежние testID notes-list, notes-trash-list, note-delete,
+    note-restore, note-purge, notes-trash-open не теряются без явной замены и правки теста.
+- id: "3"
+  title: "Композиция открытой заметки и кнопка даты в нижней панели"
+  description: >-
+    Собирает открытую заметку по page-layouts.md: шапка, мета-строка «чип + дата», крупный
+    заголовок display, тело и закреплённая нижняя панель, где кнопка даты стоит последней и
+    открывает расписание, — CAP-4 и CAP-5. Ровно один вход в расписание на состояние (дата в
+    шапке, когда панели нет), кнопки AI Edit нет нигде, а панель и мост сохраняют поведение из
+    SPEC.md.
+  spec_checkpoint: false
+  done_checkpoint: false
+  invoke_dev_with: >-
+    Гейты: npm run typecheck, npm run lint, npm run steiger, npm run test — все зелёные, любой
+    красный гейт останавливает стори. Рабочее дерево чистое (WIP закоммичен отдельно): не откатывать и не
+    переформатировать ранее закоммиченные правки (src/shared/ui/text/Text.tsx,
+    src/pages/workspaces/ui/WorkspacesPage.tsx, src/pages/workspaces/ui/WorkspaceRowItem.tsx,
+    package.json, scripts/dev-android.mjs — сверять через git status), в коммит только файлы этой
+    стори. Не менять нижний таббар (src/widgets/app-tab-bar/**,
+    app/providers/AppTabBarHost.tsx), маршруты и Stack в app/_layout.tsx, документную модель и
+    контентный протокол моста (схема документа, апдейты и чанки), экран расписания. Контракт —
+    _bmad-output/specs/spec-notes-pages-redesign/SPEC.md вместе с header-contract.md и
+    page-layouts.md; подписи только из src/shared/config/copy.ts.
+
+    NoteViewPage.tsx: шапка из src/shared/ui/page-header стоит вне прокрутки; внутри ScrollView
+    мета-строка «чип + дата» над заголовком (чип — NoteTypeChip из стори 2, дата — существующая
+    formatNoteDate по updated_at строки notes, нового поля нет), заголовок роль display на 2–3
+    строки, тело variant="body" с промежутком 12 и нижним запасом; заголовок прокручивается
+    вместе с контентом и в шапке не закрепляется, тело доходит до конца и не уходит под таббар.
+    Строку notes (updated_at и workspace_id) отдаёт
+    entities/note — тот же путь чтения строки проекции, второй источник и новый тип данных не
+    вводятся. Роль display — новый вариант shared/ui/text/Text.tsx на существующем масштабе
+    (KIT_TYPE и variants), без новых размеров и без правки остальных ролей; правка Text.tsx в
+    рабочем дереве чужая — сначала посмотреть git diff и сохранить её.
+
+    Ровно один вход в расписание на состояние по таблице в page-layouts.md: загрузка, ошибка,
+    недоступность, TEXT read-only и CHECKLIST — кнопка даты в правой зоне шапки; TEXT с
+    редактором — только восьмая кнопка в нижней панели. Кнопка даты только открывает
+    существующий маршрут NOTE_SCHEDULE_ROUTE, экран расписания и правила повторений не
+    меняются; AI Edit не появляется ни на одном экране.
+
+    Панель: editor-web/src/toolbar.ts — восьмой ключ date после reset в EDITOR_TOOLBAR_KEYS и
+    EDITOR_FORMAT_TEST_IDS (testID editor-format-date), он не переключатель (в EDITOR_TOGGLE_KEYS
+    его нет) и не пишет в документ; editor-web/index.html — стили панели из переменных
+    --editor-* (высота 56, фон surface, верхняя граница border, радиус 16, внешние отступы 12,
+    иконки 20, область нажатия не меньше 40), панель остаётся вне #editor, единственного
+    скроллера страницы, и не перекрывает текст. Нажатие даты уходит в нативную сторону
+    существующим мостом: src/widgets/editor-host/ui/EditorHost.tsx (onMessage) отдаёт событие
+    пропсом onOpenSchedule, страница делает router.push(NOTE_SCHEDULE_ROUTE); контентный
+    протокол (апдейты и чанки) и схема документа не меняются, второго вида сообщений для
+    документа не появляется.
+
+    После правок editor-web обязательно npm run editor:build — иначе
+    assets/editor/editor-web.bundle.ts отстанет и страж прочитает старый ассет. Стражи
+    src/test/editor/toolbar.test.ts (ровно 8 ключей и их порядок, список переключателей без
+    даты), src/test/editor/formatPanel.test.ts (порядок заголовок → текст → панель, панель вне
+    #editor, кнопка даты в шаблоне и в собранном ассете) и src/test/editor/boundaries.test.ts
+    расширять явно, а не ослаблять. Состояния CAP-6 в этой стори: предел документа, полоска
+    read-only, конфликт, недоступность и ошибка остаются на месте, шапка и панель не прячут их и
+    не заменяют баннером.
+- id: "4"
+  title: "Раскатка общей шапки на остальные экраны приложения"
+  description: >-
+    Раскатывает общую шапку на области, календарь, настройки области, расписание и приглашение,
+    удаляя прежние верхние строки и переводя старые testID «назад» на page-header-back — CAP-1 и
+    CAP-2 целиком. Финальная сверка состояний и testID закрывает CAP-6 по всем экранам; таббар,
+    маршруты и расписание не меняются, как требует SPEC.md.
+  spec_checkpoint: false
+  done_checkpoint: false
+  invoke_dev_with: >-
+    Гейты: npm run typecheck, npm run lint, npm run steiger, npm run test — все зелёные, любой
+    красный гейт останавливает стори. Рабочее дерево чистое (WIP закоммичен отдельно): не откатывать и не
+    переформатировать ранее закоммиченные правки (src/shared/ui/text/Text.tsx,
+    src/pages/workspaces/ui/WorkspacesPage.tsx, src/pages/workspaces/ui/WorkspaceRowItem.tsx,
+    package.json, scripts/dev-android.mjs — сверять через git status), в коммит только файлы этой
+    стори. Не менять нижний таббар (src/widgets/app-tab-bar/**,
+    app/providers/AppTabBarHost.tsx), документную модель и контентный протокол моста, экран
+    расписания и правила повторений. app/_layout.tsx трогать не нужно: headerShown: false уже
+    стоит, Stack.Protected и состав маршрутов прежние, новых экранов эта стори не добавляет.
+    Контракт — _bmad-output/specs/spec-notes-pages-redesign/SPEC.md вместе с header-contract.md
+    (таблица экранов) и page-layouts.md; подписи только из src/shared/config/copy.ts.
+
+    Экраны: src/pages/workspaces/ui/WorkspacesPage.tsx — title COPY.workspaces.title, «+» в
+    правой зоне, кнопки «назад» нет (корень); src/pages/calendar — title COPY.calendar.title,
+    «назад» с fallback в области; src/pages/workspace-settings/ui/WorkspaceSettingsPage.tsx —
+    title это имя папки, subtitle COPY.notes.workspaceSettings, «назад» с fallback в области,
+    самодельный заголовок и текущий router.back уходят; src/pages/note-schedule/ui/
+    NoteSchedulePage.tsx — title COPY.schedule.screen.title, ряд «back + Schedule» удаляется,
+    «назад» ведёт в заметку, прежний back-testID переезжает на page-header-back с явной правкой
+    теста; src/pages/invitation-accept/ui/InvitationAcceptPage.tsx — title страницы, ряд
+    «back + заголовок» удаляется, «назад» с fallback в области. Второй шапки и второго «назад»
+    после стори нет ни на одном экране, системный возврат не отключается и не подменяется.
+
+    WorkspacesPage.tsx содержит ранее закоммиченные правки (WIP-коммит): перед началом
+    прочитать файл и его историю, сохранить правки и встроить шапку поверх, ничего не откатывая;
+    если изменения несовместимы — остановиться и вернуться с вопросом, а не переписывать файл.
+
+    Финальная сверка CAP-6: пройти все экраны и состояния (загрузка, пусто, ошибка,
+    недоступность, read-only, корзина, чек-лист, конфликт, офлайн-баннер, повтор,
+    восстановление, удаление навсегда) и убедиться, что ни один прежний testID не пропал без
+    явной замены и ни одно действие не потеряно. Статические стражи src/test/__tests__/
+    (invitationBoundary, occurrenceBoundary, workspaceSettingsBoundary, workspaceBoundary,
+    notesListBoundary, englishCopyBoundary) обновлять явно под новые id, не ослабляя правил.
+    Приёмка — Success signal из SPEC.md целиком на устройстве или эмуляторе, включая системный
+    возврат Android.
