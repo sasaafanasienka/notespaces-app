@@ -6,6 +6,7 @@ import type { NoteSyncState } from '../useNoteSyncState';
 import {
   NOTE_ROW_CONTENT_NOTICES,
   NOTE_ROW_SYNC_NOTICES,
+  formatNoteCard,
   formatNoteContentNotice,
   formatNoteDate,
   formatNoteDateFallback,
@@ -16,6 +17,7 @@ import {
   formatNoteType,
   resolveNoteListContentState,
   resolveNoteRowContentState,
+  resolveNoteTypeChipTone,
 } from '../noteRowFormat';
 
 /**
@@ -458,5 +460,102 @@ describe('formatNoteSyncNotice (E6-S6, AC7)', () => {
     );
     expect(NOTE_ROW_SYNC_NOTICES.conflict.text.trim()).not.toBe('');
     expect(NOTE_ROW_SYNC_NOTICES.unsaved.text.trim()).not.toBe('');
+  });
+});
+
+/*
+ * Карточка сетки (CAP-3; `page-layouts.md`, «Список заметок»).
+ *
+ * Проверяется то, что видит пользователь: заголовок не пустой, начало текста не
+ * повторяет заголовок, обе пометки на месте, дата отформатирована, а чип типа
+ * получает тон, который проходит контраст.
+ */
+describe('formatNoteCard (CAP-3)', () => {
+  it('uses the downloaded title and shows the body as a preview', () => {
+    const view = formatNoteCard({
+      note: makeNote(),
+      title: 'План',
+      preview: 'Первая строка текста',
+      contentState: 'loaded',
+    });
+
+    expect(view.title).toBe('План');
+    expect(view.preview).toBe('Первая строка текста');
+    expect(view.notice).toBeNull();
+    expect(view.date).toBe(formatNoteDate('2026-01-01T00:00:00.000Z'));
+  });
+
+  it('falls back to the existing "type and date" placeholder instead of an empty line', () => {
+    for (const title of [null, undefined, '', '   ']) {
+      const view = formatNoteCard({
+        note: makeNote({ type: 'CHECKLIST' }),
+        title,
+        preview: '',
+        contentState: 'missing',
+      });
+
+      expect(view.title, JSON.stringify(title)).toBe(
+        formatNotePlaceholder(makeNote({ type: 'CHECKLIST' })),
+      );
+      expect(view.title).not.toBe('');
+      expect(view.title).toContain(formatNoteType('CHECKLIST'));
+    }
+  });
+
+  it('promotes the body to the title and does not repeat it as a preview', () => {
+    const view = formatNoteCard({
+      note: makeNote(),
+      title: '   ',
+      preview: '  Первая строка текста  ',
+      contentState: 'missing',
+    });
+
+    expect(view.title).toBe('Первая строка текста');
+    expect(view.preview).toBeNull();
+    // Контент прочитан (текст есть) — пометки «не загружен» быть не может.
+    expect(view.notice).toBeNull();
+  });
+
+  it('keeps the content notice when the body is not downloaded yet', () => {
+    const view = formatNoteCard({
+      note: makeNote(),
+      title: null,
+      preview: '',
+      contentState: 'unavailable',
+    });
+
+    expect(view.notice).toBe(NOTE_ROW_CONTENT_NOTICES.unavailable);
+    expect(view.notice?.testID).toBe('note-row-content-unavailable');
+  });
+
+  it('carries the sync notice separately from the content notice', () => {
+    const view = formatNoteCard({
+      note: makeNote({ title: 'План' }),
+      contentState: 'loaded',
+      sync: {
+        kind: 'conflict',
+        entityId: 'note-1',
+        commandId: 'cmd-1',
+        type: 'DELETE_NOTE',
+        conflict: { entityId: 'note-1', currentVersion: 3, fields: [] },
+        resolution: { resolvable: true },
+      },
+    });
+
+    expect(view.notice).toBeNull();
+    expect(view.syncNotice?.testID).toBe(NOTE_ROW_SYNC_NOTICES.conflict.testID);
+    expect(view.syncNotice?.text).toBe(COPY.notes.conflict);
+  });
+});
+
+describe('resolveNoteTypeChipTone (CAP-3, «Чипы»)', () => {
+  it('gives TEXT the accent fill and CHECKLIST the neutral one', () => {
+    expect(resolveNoteTypeChipTone('TEXT')).toBe('accent');
+    expect(resolveNoteTypeChipTone('CHECKLIST')).toBe('success-outline');
+    expect(resolveNoteTypeChipTone('TEXT')).not.toBe(resolveNoteTypeChipTone('CHECKLIST'));
+  });
+
+  it('does not disguise an unknown type as one of the two known kinds', () => {
+    expect(resolveNoteTypeChipTone('UNSUPPORTED')).toBe('neutral');
   });
 });

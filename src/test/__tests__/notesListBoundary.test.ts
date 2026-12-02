@@ -21,6 +21,18 @@ const PROJECT_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const SOURCE_EXTENSIONS = ['.ts', '.tsx'];
 const NOTES_LIST_PAGE = join(PROJECT_ROOT, 'src', 'pages', 'notes-list', 'ui', 'NotesListPage.tsx');
 const PAGE_HEADER = join(PROJECT_ROOT, 'src', 'shared', 'ui', 'page-header', 'PageHeader.tsx');
+const NOTE_CARD = join(PROJECT_ROOT, 'src', 'entities', 'note', 'ui', 'NoteCard.tsx');
+const NOTE_CARD_SKELETON = join(
+  PROJECT_ROOT,
+  'src',
+  'entities',
+  'note',
+  'ui',
+  'NoteCardSkeleton.tsx',
+);
+const NOTE_TYPE_CHIP = join(PROJECT_ROOT, 'src', 'entities', 'note', 'ui', 'NoteTypeChip.tsx');
+const NOTE_LIST_ROW = join(PROJECT_ROOT, 'src', 'entities', 'note', 'ui', 'NoteListRow.tsx');
+const NOTE_SLICE_BARREL = join(PROJECT_ROOT, 'src', 'entities', 'note', 'index.ts');
 const APP_TAB_BAR_HOST = join(PROJECT_ROOT, 'app', 'providers', 'AppTabBarHost.tsx');
 const SYNC_NOTES = join(PROJECT_ROOT, 'src', 'shared', 'lib', 'sync', 'notes.ts');
 const CREATE_NOTE = join(PROJECT_ROOT, 'src', 'features', 'create-note');
@@ -196,5 +208,214 @@ describe('действия и движок без таймеров и логир
 
     expect(source).not.toContain('snapshot/snapshotRepository');
     expect(source).not.toContain('from \'../content/snapshot');
+  });
+});
+
+/*
+ * Сетка карточек (CAP-3; `page-layouts.md`, «Список заметок»).
+ *
+ * Рендерера в стеке нет, поэтому контракт раскладки проверяется по исходникам:
+ * сетка всегда двухколоночная в обычном списке, карточка несёт заголовок,
+ * превью, чип и дату, меню стоит в слоте 40×40, а корзина остаётся построчной.
+ * Комментарии не вырезаются намеренно: образцы классов и чисел — это и есть
+ * проверяемый контракт, и они живут в коде, а не в прозе.
+ */
+describe('сетка карточек в списке заметок (CAP-3)', () => {
+  it('страница включает сетку из двух колонок без masonry и с прежним низом', () => {
+    const page = read(NOTES_LIST_PAGE);
+
+    for (const needle of [
+      'const NOTES_GRID_COLUMNS = 2;',
+      'const NOTES_GRID_GAP = 12;',
+      'const NOTES_GRID_TOP_PADDING = 12;',
+      'const NOTES_GRID_CONTENT_PADDING_X = 16 - NOTES_GRID_GAP / 2;',
+      'numColumns={inTrash ? 1 : NOTES_GRID_COLUMNS}',
+      'masonry={false}',
+      'contentContainerStyle={listContentStyle}',
+      'paddingTop: NOTES_GRID_TOP_PADDING',
+      'paddingHorizontal: NOTES_GRID_CONTENT_PADDING_X',
+      'paddingBottom: scrollBottomPad',
+    ]) {
+      expect(page, needle).toContain(needle);
+    }
+
+    // Промежуток 12 собран отступами: 6 у обёртки элемента и 10 у контента дают
+    // на экране 12 между колонками и 16 по краям.
+    expect(page.split('className="flex-auto px-1.5 pb-3"')).toHaveLength(3);
+  });
+
+  it('список берёт карточку и карточный скелетон только из публичного API среза', () => {
+    const page = read(NOTES_LIST_PAGE);
+    const specifiers = importsOf(page);
+
+    expect(specifiers).toContain('@/entities/note');
+    expect(
+      specifiers.filter((specifier) => specifier.startsWith('@/entities/note/')),
+    ).toEqual([]);
+
+    for (const needle of ['<NoteCard', '<NoteCardSkeleton', '<NoteListRow']) {
+      expect(page, needle).toContain(needle);
+    }
+
+    // Сетка и карточка — только обычный список: строка корзины остаётся прежней.
+    expect(page).toContain('if (mode === \'list\')');
+    expect(page).toContain('<NoteListRowSkeleton bordered={bordered} />');
+  });
+
+  it('срез отдаёт карточку, скелетон и чип наружу', () => {
+    const barrel = read(NOTE_SLICE_BARREL);
+
+    for (const needle of [
+      "export { NoteCard } from './ui/NoteCard';",
+      "export { NoteCardSkeleton } from './ui/NoteCardSkeleton';",
+      "export { NoteTypeChip } from './ui/NoteTypeChip';",
+      "export { NoteListRow } from './ui/NoteListRow';",
+    ]) {
+      expect(barrel, needle).toContain(needle);
+    }
+  });
+
+  it('карточка держит форму из page-layouts.md и контракт testID', () => {
+    const card = read(NOTE_CARD);
+
+    for (const needle of [
+      'rounded-2xl border border-border bg-surface p-3 min-h-[148px]',
+      'variant="subtitle" numberOfLines={2}',
+      'variant="caption" tone="muted" numberOfLines={3}',
+      'variant="hint" tone="muted"',
+      'NoteTypeChip',
+      'formatNoteCard',
+      'note-row-type',
+      'note-card',
+      'note-row-menu-',
+    ]) {
+      expect(card, needle).toContain(needle);
+    }
+
+    // Меню — иконка 20 в слоте 40 с резервом 40 справа под заголовок.
+    expect(card).toContain('h-10 w-10');
+    expect(card).toContain('iconSize={20}');
+    expect(card).toContain('pr-10');
+
+    // Поток оптимистичного удаления сохранён: карточка принимает `exiting` и
+    // зовёт `onExitComplete` после анимации.
+    expect(card).toContain('exiting');
+    expect(card).toContain('onExitComplete');
+    expect(card).toContain('runOnJS(finishExit)');
+
+    // Пометки строки переехали в карточку вместе со своими `testID`: без этих
+    // проверок удаление двух `<Text>` оставило бы все стражи зелёными.
+    expect(card).toContain('testID={view.notice.testID}');
+    expect(card).toContain('testID={view.syncNotice.testID}');
+
+    // Карточка целиком нажимается: без обработчика разметка статична, и тап
+    // перестал бы открывать заметку.
+    expect(card).toContain('onPress === undefined ? undefined : () => onPress(note.id)');
+    expect(card).toContain('accessibilityRole="button"');
+    expect(read(NOTES_LIST_PAGE)).toContain('onPress={openNote}');
+  });
+
+  it('чип рисует тип семантическими токенами и не выходит за половину карточки', () => {
+    const chip = read(NOTE_TYPE_CHIP);
+
+    for (const needle of [
+      'max-w-[50%]',
+      'numberOfLines={1}',
+      'bg-accent',
+      "accent: 'on-accent'",
+      'border border-success bg-surface',
+      'border border-border bg-surface',
+      'formatNoteType(type)',
+    ]) {
+      expect(chip, needle).toContain(needle);
+    }
+
+    // Зелёный — контур, а не буквы: пара success/surface не проходит 4.5:1.
+    expect(chip).not.toContain("'success-outline': 'on-accent'");
+    expect(chip).toContain("'success-outline': 'default'");
+  });
+
+  it('скелетон повторяет размер карточки и остаётся в той же сетке', () => {
+    const skeleton = read(NOTE_CARD_SKELETON);
+
+    expect(skeleton).toContain('rounded-2xl border border-border bg-surface p-3 min-h-[148px]');
+    expect(skeleton).toContain('note-card-skeleton');
+  });
+
+  it('страница сохраняет прежние testID и прежний поток удаления', () => {
+    const page = read(NOTES_LIST_PAGE);
+
+    for (const testID of [
+      'notes-list',
+      'notes-trash-list',
+      'note-delete',
+      'note-restore',
+      'note-purge',
+    ]) {
+      expect(page, testID).toContain(testID);
+    }
+
+    for (const needle of [
+      'beginDeleteExit(noteId)',
+      "finalizeDeleteExit(noteId, 'anim')",
+      "finalizeDeleteExit(noteId, 'delete')",
+      'cancelDeleteExit(noteId)',
+      'resolveRowPress',
+      'onEndReached={hasMore ? handleEndReached : null}',
+      'onViewableItemsChanged={handleViewableItemsChanged}',
+      'useNoteContentPrefetch',
+      'useNoteSyncStates',
+      // Хвост догрузки: без этой передачи `loadMore` показал бы пустоту вместо
+      // скелетонов, а модельный тест хвоста остался бы зелёным.
+      'loadMoreSkeletonCount: LOAD_MORE_SKELETON_COUNT',
+    ]) {
+      expect(page, needle).toContain(needle);
+    }
+  });
+
+  it('строка корзины не переделана: её бейдж и срок удаления на месте', () => {
+    const row = read(NOTE_LIST_ROW);
+
+    for (const needle of [
+      'note-row-type',
+      'workspaceBadge',
+      'metaCaption',
+      'onExitComplete',
+      'EXIT_COLLAPSE_MS',
+    ]) {
+      expect(row, needle).toContain(needle);
+    }
+  });
+
+  it('карточка стоит только в ветке обычного списка, а не в корзине', () => {
+    const page = read(NOTES_LIST_PAGE);
+    const start = page.indexOf("if (mode === 'list')");
+    const end = page.indexOf('const trashView', start);
+
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+
+    const listBranch = page.slice(start, end);
+    const trashBranch = page.slice(end);
+
+    expect(listBranch).toContain('<NoteCard');
+    expect(listBranch).not.toContain('<NoteListRow');
+    expect(trashBranch).toContain('<NoteListRow');
+    expect(trashBranch).not.toContain('<NoteCard');
+
+    // Пустое состояние и ошибка рисуются без карточек и меню: у них своя ветка
+    // и свой `testID`, а карточка живёт только в списке с данными.
+    expect(page).toContain('<NotesListEmpty />');
+    expect(page).toContain('notes-list-error');
+  });
+
+  it('слот меню не рисуется без меню и исчезает вместе с карточкой', () => {
+    const card = read(NOTE_CARD);
+    const page = read(NOTES_LIST_PAGE);
+
+    expect(card).toContain('menuWithDismiss === undefined || exiting ? null :');
+    expect(card).toContain('menuWithDismiss === undefined ? null :');
+    // Черновик меню не получает: удаляемого у него ещё нет.
+    expect(page).toContain('item.draft ? undefined :');
   });
 });

@@ -9,6 +9,8 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { LayoutAnimation, Platform, UIManager } from 'react-native';
 
 import {
+  NoteCard,
+  NoteCardSkeleton,
   NoteListRow,
   NoteListRowSkeleton,
   NOTES_PAGE_SIZE,
@@ -101,10 +103,33 @@ import { NotesListError } from './NotesListError';
  * `Notes`/`Trash`, имя папки подзаголовком, справа статус синхронизации и
  * настройки папки. Самодельной верхней строки у экрана больше нет, а правило
  * «история или fallback» для «назад» живёт в `usePageBack`, а не здесь.
+ *
+ * Контент списка — сетка из двух колонок карточек (`NoteCard`, CAP-3): заголовок,
+ * превью, чип типа и дата. Корзина остаётся построчной (`NoteListRow`), а слой
+ * данных, пагинация, префетч, видимость строк и оптимистичное удаление не
+ * изменились: страница по-прежнему только передаёт карточке те же данные, что
+ * раньше отдавала строке.
  */
 
 /** Сколько скелетонов висит в хвосте, пока читается следующая страница. */
 const LOAD_MORE_SKELETON_COUNT = 3;
+
+/**
+ * Сетка карточек (CAP-3; `page-layouts.md`, «Список заметок»).
+ *
+ * `FlashList` не умеет промежуток между колонками, поэтому раскладка собрана
+ * отступами: у обёртки элемента — половина промежутка по бокам (`px-1.5`, 6), у
+ * контента — остаток до 16 (`16 − 6 = 10`). На экране это ровно 16 по краям и 12
+ * между колонками. Промежуток между рядами даёт нижний отступ обёртки (12),
+ * верхний отступ списка — 12.
+ *
+ * `numColumns` — 2 в обычном списке и 1 в корзине: корзина остаётся построчной
+ * (`NoteListRow`), сетка и карточный слот меню — только для папки.
+ */
+const NOTES_GRID_COLUMNS = 2;
+const NOTES_GRID_GAP = 12;
+const NOTES_GRID_TOP_PADDING = 12;
+const NOTES_GRID_CONTENT_PADDING_X = 16 - NOTES_GRID_GAP / 2;
 
 if (
   Platform.OS === 'android' &&
@@ -609,15 +634,68 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
       const bordered = index < items.length - 1;
 
       if (item.kind === 'skeleton') {
-        return <NoteListRowSkeleton bordered={bordered} />;
+        // Скелетоны идут в той же сетке, что и карточки: заглушка не должна
+        // менять раскладку в момент, когда данные пришли.
+        return mode === 'list' ? (
+          <Box className="flex-auto px-1.5 pb-3">
+            <NoteCardSkeleton />
+          </Box>
+        ) : (
+          <NoteListRowSkeleton bordered={bordered} />
+        );
       }
 
       // В корзине строка не открывается: удалённая заметка не редактируется, а
       // единственные действия — «Восстановить» и явная очистка (AD-46). Нажатие
       // увело бы в редактор и в сокет, которого у `TOMBSTONED` быть не должно.
       const noteId = item.note.id;
-      const trashView =
-        mode === 'trash' ? trashItemView(item.note, formatNoteDate) : null;
+      const syncState = states.states.get(noteId);
+
+      /*
+       * Обычный список — карточка сетки (CAP-3). Источники те же, что были у
+       * строки: заголовок и превью из prefetch, состояние контента из prefetch,
+       * снимок синхронизации из `entities/note`, нажатие из `openNote`. Меню
+       * по-прежнему собирает страница, а карточка отдаёт только слот 40×40.
+       */
+      if (mode === 'list') {
+        return (
+          <Box className="flex-auto px-1.5 pb-3">
+            <NoteCard
+              note={item.note}
+              title={prefetch.titles.get(noteId)}
+              preview={prefetch.previews.get(noteId)}
+              contentState={prefetch.contentStateFor(item.note)}
+              sync={syncState}
+              onPress={openNote}
+              exiting={exitingIds.has(noteId)}
+              onExitComplete={() => {
+                finalizeDeleteExit(noteId, 'anim');
+              }}
+              menu={
+                item.draft ? undefined : (
+                  <DeleteNoteButton
+                    noteId={noteId}
+                    baseVersion={item.note.version}
+                    onWillDelete={() => {
+                      beginDeleteExit(noteId);
+                    }}
+                    onChanged={() => {
+                      finalizeDeleteExit(noteId, 'delete');
+                    }}
+                    onFailed={() => {
+                      cancelDeleteExit(noteId);
+                    }}
+                    testID={NOTE_DELETE_TEST_ID}
+                    appearance="menu"
+                  />
+                )
+              }
+            />
+          </Box>
+        );
+      }
+
+      const trashView = trashItemView(item.note, formatNoteDate);
       const trashMeta =
         trashView?.purgeDaysLeft === null || trashView?.purgeDaysLeft === undefined
           ? null
@@ -629,9 +707,9 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
           title={prefetch.titles.get(noteId)}
           preview={prefetch.previews.get(noteId)}
           contentState={prefetch.contentStateFor(item.note)}
-          sync={mode === 'trash' ? undefined : states.states.get(noteId)}
-          onPress={mode === 'trash' ? undefined : openNote}
-          hideSync={mode === 'trash'}
+          sync={undefined}
+          onPress={undefined}
+          hideSync
           metaCaption={trashMeta}
           workspaceBadge={resolveNoteRowBadge({
             mode,
@@ -644,23 +722,7 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
             finalizeDeleteExit(noteId, 'anim');
           }}
           menu={
-            mode === 'list' && !item.draft ? (
-              <DeleteNoteButton
-                noteId={noteId}
-                baseVersion={item.note.version}
-                onWillDelete={() => {
-                  beginDeleteExit(noteId);
-                }}
-                onChanged={() => {
-                  finalizeDeleteExit(noteId, 'delete');
-                }}
-                onFailed={() => {
-                  cancelDeleteExit(noteId);
-                }}
-                testID={NOTE_DELETE_TEST_ID}
-                appearance="menu"
-              />
-            ) : trashView === null ? undefined : (
+            trashView === null ? undefined : (
               <RestoreNoteButton
                 view={trashView}
                 onChanged={bumpLocalRevision}
@@ -759,6 +821,33 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
   const scrollBottomPad = useAppScrollPaddingBottom();
 
   /**
+   * Режим экрана — до разметки: от него зависит и сетка, и нижний отступ.
+   *
+   * Корзина остаётся построчной (CAP-3, «Корзина остаётся построчной»): у неё
+   * одна колонка, свой `NoteListRow` и своя мета-строка со сроком удаления.
+   */
+  const inTrash = mode === 'trash';
+
+  /**
+   * Отступы контента списка (`page-layouts.md`).
+   *
+   * Обычный список — сетка: верхний 12, по бокам «16 минус половина промежутка»
+   * (10), снизу прежний `useAppScrollPaddingBottom`. Корзина остаётся
+   * edge-to-edge: боковой inset даёт `ListRow` внутри строки.
+   */
+  const listContentStyle = useMemo(
+    () =>
+      inTrash
+        ? { paddingBottom: scrollBottomPad }
+        : {
+            paddingTop: NOTES_GRID_TOP_PADDING,
+            paddingHorizontal: NOTES_GRID_CONTENT_PADDING_X,
+            paddingBottom: scrollBottomPad,
+          },
+    [inTrash, scrollBottomPad],
+  );
+
+  /**
    * «Назад» списка (CAP-2): история, а без неё — корень приложения.
    *
    * Родитель места — список областей: заметки живут только внутри папки, и
@@ -771,7 +860,6 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
     return null;
   }
 
-  const inTrash = mode === 'trash';
   const folderSettingsId = folder?.id ?? null;
 
   /**
@@ -874,11 +962,18 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
             renderItem={renderItem}
             keyExtractor={keyExtractor}
             getItemType={getItemType}
+            /*
+              Сетка карточек (CAP-3): две колонки в обычном списке, одна в
+              корзине. `masonry` не включается — все карточки ряда одной высоты,
+              её выравнивает сама сетка по самой высокой карточке.
+            */
+            numColumns={inTrash ? 1 : NOTES_GRID_COLUMNS}
+            masonry={false}
             onEndReached={hasMore ? handleEndReached : null}
             onEndReachedThreshold={0.5}
             onViewableItemsChanged={handleViewableItemsChanged}
             viewabilityConfig={VIEWABILITY_CONFIG}
-            contentContainerStyle={{ paddingBottom: scrollBottomPad }}
+            contentContainerStyle={listContentStyle}
             ListFooterComponent={footer}
             extraData={{
               previews: prefetch.previews,

@@ -15,6 +15,13 @@ const PAIRS: Array<[foreground: string, background: string]> = [
   ['text', 'bg'],
   ['text-muted', 'surface'],
   ['on-accent', 'accent'],
+  /*
+   * Текст на карточке и на нейтральном чипе (CAP-3): заголовок карточки лежит на
+   * `surface`, а подпись чипа `CHECKLIST` — на нейтральной заливке `surface`.
+   * Пара `success`/`surface` сюда не входит намеренно: 3.92:1 в светлой теме и
+   * 3.52:1 в тёмной ниже порога, поэтому чип рисует зелёным контур, а не буквы.
+   */
+  ['text', 'surface'],
 ];
 
 const PRIMITIVE_REF = /^([a-z][a-z-]*)-(\d{2,3})(?:-(\d{1,3}))?$/;

@@ -188,6 +188,41 @@ describe('resolveNotesListScreen — ключевые сценарии AC3', () 
     ]);
   });
 
+  it('resolveNotesListFlashItems: догрузка добавляет скелетоны в тот же список', () => {
+    const row = {
+      id: '01JNOTEFLASH00000000000002',
+      workspaceId: 'ws',
+      type: 'TEXT',
+      lifecycle: 'READY',
+      noteGeneration: 1,
+      version: 1,
+      updatedAt: '2026-11-19T00:00:00.000Z',
+      title: null,
+    } as NoteProjection;
+
+    const loading = resolveNotesListFlashItems({
+      screenKind: 'list',
+      skeletonCount: 0,
+      holdForLocalHydrate: false,
+      mode: 'list',
+      drafts: [],
+      rows: [row],
+      loadingMore: true,
+      loadMoreSkeletonCount: 3,
+    });
+
+    // Прочитанное остаётся на месте, хвост — скелетоны: сетка не схлопывается и
+    // карточки не «прыгают» в момент догрузки.
+    expect(loading[0]).toEqual({ kind: 'note', id: row.id, note: row, draft: false });
+    expect(loading).toHaveLength(4);
+    expect(loading.slice(1).every((item) => item.kind === 'skeleton')).toBe(true);
+    expect(loading.slice(1).map((item) => item.id)).toEqual([
+      'more-skeleton-1',
+      'more-skeleton-2',
+      'more-skeleton-3',
+    ]);
+  });
+
   it('shows the loading state while the workspace is still resolving', () => {
     const screen = screenOf({ workspaceStatus: 'resolving', listStatus: 'ready' });
 

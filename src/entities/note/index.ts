@@ -56,18 +56,23 @@ export {
   HIDDEN_NOTE_ROW_BADGE,
   NOTE_ROW_CONTENT_NOTICES,
   NOTE_ROW_SYNC_NOTICES,
+  formatNoteCard,
   formatNoteContentNotice,
   formatNoteDate,
   formatNoteRow,
   formatNoteSyncNotice,
   resolveNoteRowContentState,
+  resolveNoteTypeChipTone,
 } from './model/noteRowFormat';
 export type {
+  FormatNoteCardInput,
+  NoteCardView,
   NoteRowContentNotice,
   NoteRowContentState,
   NoteRowSyncNotice,
   NoteRowView,
   NoteRowWorkspaceBadge,
+  NoteTypeChipTone,
   ResolveNoteRowContentStateInput,
 } from './model/noteRowFormat';
 /*
@@ -122,6 +127,18 @@ export type {
 export { NoteListRow } from './ui/NoteListRow';
 export type { NoteListRowProps } from './ui/NoteListRow';
 export { NoteListRowSkeleton } from './ui/NoteListRowSkeleton';
+/*
+ * Карточка сетки списка (CAP-3). Публичный API отдаёт три модуля: саму карточку,
+ * её скелетон и чип типа. Страница собирает меню и данные, карточка рисует
+ * готовый вид — решение «что в первой строке» живёт в `formatNoteCard`, а не в
+ * разметке (AD-52).
+ */
+export { NoteCard } from './ui/NoteCard';
+export type { NoteCardProps } from './ui/NoteCard';
+export { NoteCardSkeleton } from './ui/NoteCardSkeleton';
+export type { NoteCardSkeletonProps } from './ui/NoteCardSkeleton';
+export { NoteTypeChip } from './ui/NoteTypeChip';
+export type { NoteTypeChipProps } from './ui/NoteTypeChip';
 export type { NoteProjection } from './model/types';
 
 /*

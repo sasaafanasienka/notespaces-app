@@ -301,6 +301,95 @@ export function formatNoteRow(
 }
 
 /**
+ * Вид карточки сетки: заголовок, превью, пометки, дата (CAP-3, `page-layouts.md`).
+ *
+ * Отдельная функция, а не ветвления в разметке: рендерера в закреплённом стеке
+ * нет, поэтому «что в первой строке», «есть ли превью», «какая пометка» и
+ * «какая дата» обязаны проверяться без экрана. Решения те же, что у строки
+ * списка (`formatNoteRow`), но с одним отличием: превью не повторяет заголовок.
+ * Если заголовка нет, его место занимает первая строка текста, и показывать её
+ * второй раз под собой — дубль на карточке, а не «начало текста».
+ */
+export interface NoteCardView {
+  /** Первая строка: заголовок, начало текста или плейсхолдер; не пустая. */
+  readonly title: string;
+  /** Начало текста под заголовком; `null` — показывать нечего. */
+  readonly preview: string | null;
+  /** Пометка «контент не загружен»; `null` — контент прочитан. */
+  readonly notice: NoteRowContentNotice | null;
+  /** Пометка синхронизации: конфликт, «не сохранено» или `null`. */
+  readonly syncNotice: NoteRowSyncNotice | null;
+  /** Дата изменения: `formatNoteDate(updated_at)`, всегда непустая. */
+  readonly date: string;
+}
+
+/** Вход карточки: те же источники, что у строки списка (AC2). */
+export interface FormatNoteCardInput {
+  /** Строка проекции: тип, `updated_at` и запасной `title`. */
+  readonly note: Pick<NoteProjection, 'title' | 'type' | 'updatedAt'>;
+  /** Заголовок из контентного окна; `undefined` — окно его не знает. */
+  readonly title?: string | null;
+  /** Начало текста из контентного окна; `undefined` — превью ещё нет. */
+  readonly preview?: string;
+  /** Состояние контента строки (AC2). */
+  readonly contentState: NoteRowContentState;
+  /** Публичный снимок синхронизации (E6-S6, AC7). */
+  readonly sync?: EntitySyncState | null;
+}
+
+/**
+ * Собирает вид карточки: заголовок по правилам AD-47, превью, обе пометки и дату.
+ *
+ * Порядок заголовка — часть контракта (AD-47): заголовок из окна → строка
+ * `notes.title` → начало текста → плейсхолдер «тип и дата». Пустой строки не
+ * бывает ни на одном входе, включая `title: '   '` и неизвестный тип.
+ */
+export function formatNoteCard(input: FormatNoteCardInput): NoteCardView {
+  const effectiveTitle = input.title === undefined ? input.note.title : input.title;
+  const noteTitle = effectiveTitle?.trim() ?? '';
+  const body = input.preview?.trim() ?? '';
+  const title =
+    noteTitle !== ''
+      ? noteTitle
+      : body !== ''
+        ? body
+        : formatNotePlaceholder(input.note);
+
+  return {
+    title,
+    // Заголовок уже показывает начало текста — второй раз его не повторяем.
+    preview: noteTitle !== '' && body !== '' ? body : null,
+    notice: body === '' ? formatNoteContentNotice(input.contentState) : null,
+    syncNotice: formatNoteSyncNotice(input.sync ?? null),
+    date: formatNoteDate(input.note.updatedAt),
+  };
+}
+
+/**
+ * Тон чипа типа в карточке (CAP-3, `page-layouts.md`).
+ *
+ * Значения — роли цвета, а не классы: решение принимает модель, разметка только
+ * переводит роль в семантические токены. `accent` — акцентная заливка с текстом
+ * `on-accent`; `success-outline` — нейтральная заливка с контуром `success`;
+ * `neutral` — запасной вид для типа, которого сборка не знает (AD-38): чип не
+ * притворяется ни текстовой заметкой, ни чек-листом.
+ */
+export type NoteTypeChipTone = 'accent' | 'success-outline' | 'neutral';
+
+/** Решает тон чипа по типу заметки; неизвестный тип не выдаёт себя за известный. */
+export function resolveNoteTypeChipTone(type: NoteTypeValue): NoteTypeChipTone {
+  if (type === 'TEXT') {
+    return 'accent';
+  }
+
+  if (type === 'CHECKLIST') {
+    return 'success-outline';
+  }
+
+  return 'neutral';
+}
+
+/**
  * Входы разрешения состояния строки (E3H-S2, AC1).
  *
  * Заголовок сюда не входит. `notes.title` пишет контентный слой с дебаунсом и
