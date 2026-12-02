@@ -114,7 +114,9 @@ export function WorkspaceRowItem({
 					accessibilityState={{ disabled: !canOpen }}
 				>
 					<Box gap="xs">
-						<Text variant="subtitle">{row.name}</Text>
+						<Text variant="subtitle" weight="medium">
+							{row.name}
+						</Text>
 
 						{membersText === null ? null : (
 							<Text

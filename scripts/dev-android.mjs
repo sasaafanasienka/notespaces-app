@@ -1,21 +1,22 @@
 #!/usr/bin/env node
 /**
- * Локальный Android-дев: Metro + adb reverse + cold start debug-APK.
+ * Локальный Android-дев.
  *
- *   npm run dev:android:emu   — только эмулятор (`emulator-*`)
- *   npm run dev:android:usb   — всё, что не `emulator-*` (USB; также
- *                               `adb connect`/Wi‑Fi, если так подключено)
+ * Ежедневно (Metro + reverse + cold start, нужен уже стоящий debug-APK):
+ *   npm run dev:android:emu
+ *   npm run dev:android:usb
  *
- * Предпосылки (скрипт их не делает):
- * - целевое устройство уже в `adb devices` (AVD не поднимаем);
- * - debug-APK уже установлен (`npx expo run:android --device <serial> --port 8475`
- *   после нативных зависимостей).
+ * Один раз / после нативных зависимостей (сборка+установка debug-APK):
+ *   npm run android:install:emu
+ *   npm run android:install:usb
+ *
+ * Предпосылки daily: устройство уже в `adb devices` (AVD не поднимаем).
  *
  * Порты. 8081 на этой машине в reserved-диапазоне Windows → Metro по умолчанию
- * 8475 (`EXPO_PORT`). Debug-APK всё равно ходит на localhost:8081, поэтому
- * всегда `adb reverse tcp:8081 tcp:$PORT`. `EXPO_CLEAR=1` — сброс кэша Metro.
+ * 8475 (`EXPO_PORT`). Debug-APK ходит на localhost:8081 → всегда
+ * `adb reverse tcp:8081 tcp:$PORT`. `EXPO_CLEAR=1` — сброс кэша Metro.
  */
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -25,15 +26,24 @@ const PORT = process.env.EXPO_PORT ?? '8475';
 const CLEAR = process.env.EXPO_CLEAR === '1';
 
 const TARGETS = new Set(['emu', 'usb']);
-const target = (process.argv[2] ?? '').trim().toLowerCase();
 
-if (!TARGETS.has(target)) {
+const printHelp = () => {
   console.error(
-    '`dev:android` больше не угадывает устройство — выбери цель:\n'
-      + '  npm run dev:android:emu   # serial emulator-*\n'
-      + '  npm run dev:android:usb   # не emulator-* (USB / adb connect)\n'
+    'Команды:\n'
+      + '  npm run dev:android:emu      # Metro + cold start на эмуляторе\n'
+      + '  npm run dev:android:usb      # Metro + cold start на USB/adb-connect\n'
+      + '  npm run android:install:emu  # expo run:android → debug APK на эмулятор\n'
+      + '  npm run android:install:usb  # то же на телефон\n'
       + 'Опционально: ANDROID_SERIAL=<serial> EXPO_PORT=8475 EXPO_CLEAR=1',
   );
+};
+
+const args = process.argv.slice(2).map((a) => a.trim().toLowerCase());
+const mode = args[0] === 'install' ? 'install' : 'dev';
+const target = mode === 'install' ? args[1] : args[0];
+
+if (!TARGETS.has(target ?? '')) {
+  printHelp();
   process.exit(1);
 }
 
@@ -47,13 +57,13 @@ const adb =
     (candidate) => candidate === 'adb' || existsSync(candidate),
   ) ?? 'adb';
 
-const adbRun = (args, options = {}) => {
+const adbRun = (argsList, options = {}) => {
   try {
-    return execFileSync(adb, args, { encoding: 'utf8', ...options }).trim();
+    return execFileSync(adb, argsList, { encoding: 'utf8', ...options }).trim();
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     console.error(
-      `adb ${args.join(' ')} упал.\n`
+      `adb ${argsList.join(' ')} упал.\n`
         + `adb=${adb}\n`
         + `ANDROID_HOME/SDK: ${sdkRoot}\n`
         + detail,
@@ -88,6 +98,12 @@ const isInstalled = (serial) =>
   adbLines(adbRun(['-s', serial, 'shell', 'pm', 'list', 'packages'])).includes(
     `package:${APP_ID}`,
   );
+
+/** Release APK без DEBUGGABLE никогда не грузит Metro — только вшитый бандл. */
+const isDebuggable = (serial) => {
+  const dump = adbRun(['-s', serial, 'shell', 'dumpsys', 'package', APP_ID]);
+  return /\bDEBUGGABLE\b/.test(dump);
+};
 
 const pickSerial = () => {
   const rows = listDeviceRows();
@@ -131,7 +147,9 @@ const pickSerial = () => {
     console.error(
       `Для «${target}» несколько устройств: ${matching.join(', ')}\n`
         + `adb devices:\n${formatDeviceRows(rows)}\n`
-        + `Задай одно: ANDROID_SERIAL=<serial> npm run dev:android:${target}`,
+        + `Задай одно: ANDROID_SERIAL=<serial> npm run ${
+          mode === 'install' ? `android:install:${target}` : `dev:android:${target}`
+        }`,
     );
     process.exit(1);
   }
@@ -157,7 +175,28 @@ const waitForMetro = async (timeoutMs) => {
   return false;
 };
 
+const requireDebuggable = (serial) => {
+  if (!isInstalled(serial)) {
+    console.error(
+      `${APP_ID} не установлен на ${serial}.\n`
+        + `Поставь debug: npm run android:install:${target}`,
+    );
+    process.exit(1);
+  }
+  if (!isDebuggable(serial)) {
+    console.error(
+      `На ${serial} стоит НЕ debug-APK (нет DEBUGGABLE) — это release со вшитым JS.\n`
+        + `Metro/Fast Refresh на нём физически не работают.\n`
+        + `Поставь debug одной командой:\n`
+        + `  npm run android:install:${target}`,
+    );
+    process.exit(1);
+  }
+};
+
 const forwardAndLaunch = (serial) => {
+  requireDebuggable(serial);
+
   // Debug APK после `expo run:android` по умолчанию лезет на 8081; Metro у нас
   // на PORT (часто 8475). Проброс 8081→PORT обязателен.
   adbRun(['-s', serial, 'reverse', `tcp:${PORT}`, `tcp:${PORT}`]);
@@ -170,14 +209,6 @@ const forwardAndLaunch = (serial) => {
       + ` — ok (${serial})`,
   );
 
-  if (!isInstalled(serial)) {
-    console.error(
-      `\n${APP_ID} не установлен на ${serial}.\n`
-        + `Один раз: npx expo run:android --device ${serial} --port ${PORT}`,
-    );
-    process.exit(1);
-  }
-
   // Без force-stop `am start` только поднимает старый task — JS остаётся
   // от прошлого бандла, Fast Refresh молчит, правки «не видны».
   adbRun(['-s', serial, 'shell', 'am', 'force-stop', APP_ID]);
@@ -187,8 +218,30 @@ const forwardAndLaunch = (serial) => {
   );
 };
 
+const runInstall = (serial) => {
+  console.log(
+    `Собираю и ставлю debug-APK на ${serial} (expo run:android --port ${PORT})…`,
+  );
+  const result = spawnSync(
+    'npx',
+    ['expo', 'run:android', '--device', serial, '--port', PORT],
+    { stdio: 'inherit', shell: true },
+  );
+  if (result.status !== 0) {
+    process.exit(result.status ?? 1);
+  }
+  console.log(
+    `Debug установлен на ${serial}. Дальше ежедневно: npm run dev:android:${target}`,
+  );
+};
+
 const serial = pickSerial();
 console.log(`Цель «${target}» → ${serial}`);
+
+if (mode === 'install') {
+  runInstall(serial);
+  process.exit(0);
+}
 
 if (await metroUp()) {
   console.log(`Metro уже на ${PORT}.`);

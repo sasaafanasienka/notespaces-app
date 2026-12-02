@@ -27,8 +27,8 @@ const text = tv({
 	base: "leading-tight",
 	variants: {
 		variant: {
-			title: "",
-			subtitle: "",
+			title: "tracking-[0.5px] font-medium",
+			subtitle: "tracking-[0.3px]",
 			body: "",
 			caption: "",
 			hint: "",
