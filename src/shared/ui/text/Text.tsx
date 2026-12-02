@@ -13,6 +13,7 @@ import { tv, type VariantProps } from "tailwind-variants";
  * `--color-foreground` кита.
  */
 const KIT_TYPE = {
+	display: "h1",
 	title: "h2",
 	subtitle: "h4",
 	body: "body",
@@ -27,6 +28,7 @@ const text = tv({
 	base: "leading-tight",
 	variants: {
 		variant: {
+			display: "",
 			title: "tracking-[0.5px] font-medium",
 			subtitle: "tracking-[0.3px]",
 			body: "",

@@ -14,6 +14,9 @@
  * `italic`, `underline`, `line-through`) — а цвета и размеры остаются из
  * семантических токенов родителя (AD-53). Произвольных значений и `StyleSheet`
  * здесь нет.
+ *
+ * Промежуток между абзацами — `gap="md"` (12): `page-layouts.md` задаёт именно
+ * 12, а не прежние 8, иначе тело читалось бы плотнее контракта.
  */
 
 import { Text as NativeText } from 'react-native';
@@ -51,7 +54,7 @@ export function NoteBody({ blocks }: NoteBodyProps) {
   }
 
   return (
-    <Box gap="sm" testID="note-body">
+    <Box gap="md" testID="note-body">
       {blocks.map((block, index) => (
         <Text
           key={`block-${index}`}

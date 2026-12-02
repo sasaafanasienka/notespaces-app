@@ -21,6 +21,11 @@
  * Своей точки входа у сида (`./seed`) нет в этом файле намеренно: dev-сид —
  * не часть production-поверхности хранилища, его подключает только маршрут
  * `/dev-seed` (см. `seed/index.ts`).
+ *
+ * `toNoteTypeValue` выходит наружу вместе с проекцией: это тот же маппинг, что
+ * уже построил `NoteProjection.type` (незнакомое значение — `UNSUPPORTED`, AD-38),
+ * и экрану, у которого тип пришёл строкой из снимка сессии, нельзя заводить
+ * второй список `TEXT`/`CHECKLIST`.
  */
 
 export { forgetRejectedAppDatabase, openAppDatabase } from './db/openDatabase';
@@ -75,6 +80,7 @@ export {
   type WorkspaceDirectoryRecord,
   type WorkspaceDirectoryRow,
 } from './repositories/workspacesRepository';
+export { toNoteTypeValue } from './repositories/noteMapping';
 export {
   UNSUPPORTED,
   type CountNotesOptions,

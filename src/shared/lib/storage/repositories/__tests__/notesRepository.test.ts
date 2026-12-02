@@ -792,6 +792,13 @@ describe('storage public API', () => {
     // Стори 2 календаря добавила второго: `listCalendarScheduleTargets` — цели
     // автодогрузки дат окна. Его потребитель тот же срез, а `toCalendarScheduleTarget`
     // так же остаётся внутренним переводом строки.
+    // Переписано в стори 3 редизайна страниц заметок: наружу вышел
+    // `toNoteTypeValue` — тот самый перевод `type` строки `notes` в значение
+    // проекции, которым уже подписана `NoteProjection.type` (AD-38: незнакомое
+    // значение остаётся `UNSUPPORTED`). Его потребитель один — `entities/note`
+    // переиздаёт функцию экрану заметки, у которого `noteType` пришёл строкой из
+    // снимка сессии: второй список `TEXT`/`CHECKLIST` в разметке был бы вторым
+    // источником правды. Функция вызывается, «на будущее» здесь ничего нет.
     expect(Object.keys(storageApi).sort()).toEqual([
       'SchemaNewerThanAppError',
       'UNSUPPORTED',
@@ -823,6 +830,7 @@ describe('storage public API', () => {
       'readScheduleByNote',
       'replaceWorkspaceDirectory',
       'toDirectoryInputs',
+      'toNoteTypeValue',
       'upsertMany',
       'upsertOccurrence',
       'upsertProjectionNote',

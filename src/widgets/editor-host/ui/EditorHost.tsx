@@ -28,6 +28,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { ComponentType, ReactNode, Ref } from 'react';
 import { WebView as NativeWebView, type WebViewProps } from 'react-native-webview';
 
+import { parseEditorUiMessage } from '@/shared/config';
 import { Box, tokens, useThemeScheme } from '@/shared/ui';
 
 import { createEditorHost, type EditorHostBridge } from '../model/editorHost';
@@ -54,6 +55,15 @@ export interface EditorHostProps {
   readonly html: string;
   /** Нативный read-only текст, если WebView не поднялся (UX-DR4). */
   readonly fallback: ReactNode;
+  /**
+   * Жест «открыть расписание» из панели редактора (CAP-5).
+   *
+   * Панель живёт внутри WebView, а маршрут — нативный: кнопка даты отправляет
+   * UI-сообщение моста, виджет перехватывает его до контентного разбора и
+   * отдаёт странице готовым колбэком. Ни документ, ни конверт апдейтов от этого
+   * не меняются.
+   */
+  readonly onOpenSchedule?: () => void;
   /** `testID` контейнера; WebView получает `<testID>-webview`. */
   readonly testID?: string;
 }
@@ -78,6 +88,7 @@ export function EditorHost({
   bridge,
   html,
   fallback,
+  onOpenSchedule,
   testID = 'note-view-editor',
 }: EditorHostProps) {
   const webView = useRef<NativeWebView>(null);
@@ -153,7 +164,23 @@ export function EditorHost({
         originWhitelist={['*']}
         injectedJavaScriptBeforeContentLoaded={controller.injectedJavaScript()}
         onMessage={(event) => {
-          controller.handleMessage(event.nativeEvent.data);
+          const raw = event.nativeEvent.data;
+          /*
+            UI-сообщение разбирается до контентного моста: у него другой конверт
+            (два поля вместо трёх), и сессия моста отвергла бы его как
+            `MALFORMED`, а счётчик отказов вырос бы на каждом нажатии даты.
+            Незнакомое действие не выдаётся за известное (AD-38): оно просто не
+            доходит до страницы, а не роняет обработчик.
+          */
+          const action = parseEditorUiMessage(raw);
+
+          if (action !== null) {
+            if (action === 'open-schedule') onOpenSchedule?.();
+
+            return;
+          }
+
+          controller.handleMessage(raw);
         }}
         onError={() => {
           controller.handleFailure();

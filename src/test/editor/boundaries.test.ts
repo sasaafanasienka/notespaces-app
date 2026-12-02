@@ -6,6 +6,12 @@
  * `react-native-webview` — предмет E4-S2, поэтому его отсутствие в этой стори
  * тоже проверяется тестом, а не обещанием. Панель и шаблон не содержат сырых hex
  * и `StyleSheet` (AD-53), зависимостей сверх AR13 нет.
+ *
+ * С CAP-5 здесь же граница моста: кнопка даты не пишет в документ, а уходит
+ * отдельным UI-сообщением. Поэтому проверяется, что контентный конверт не
+ * расширен (`EDITOR_BRIDGE_MESSAGE_TYPES` — те же четыре типа, без `editor-ui`),
+ * UI-действие объявлено своим закрытым списком, а собранный ассет содержит и
+ * действие, и его кодировщик.
  */
 
 import { readdirSync, readFileSync } from 'node:fs';
@@ -13,6 +19,15 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
+
+import { EDITOR_WEB_BUNDLE_HTML } from '../../../assets/editor/editor-web.bundle';
+import {
+  EDITOR_BRIDGE_MESSAGE_TYPES,
+  EDITOR_UI_ACTIONS,
+  EDITOR_UI_MESSAGE_TYPE,
+  encodeEditorUiMessage,
+  parseEditorUiMessage,
+} from '../../shared/config/editor';
 
 const PROJECT_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const HEX_COLOR = /#[0-9a-fA-F]{3,8}\b/g;
@@ -110,6 +125,71 @@ describe('границы слоёв', () => {
     expect(html).not.toMatch(/<script\b[^>]*\bsrc=/i);
     expect(html).not.toMatch(/<link\b/i);
     expect(html).not.toMatch(/https?:\/\//i);
+  });
+});
+
+describe('граница моста: дата — жест, а не контент (CAP-5)', () => {
+  it('не расширяет контентный конверт: те же четыре типа, без editor-ui', () => {
+    expect([...EDITOR_BRIDGE_MESSAGE_TYPES]).toEqual(['ready', 'document', 'update', 'end']);
+    expect([...EDITOR_BRIDGE_MESSAGE_TYPES]).not.toContain('editor-ui');
+    expect(EDITOR_UI_MESSAGE_TYPE).toBe('editor-ui');
+    expect([...EDITOR_UI_ACTIONS]).toEqual(['open-schedule']);
+  });
+
+  it('UI-сообщение — ровно два поля, без версии и base64', () => {
+    const encoded = encodeEditorUiMessage('open-schedule');
+    const parsed = JSON.parse(encoded) as Record<string, unknown>;
+
+    expect(Object.keys(parsed).sort()).toEqual(['action', 'type']);
+    expect(parsed.type).toBe(EDITOR_UI_MESSAGE_TYPE);
+    expect(parsed.action).toBe('open-schedule');
+    // Контентный конверт этим сообщением не притворяется: у него нет ни `v`,
+    // ни `b64`, поэтому сессия моста не увидит «похожее» сообщение.
+    expect(parsed.v).toBeUndefined();
+    expect(parsed.b64).toBeUndefined();
+  });
+
+  it('разбор UI-сообщения не выдаёт незнакомое за известное (AD-38)', () => {
+    expect(parseEditorUiMessage(encodeEditorUiMessage('open-schedule'))).toBe('open-schedule');
+    // Порядок полей и пробелы — детали JSON, а не протокола.
+    expect(parseEditorUiMessage('{"action":"open-schedule","type":"editor-ui"}')).toBe(
+      'open-schedule',
+    );
+    expect(parseEditorUiMessage('{ "type" : "editor-ui", "action" : "open-schedule" }')).toBe(
+      'open-schedule',
+    );
+    expect(parseEditorUiMessage('{"type":"editor-ui","action":"delete-note"}')).toBeNull();
+    expect(parseEditorUiMessage('{"type":"editor-ui"}')).toBeNull();
+    expect(parseEditorUiMessage('{"type":"editor-ui","action":"open-schedule","v":1}')).toBeNull();
+    expect(parseEditorUiMessage('{"v":1,"type":"ready","b64":""}')).toBeNull();
+    expect(parseEditorUiMessage('{"type":"ready","b64":"editor-ui"}')).toBeNull();
+    expect(parseEditorUiMessage(42)).toBeNull();
+    expect(parseEditorUiMessage('не json')).toBeNull();
+  });
+
+  it('панель отправляет жест, а не транзакцию документа', () => {
+    const toolbar = read(join(PROJECT_ROOT, 'editor-web', 'src', 'toolbar.ts'));
+    const main = read(join(PROJECT_ROOT, 'editor-web', 'src', 'main.ts'));
+
+    // Ветка даты есть ровно одна, и она зовёт действие, а не `dispatch`.
+    expect(toolbar).toContain("item.key === 'date'");
+    expect(toolbar).toContain('openSchedule');
+    expect(toolbar).toContain('CALENDAR_ICON');
+    // Кодировщик один — из `shared/config/editor`: второго литерала протокола
+    // в бандле нет.
+    expect(main).toContain('encodeEditorUiMessage');
+    expect(main).toContain("encodeEditorUiMessage('open-schedule')");
+    expect(main).toContain('postToNative');
+  });
+
+  it('UI-действие и его кодировщик уехали в собранный ассет', () => {
+    expect(EDITOR_WEB_BUNDLE_HTML).toContain('editor-ui');
+    expect(EDITOR_WEB_BUNDLE_HTML).toContain('open-schedule');
+    // Контентные типы в ассете прежние: второго вида сообщений для документа
+    // не появилось.
+    for (const type of EDITOR_BRIDGE_MESSAGE_TYPES) {
+      expect(EDITOR_WEB_BUNDLE_HTML).toContain(`"${type}"`);
+    }
   });
 });
 

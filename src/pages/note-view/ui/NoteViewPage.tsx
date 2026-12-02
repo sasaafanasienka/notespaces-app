@@ -28,8 +28,12 @@ import {
   NoteBody,
   NoteConnectionBadge,
   NoteTitle,
+  NoteTypeChip,
+  formatNoteDate,
+  toNoteTypeValue,
   useChecklistEditor,
   useOpenNote,
+  type NoteTypeChipProps,
 } from '@/entities/note';
 import { sessionAuth, useSession } from '@/entities/session';
 import { resolveChecklistAuthority } from '@/entities/occurrence';
@@ -250,6 +254,39 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
 
   const goBack = usePageBack({ fallback: backFallback });
 
+  /**
+   * Единственный вход в расписание (CAP-4, CAP-5; `page-layouts.md`).
+   *
+   * Кнопка даты есть ровно там, где есть панель форматирования: панель — часть
+   * редактора, а редактор существует только при разрешённой правке. Во всех
+   * остальных состояниях (загрузка, ошибка, недоступность, read-only, чек-лист)
+   * та же кнопка стоит в шапке. Маршрут только открывается: экран расписания и
+   * правила повторений не меняются.
+   */
+  const openSchedule = (): void => {
+    router.push({
+      pathname: NOTE_SCHEDULE_ROUTE,
+      params: { noteId },
+    });
+  };
+
+  /**
+   * Есть ли нижняя панель с действиями.
+   *
+   * Условие обязано совпадать с веткой разметки ниже, иначе на экране окажется
+   * либо два входа в расписание, либо ни одного. Ветка разметки проверяет то же
+   * самое (`note.editor === null || !note.editable`) и не переписывается: её
+   * ждёт страж read-only.
+   */
+  const hasEditor = view.kind === 'content' && note.editor !== null && note.editable;
+
+  /**
+   * Тип для чипа: снимок сессии отдаёт `noteType` строкой, а чип принимает
+   * значение проекции. Маппинг — существующий `toNoteTypeValue` (незнакомое
+   * значение не превращается в `TEXT`, AD-38), второго списка типов нет.
+   */
+  const noteTypeValue = toNoteTypeValue(note.noteType);
+
   if (view.kind === 'sign-in') {
     return null;
   }
@@ -259,9 +296,9 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
       {/*
         Шапка вне прокрутки (CAP-1): заголовок заметки живёт в контенте и
         прокручивается вместе с ним, поэтому шапка несёт только «назад» и
-        правые действия — статус соединения (без роли кнопки) и существующий
-        вход в расписание. Самодельная верхняя строка «`Schedule` + статус»
-        уходит: её содержимое становится правой зоной шапки.
+        правые действия — статус соединения (без роли кнопки) и дату, пока
+        нижней панели нет. Дата в шапке и дата в панели одновременно не видны:
+        ровно один вход в расписание на состояние (CAP-5, `page-layouts.md`).
       */}
       <PageHeader
         onBack={goBack}
@@ -272,25 +309,23 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
               label={view.connectionLabel}
               testID={view.connectionTestID}
             />
-            {/*
-              Переход на расписание (E7-S5, AC6; CAP-5). Кнопка есть у открытой
-              заметки, а не у списка: расписание принадлежит заметке, и вернуться
-              из него нужно штатным `back`. Маршрут вложенный
-              (`/note/<id>/schedule`), поэтому существующий `note/[noteId]` не
-              меняется и глубокие ссылки не вводятся.
-            */}
-            <ActionIcon
-              icon="calendar-outline"
-              label={COPY.noteView.openScheduleA11y}
-              onPress={() => {
-                router.push({
-                  pathname: NOTE_SCHEDULE_ROUTE,
-                  params: { noteId },
-                });
-              }}
-              iconSize={24}
-              testID="note-schedule-open"
-            />
+            {hasEditor ? null : (
+              /*
+                Переход на расписание (E7-S5, AC6; CAP-5). Пока панели нет —
+                загрузка, ошибка, недоступность, read-only, чек-лист — кнопка
+                живёт здесь: расписание принадлежит заметке, а вернуться из него
+                нужно штатным `back`. Маршрут вложенный (`/note/<id>/schedule`),
+                поэтому существующий `note/[noteId]` не меняется и глубокие
+                ссылки не вводятся.
+              */
+              <ActionIcon
+                icon="calendar-outline"
+                label={COPY.noteView.openScheduleA11y}
+                onPress={openSchedule}
+                iconSize={24}
+                testID="note-schedule-open"
+              />
+            )}
           </>
         }
       />
@@ -344,6 +379,12 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
                     }
               }
             />
+            {/*
+              Мета-строка «чип + дата» — над заголовком и до пунктов (CAP-4,
+              `page-layouts.md`). У чек-листа она та же: тип и дата принадлежат
+              заметке, а не виду её тела.
+            */}
+            <NoteMetaRow type={noteTypeValue} updatedAt={note.updatedAt} />
             {view.showTitle ? <NoteTitle title={note.title} /> : null}
             <ChecklistEditor
               state={checklist.state}
@@ -437,6 +478,12 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
                 documentLimitText={view.documentLimitText}
                 readOnlyText={view.readOnlyText}
               />
+              {/*
+                Мета-строка «чип + дата» над заголовком (CAP-4): тип заметки и
+                дата изменения из уже прочитанной строки `notes`, нового поля и
+                второго источника нет.
+              */}
+              <NoteMetaRow type={noteTypeValue} updatedAt={note.updatedAt} />
               {view.showTitle ? <NoteTitle title={note.title} /> : null}
               <NoteBody blocks={note.blocks} />
               {/*
@@ -479,6 +526,12 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
               когда WebView не поднялся (UX-DR4): там без него заголовка нет вовсе.
             */}
             {/*
+              Мета-строка остаётся нативной и стоит над `EditorBottomPadded`:
+              чип и дата приходят из снимка сессии, а не из документа, поэтому
+              внутрь WebView им нельзя (CAP-4, `page-layouts.md`).
+            */}
+            <NoteMetaRow type={noteTypeValue} updatedAt={note.updatedAt} />
+            {/*
               Запас под плавающую нижнюю навигацию и клавиатуру (CAP-2, CAP-3).
               Панель форматирования теперь закреплена внутри страницы у нижнего
               края области редактирования, поэтому край этот должен быть выше
@@ -494,6 +547,7 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
                     <NoteBody blocks={note.blocks} />
                   </>
                 }
+                onOpenSchedule={openSchedule}
                 testID="note-view-editor"
               />
             </EditorBottomPadded>
@@ -579,5 +633,52 @@ function NoteViewStripes({
         </Box>
       )}
     </>
+  );
+}
+
+/**
+ * Мета-строка открытой заметки: чип типа слева, дата изменения справа (CAP-4).
+ *
+ * Почему компонент, а не три копии разметки. Строка нужна всем трём видам
+ * контента — чек-листу, нативному read-only `TEXT` и редактору — и порядок в
+ * ней («чип, потом дата», дата одной строкой с многоточием) — часть контракта
+ * `page-layouts.md`. Копия означала бы второй `testID` и вторую дату, которые
+ * пользователь увидел бы дважды.
+ *
+ * Почему дата может отсутствовать. У черновика строки `notes` ещё нет, и
+ * `updatedAt` равен `null`: дата неизвестна, и пустая строка вместо неё была бы
+ * дырой в вёрстке. Чип при этом остаётся — тип заметки известен всегда.
+ *
+ * Объявлен после страницы намеренно: страж композиции проверяет, что мета-строка
+ * стоит в разметке **над** заголовком и над редактором.
+ */
+function NoteMetaRow({
+  type,
+  updatedAt,
+}: {
+  readonly type: NoteTypeChipProps['type'];
+  readonly updatedAt: string | null;
+}) {
+  return (
+    <Box
+      className="flex-row"
+      align="center"
+      justify="between"
+      gap="sm"
+      testID="note-view-meta"
+    >
+      <NoteTypeChip type={type} testID="note-view-type" />
+      {updatedAt === null ? null : (
+        <Text
+          variant="hint"
+          tone="muted"
+          numberOfLines={1}
+          className="shrink"
+          testID="note-view-date"
+        >
+          {formatNoteDate(updatedAt)}
+        </Text>
+      )}
+    </Box>
   );
 }

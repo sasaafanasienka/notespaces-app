@@ -259,3 +259,10 @@ export type { NoteTitleProps } from './ui/NoteTitle';
  * состояния AC5 — часть публичного контракта экрана.
  */
 export type { RealtimeConnectionStatus } from '@/shared/lib/realtime';
+/*
+ * Тип значения `type` из строки `notes` — маппинг движка, который срез
+ * переиздаёт по той же причине, что и `RealtimeConnectionStatus`: странице
+ * нельзя импортировать `shared/lib`, а чип типа получает значение проекции.
+ * Второго списка `TEXT`/`CHECKLIST` в разметке не появляется (AD-38).
+ */
+export { toNoteTypeValue } from '@/shared/lib/storage';

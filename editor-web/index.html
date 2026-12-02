@@ -55,6 +55,11 @@
         color: var(--editor-text);
       }
 
+      /*
+        Заголовок заметки — ранг `display` приложения: тот же шаг шрифтового
+        масштаба, что у `h1` кита (2.25rem), а не новый размер. Поле рисует сам
+        редактор, поэтому ранг задаётся стилем страницы, а не схемой документа.
+      */
       .editor-title {
         box-sizing: border-box;
         width: 100%;
@@ -64,7 +69,7 @@
         background: var(--editor-bg);
         color: var(--editor-text);
         font: inherit;
-        font-size: 1.375rem;
+        font-size: 2.25rem;
         font-weight: 600;
         outline: none;
       }
@@ -87,33 +92,68 @@
         отделяет её от плавающей нижней навигации и от клавиатуры, даёт нативная
         сторона (см. `EditorBottomPadded`): страница не знает ни высоты бара, ни
         того, открыта ли клавиатура.
+
+        Геометрия — из `page-layouts.md`: высота 56, фон `surface`, верхняя
+        граница `border`, радиус 16, внешние отступы 12. Фон и граница берутся
+        из переменных палитры темы, а не задаются здесь.
       */
       .editor-toolbar-host {
+        box-sizing: border-box;
         flex: 0 0 auto;
-        border-block: 1px solid var(--editor-border);
-        border-top-left-radius: 0.75rem;
-        border-top-right-radius: 0.75rem;
+        height: 3.5rem;
+        margin: 0.75rem;
+        border-top: 1px solid var(--editor-border);
+        border-radius: 1rem;
         background: var(--editor-surface);
       }
 
+      /*
+        Восемь действий в одну строку на минимальной ширине.
+
+        Переносить нельзя (`nowrap`), а площадь области нажатия задаётся
+        высотой: `min-height` 40 сохраняется у каждой кнопки, а ширину делят
+        `flex`-элементы с `min-width: 0`. Кнопка даты — фиксированные 40×40 и
+        прижата вправо внешним отступом группы.
+      */
       .editor-toolbar {
         display: flex;
-        flex-wrap: wrap;
+        flex-wrap: nowrap;
+        align-items: center;
         gap: 0.25rem;
-        padding: 0.375rem 0.75rem;
+        height: 100%;
+        padding: 0 0.25rem;
       }
 
       .editor-toolbar__button {
-        min-width: 2.25rem;
-        min-height: 2.25rem;
-        padding: 0 0.5rem;
+        display: inline-flex;
+        flex: 1 1 0;
+        align-items: center;
+        justify-content: center;
+        box-sizing: border-box;
+        min-width: 0;
+        min-height: 2.5rem;
+        padding: 0 0.125rem;
         border: 1px solid var(--editor-border);
         border-radius: 0.5rem;
         background: var(--editor-bg);
         color: var(--editor-text);
         font: inherit;
+        font-size: 0.875rem;
         font-weight: 600;
         line-height: 1;
+        overflow: hidden;
+        white-space: nowrap;
+      }
+
+      .editor-toolbar__button--icon {
+        flex: 0 0 2.5rem;
+        margin-left: 0.5rem;
+      }
+
+      .editor-toolbar__button--icon svg {
+        display: block;
+        width: 1.25rem;
+        height: 1.25rem;
       }
 
       .editor-toolbar__button[aria-pressed='true'] {

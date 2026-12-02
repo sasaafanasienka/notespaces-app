@@ -24,7 +24,13 @@ export {
   EDITOR_BRIDGE_VERSION,
   EDITOR_MIRROR_CLIENT_ID_GLOBAL,
   EDITOR_MIRROR_ORIGIN,
+  EDITOR_UI_ACTIONS,
+  EDITOR_UI_MESSAGE_TYPE,
+  encodeEditorUiMessage,
+  parseEditorUiMessage,
   type EditorBridgeMessageType,
+  type EditorUiAction,
+  type EditorUiMessage,
 } from './editor';
 export {
   API_ORIGIN,

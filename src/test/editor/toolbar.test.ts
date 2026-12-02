@@ -6,10 +6,11 @@
  * Дом-часть (`mountToolbar`) в тестах не поднимается — WebView не эмулируется
  * (NFR2), а факт наличия панели в бандле проверяет скан ассета.
  *
- * Семь кнопок — не шесть: сброс добавлен к составу UX-DR1 как действие, а не как
- * новый вид форматирования. Поэтому ожидания состава и `testID` расширены, а
- * проверки поведения не ослаблены: каждая кнопка по-прежнему либо переключает
- * один mark/уровень, либо снимает стили, и ничего больше.
+ * Восемь кнопок — не семь: к составу UX-DR1 и сбросу добавлена кнопка даты
+ * (CAP-5), которая не пишет в документ. Поэтому ожидания состава и `testID`
+ * расширены, а проверки поведения не ослаблены: семь кнопок по-прежнему либо
+ * переключают один mark/уровень, либо снимают стили, а восьмая — не формат
+ * вовсе: у неё нет ни активного состояния, ни транзакции.
  */
 
 import { EditorState, TextSelection } from 'prosemirror-state';
@@ -49,7 +50,7 @@ function paragraph(text: string, marks: string[] = []): ReturnType<typeof editor
 }
 
 describe('testID и активное состояние', () => {
-  it('содержит ровно семь testID: шесть форматов и сброс', () => {
+  it('содержит ровно восемь testID: шесть форматов, сброс и дату', () => {
     expect(Object.values(EDITOR_FORMAT_TEST_IDS)).toEqual([
       'editor-format-h1',
       'editor-format-h2',
@@ -58,6 +59,7 @@ describe('testID и активное состояние', () => {
       'editor-format-underline',
       'editor-format-strike',
       'editor-format-reset',
+      'editor-format-date',
     ]);
     expect([...EDITOR_TOOLBAR_KEYS]).toEqual([
       'h1',
@@ -67,18 +69,19 @@ describe('testID и активное состояние', () => {
       'underline',
       'strike',
       'reset',
+      'date',
     ]);
   });
 
   it('в пустом документе все элементы неактивны', () => {
     const items = toolbarItems(emptyState());
 
-    expect(items).toHaveLength(7);
+    expect(items).toHaveLength(8);
     expect(items.every((item) => !item.active)).toBe(true);
     expect(items.map((item) => item.testId)).toEqual(Object.values(EDITOR_FORMAT_TEST_IDS));
   });
 
-  it('переключатели отмечены, сброс — действие, а не переключатель', () => {
+  it('переключатели отмечены, сброс и дата — действия, а не переключатели', () => {
     const items = toolbarItems(emptyState());
 
     expect(items.filter((item) => item.toggle).map((item) => item.key)).toEqual([
@@ -86,12 +89,29 @@ describe('testID и активное состояние', () => {
     ]);
     // Два списка ключей не должны разъезжаться: новый формат, забытый в
     // `EDITOR_TOGGLE_KEYS`, молча стал бы «действием» без активного состояния.
-    expect([...EDITOR_TOOLBAR_KEYS].filter((key) => key !== 'reset')).toEqual([
+    expect([...EDITOR_TOOLBAR_KEYS].filter((key) => key !== 'reset' && key !== 'date')).toEqual([
       ...EDITOR_TOGGLE_KEYS,
     ]);
     expect(isToggleKey('reset')).toBe(false);
+    expect(isToggleKey('date')).toBe(false);
     expect(items.find((item) => item.key === 'reset')?.active).toBe(false);
     expect(items.find((item) => item.key === 'reset')?.label).toBe('A');
+    // Дата — кнопка-иконка: буквы у неё нет, а подпись для скринридера есть.
+    expect(items.find((item) => item.key === 'date')?.label).toBe('');
+    expect(items.find((item) => item.key === 'date')?.title).not.toBe('');
+    expect(items.find((item) => item.key === 'date')?.active).toBe(false);
+    expect(items.find((item) => item.key === 'date')?.toggle).toBe(false);
+  });
+
+  it('дата не диктует транзакцию: типа ключа нет в командах панели', () => {
+    // Проверка на уровне типа не выполняется в runtime, поэтому контракт
+    // закреплён списками: ключ даты существует, но не входит ни в переключатели,
+    // ни в набор ключей, для которых `toolbarCommand` возвращает транзакцию.
+    expect([...EDITOR_TOOLBAR_KEYS]).toContain('date');
+    expect([...EDITOR_TOGGLE_KEYS]).not.toContain('date');
+    // `toolbarCommand` принимает `EditorFormatKey = Exclude<EditorToolbarKey,'date'>`;
+    // добавление даты в `EDITOR_TOGGLE_KEYS` вернуло бы её в документ.
+    expect((EDITOR_TOGGLE_KEYS as readonly string[]).includes('date')).toBe(false);
   });
 
   it('активный mark виден в панели', () => {

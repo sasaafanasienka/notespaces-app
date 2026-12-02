@@ -62,3 +62,94 @@ export const EDITOR_MIRROR_ORIGIN = 'notespaces-editor-mirror';
  * разойтись молча.
  */
 export const EDITOR_MIRROR_CLIENT_ID_GLOBAL = '__NOTESPACES_MIRROR_CLIENT_ID__';
+
+/**
+ * Тип UI-сообщения зеркала: жест пользователя, а не содержимое документа (CAP-5).
+ *
+ * Почему не четвёртый/пятый `type` контентного конверта. Конверт `{v, type, b64}`
+ * закрыт тремя полями и четырьмя типами (AD-27); сообщение с другим набором
+ * полей сессия моста отвергла бы как `MALFORMED`, а расширение списка типов
+ * изменило бы контентный протокол, который эта стори не трогает. Поэтому жест
+ * идёт отдельным сообщением с двумя полями и собственным закрытым списком
+ * действий: документ по нему не меняется ни на байт.
+ */
+export const EDITOR_UI_MESSAGE_TYPE = 'editor-ui';
+
+/**
+ * Закрытый список UI-действий зеркала.
+ *
+ * `open-schedule` — нажатие кнопки даты в панели форматирования: страница
+ * открывает существующий маршрут расписания. Новое действие появляется здесь
+ * явно, а не «похожей» строкой (AD-38).
+ */
+export const EDITOR_UI_ACTIONS = ['open-schedule'] as const;
+
+/** UI-действие зеркала. */
+export type EditorUiAction = (typeof EDITOR_UI_ACTIONS)[number];
+
+/** Форма UI-сообщения: ровно два поля, без версии и без base64. */
+export interface EditorUiMessage {
+  readonly type: typeof EDITOR_UI_MESSAGE_TYPE;
+  readonly action: EditorUiAction;
+}
+
+/** Поля UI-сообщения: ни одного сверх этого списка. */
+const UI_MESSAGE_FIELDS = ['type', 'action'] as const;
+
+/**
+ * Тип UI-сообщения в том виде, в каком он лежит в JSON.
+ *
+ * Дешёвая отсечка до `JSON.parse`: контентные апдейты приходят на каждую правку
+ * документа и бывают до `EDITOR_BRIDGE_CHUNK_BYTES`, а UI-сообщение всегда несёт
+ * свой тип строкой. Без отсечки нативная сторона разбирала бы каждый апдейт
+ * дважды — второй раз ради того, чтобы убедиться, что это не жест.
+ */
+const UI_MESSAGE_TYPE_TOKEN = `"${EDITOR_UI_MESSAGE_TYPE}"`;
+
+/** Собирает UI-сообщение зеркала для `postMessage`. */
+export function encodeEditorUiMessage(action: EditorUiAction): string {
+  return JSON.stringify({
+    type: EDITOR_UI_MESSAGE_TYPE,
+    action,
+  } satisfies EditorUiMessage);
+}
+
+/**
+ * Разбирает сообщение зеркала как UI-действие; `null` — это не UI-сообщение.
+ *
+ * Проверки те же, что у контентного конверта: строка, объект, ровно два поля,
+ * закрытые значения. Всё остальное возвращается вызывающему как «не UI» — он
+ * отдаёт сообщение контентному мосту, и тот отвечает своим типизированным
+ * отказом, а не исключением (AD-38).
+ */
+export function parseEditorUiMessage(raw: unknown): EditorUiAction | null {
+  if (typeof raw !== 'string') return null;
+  if (!raw.includes(UI_MESSAGE_TYPE_TOKEN)) return null;
+
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+
+  const record = parsed as Record<string, unknown>;
+  const fields = Object.keys(record);
+
+  if (fields.length !== UI_MESSAGE_FIELDS.length) return null;
+  if (!UI_MESSAGE_FIELDS.every((field) => fields.includes(field))) return null;
+  if (record.type !== EDITOR_UI_MESSAGE_TYPE) return null;
+  if (
+    typeof record.action !== 'string' ||
+    !(EDITOR_UI_ACTIONS as readonly string[]).includes(record.action)
+  ) {
+    return null;
+  }
+
+  return record.action as EditorUiAction;
+}

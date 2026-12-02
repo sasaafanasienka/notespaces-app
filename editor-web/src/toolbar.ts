@@ -31,12 +31,17 @@ import {
 } from './schema';
 
 /**
- * Семь элементов панели в порядке её рядов (UX-DR1 плюс сброс).
+ * Восемь элементов панели в порядке её рядов (UX-DR1, сброс и кнопка даты).
  *
  * `reset` — не формат, а действие: он не входит ни в схему документа, ни в
  * контракт, а снимает уже наложенные mark'и. Поэтому состав форматирования
  * прежний (два уровня заголовка и четыре mark'а), а седьмая кнопка не расширяет
  * модель документа.
+ *
+ * `date` (CAP-5) — действие страницы, а не формат: нажатие уходит нативной
+ * стороне UI-сообщением моста и открывает существующий экран расписания. В
+ * документ кнопка не пишет ничего, поэтому её нет ни в `EDITOR_TOGGLE_KEYS`, ни
+ * в `toolbarCommand`.
  */
 export const EDITOR_TOOLBAR_KEYS = [
   'h1',
@@ -46,14 +51,24 @@ export const EDITOR_TOOLBAR_KEYS = [
   'underline',
   'strike',
   'reset',
+  'date',
 ] as const;
 
 export type EditorToolbarKey = (typeof EDITOR_TOOLBAR_KEYS)[number];
 
-/** Ключи-переключатели: у них есть активное состояние, у сброса его нет. */
+/**
+ * Ключи форматирования: только они возвращают транзакцию документа.
+ *
+ * Дата сюда не входит по построению: у действия страницы нет транзакции и не
+ * может быть (`Exclude`, а не договорённость), поэтому `view.dispatch` с
+ * несуществующим mark'ом не появится.
+ */
+export type EditorFormatKey = Exclude<EditorToolbarKey, 'date'>;
+
+/** Ключи-переключатели: у них есть активное состояние, у сброса и даты его нет. */
 export const EDITOR_TOGGLE_KEYS = ['h1', 'h2', 'bold', 'italic', 'underline', 'strike'] as const;
 
-/** `testID` панели: строки UX-DR1 плюс `editor-format-reset` (AC6). */
+/** `testID` панели: строки UX-DR1 плюс `editor-format-reset` и `editor-format-date`. */
 export const EDITOR_FORMAT_TEST_IDS: Readonly<Record<EditorToolbarKey, string>> = {
   h1: 'editor-format-h1',
   h2: 'editor-format-h2',
@@ -62,6 +77,7 @@ export const EDITOR_FORMAT_TEST_IDS: Readonly<Record<EditorToolbarKey, string>> 
   underline: 'editor-format-underline',
   strike: 'editor-format-strike',
   reset: 'editor-format-reset',
+  date: 'editor-format-date',
 };
 
 const LABELS: Readonly<Record<EditorToolbarKey, string>> = {
@@ -72,8 +88,11 @@ const LABELS: Readonly<Record<EditorToolbarKey, string>> = {
   underline: 'U',
   strike: 'S',
   // Метка «обычный текст»: та же буква, что у выбора шрифта в редакторах, и
-  // она не шире прочих кнопок, поэтому ряд из семи остаётся в одну строку.
+  // она не шире прочих кнопок, поэтому ряд не переносится на вторую строку.
   reset: 'A',
+  // У кнопки даты буквы нет: её видимая часть — иконка календаря (20 px), а
+  // подпись для скринридера приходит из `TITLES`.
+  date: '',
 };
 
 const TITLES: Readonly<Record<EditorToolbarKey, string>> = {
@@ -84,6 +103,7 @@ const TITLES: Readonly<Record<EditorToolbarKey, string>> = {
   underline: 'Подчёркнутый',
   strike: 'Зачёркнутый',
   reset: 'Сбросить форматирование',
+  date: 'Привязка даты',
 };
 
 /** Состояние одного элемента панели: чем рисовать и что нажато (AC6). */
@@ -92,7 +112,7 @@ export interface EditorToolbarItem {
   readonly testId: string;
   readonly label: string;
   readonly title: string;
-  /** Переключатель ли это: у действия (сброса) `aria-pressed` не ставится. */
+  /** Переключатель ли это: у действий (сброс, дата) `aria-pressed` не ставится. */
   readonly toggle: boolean;
   readonly active: boolean;
 }
@@ -114,7 +134,7 @@ export function isToggleKey(key: EditorToolbarKey): boolean {
   return (EDITOR_TOGGLE_KEYS as readonly string[]).includes(key);
 }
 
-/** Активен ли элемент панели в текущем выделении (у сброса — никогда). */
+/** Активен ли элемент панели в текущем выделении (у действий — никогда). */
 function isActive(state: EditorState, key: EditorToolbarKey): boolean {
   if (!isToggleKey(key)) return false;
 
@@ -221,7 +241,7 @@ export function clearMarks(state: EditorState): Transaction {
 }
 
 /** Транзакция для элемента панели: единственная точка, где решается команда. */
-export function toolbarCommand(state: EditorState, key: EditorToolbarKey): Transaction {
+export function toolbarCommand(state: EditorState, key: EditorFormatKey): Transaction {
   if (key === 'reset') return clearMarks(state);
   if (key === 'h1') return toggleHeading(state, 1);
   if (key === 'h2') return toggleHeading(state, 2);
@@ -242,12 +262,44 @@ export interface EditorToolbarHandle {
 }
 
 /**
+ * Куда панель отдаёт действия, которых нет в документе (CAP-5).
+ *
+ * `openSchedule` — кнопка даты: маршрут живёт на нативной стороне, поэтому
+ * панель только сообщает о жесте. Пропсом, а не `dispatch`: транзакции у этого
+ * действия нет и быть не может.
+ */
+export interface EditorToolbarActions {
+  readonly openSchedule?: () => void;
+}
+
+/**
+ * Иконка кнопки даты: календарь 20×20, обводка — `currentColor` (AD-53).
+ *
+ * Разметка SVG — константа страницы, а не данные: подставлять в неё нечего, а
+ * переменные палитры приходят из `--editor-*`, поэтому сырых цветов нет.
+ */
+const CALENDAR_ICON =
+  '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" '
+  + 'stroke-width="1.6" stroke-linecap="round" aria-hidden="true" focusable="false">'
+  + '<rect x="3" y="4.75" width="14" height="12.25" rx="2"></rect>'
+  + '<path d="M6.75 2.5v4M13.25 2.5v4M3 8.5h14"></path>'
+  + '</svg>';
+
+/**
  * Рисует панель в `parent` и вешает обработчики (AC6).
  *
  * `mousedown` отменяется, чтобы нажатие на кнопку не снимало выделение в
  * редакторе: иначе команда применялась бы к схлопнутому курсору.
+ *
+ * Кнопка даты — отдельная ветка, а не строка в общем цикле: она не диктует
+ * транзакцию, а сообщает о жесте, поэтому у неё нет ни `textContent`, ни
+ * `toolbarCommand`/`view.dispatch`.
  */
-export function mountToolbar(view: EditorViewLike, parent: HTMLElement): EditorToolbarHandle {
+export function mountToolbar(
+  view: EditorViewLike,
+  parent: HTMLElement,
+  actions: EditorToolbarActions = {},
+): EditorToolbarHandle {
   const ownerDocument = parent.ownerDocument;
   const element = ownerDocument.createElement('div');
   element.className = 'editor-toolbar';
@@ -262,19 +314,35 @@ export function mountToolbar(view: EditorViewLike, parent: HTMLElement): EditorT
     button.id = item.testId;
     button.setAttribute('data-testid', item.testId);
     button.className = 'editor-toolbar__button';
-    button.textContent = item.label;
     button.title = item.title;
     button.setAttribute('aria-label', item.title);
     // `aria-pressed` — только у переключателей: сброс ничего не «держит», он
-    // снимает стили, и нажатое состояние у него было бы ложью для скринридера.
+    // снимает стили, а дата вообще не формат, и нажатое состояние у них было бы
+    // ложью для скринридера.
     if (item.toggle) button.setAttribute('aria-pressed', item.active ? 'true' : 'false');
+
+    if (item.key === 'date') {
+      button.classList.add('editor-toolbar__button--icon');
+      button.innerHTML = CALENDAR_ICON;
+    } else {
+      button.textContent = item.label;
+    }
 
     button.addEventListener('mousedown', (event) => {
       event.preventDefault();
     });
-    button.addEventListener('click', () => {
-      view.dispatch(toolbarCommand(view.state, item.key));
-    });
+
+    if (item.key === 'date') {
+      button.addEventListener('click', () => {
+        actions.openSchedule?.();
+      });
+    } else {
+      const key = item.key;
+
+      button.addEventListener('click', () => {
+        view.dispatch(toolbarCommand(view.state, key));
+      });
+    }
 
     buttons.set(item.key, button);
     element.append(button);

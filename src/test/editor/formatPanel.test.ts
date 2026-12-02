@@ -1,11 +1,13 @@
 /**
- * Клавиша «сброс» на панели и её место на экране (CAP-1…CAP-5).
+ * Место панели на экране, её рамка и восьмая кнопка (CAP-1…CAP-5).
  *
  * Рендерера в закреплённом стеке нет (NFR2), поэтому страница проверяется тем,
  * что видно в разметке и в собранном ассете: порядок узлов шаблона (заголовок →
  * текст → плака), отсутствие кнопок форматирования между заголовком и текстом,
- * наличие седьмой кнопки в ассете и наличие нативной обвязки под плавающую
- * навигацию. Поведение самой панели (включая сброс) проверяет
+ * наличие восьмой кнопки (дата) в ассете и геометрия панели из
+ * `page-layouts.md` (высота 56, `surface`, верхняя граница `border`, радиус 16,
+ * внешние отступы 12, иконка 20, высота кнопки 40, одна строка без переноса).
+ * Поведение самой панели (включая сброс и дату) проверяет
  * `src/test/editor/toolbar.test.ts`.
  *
  * Тест живёт в `src/test`, потому что читает файлы страницы и ассет, а не срез.
@@ -79,12 +81,13 @@ describe('порядок страницы редактора (CAP-1)', () => {
 });
 
 describe('панель в собранном ассете (CAP-4)', () => {
-  it('содержит все семь testID, включая сброс', () => {
+  it('содержит все восемь testID, включая сброс и дату', () => {
     for (const testId of Object.values(EDITOR_FORMAT_TEST_IDS)) {
       expect(EDITOR_WEB_BUNDLE_HTML).toContain(testId);
     }
 
     expect(EDITOR_FORMAT_TEST_IDS.reset).toBe('editor-format-reset');
+    expect(EDITOR_FORMAT_TEST_IDS.date).toBe('editor-format-date');
   });
 
   it('плака в ассете — тот же шаблон: порядок узлов сохранён', () => {
@@ -102,6 +105,69 @@ describe('панель в собранном ассете (CAP-4)', () => {
     expect(EDITOR_WEB_BUNDLE_HTML).toContain('removeMark');
     expect(EDITOR_WEB_BUNDLE_HTML).toContain('storedMarks');
     expect(EDITOR_WEB_BUNDLE_HTML).toContain('editor-format-reset');
+  });
+
+  it('кнопка даты собрана: иконка, подпись и отдельное действие', () => {
+    // Ветка даты в панели — не команда документа: в бандле есть разметка
+    // календаря и подпись для скринридера из словаря панели.
+    expect(EDITOR_WEB_BUNDLE_HTML).toContain('editor-toolbar__button--icon');
+    expect(EDITOR_WEB_BUNDLE_HTML).toContain('Привязка даты');
+    expect(EDITOR_WEB_BUNDLE_HTML).toContain('editor-format-date');
+  });
+});
+
+describe('рамка панели из page-layouts.md (CAP-4, CAP-5)', () => {
+  const HOST = /\.editor-toolbar-host\s*\{[\s\S]*?\}/.exec(TEMPLATE)?.[0] ?? '';
+  const TOOLBAR = /\.editor-toolbar\s*\{[\s\S]*?\}/.exec(TEMPLATE)?.[0] ?? '';
+  const BUTTON = /\.editor-toolbar__button\s*\{[\s\S]*?\}/.exec(TEMPLATE)?.[0] ?? '';
+  const ICON =
+    /\.editor-toolbar__button--icon\s*\{[\s\S]*?\}/.exec(TEMPLATE)?.[0] ?? '';
+  const ICON_SVG =
+    /\.editor-toolbar__button--icon svg\s*\{[\s\S]*?\}/.exec(TEMPLATE)?.[0] ?? '';
+
+  it('панель: высота 56, фон surface, верхняя граница border, радиус 16, отступы 12', () => {
+    expect(HOST).not.toBe('');
+    expect(HOST).toContain('height: 3.5rem');
+    expect(HOST).toContain('background: var(--editor-surface)');
+    expect(HOST).toContain('border-top: 1px solid var(--editor-border)');
+    expect(HOST).toContain('border-radius: 1rem');
+    expect(HOST).toContain('margin: 0.75rem');
+  });
+
+  it('панель не переносится и не даёт горизонтального скролла', () => {
+    expect(TOOLBAR).not.toBe('');
+    expect(TOOLBAR).toContain('flex-wrap: nowrap');
+    expect(TOOLBAR).toContain('gap: 0.25rem');
+  });
+
+  it('область нажатия не ниже 40, а иконка — 20', () => {
+    expect(BUTTON).not.toBe('');
+    // Высота — единственный размер, который держит площадь нажатия при
+    // компактной ширине: 8×40 не помещаются в 264 dp ширины панели (см. Design
+    // Notes спеки), поэтому ширина делится, а высота остаётся 40.
+    expect(BUTTON).toContain('min-height: 2.5rem');
+    // `border-box` обязателен: иначе паддинги и граница добавляются к 40 и
+    // ширина кнопки-иконки уезжает с контрактных 40 на 46 (и съедает место
+    // текстовых кнопок на минимальной ширине).
+    expect(BUTTON).toContain('box-sizing: border-box');
+    expect(BUTTON).toContain('flex: 1 1 0');
+    expect(BUTTON).toContain('min-width: 0');
+    expect(ICON).toContain('flex: 0 0 2.5rem');
+    expect(ICON_SVG).toContain('width: 1.25rem');
+    expect(ICON_SVG).toContain('height: 1.25rem');
+    // Сама иконка — inline-SVG в бандле: она уехала в страницу, а цвет у неё
+    // `currentColor`, то есть палитра панели, а не свой оттенок (AD-53).
+    expect(EDITOR_WEB_BUNDLE_HTML).toContain('viewBox');
+    expect(EDITOR_WEB_BUNDLE_HTML).toContain('currentColor');
+  });
+
+  it('заголовок заметки в редакторе — ранг display, а не мелкий текст', () => {
+    const title = /\.editor-title\s*\{[\s\S]*?\}/.exec(TEMPLATE)?.[0] ?? '';
+
+    expect(title).toContain('font-size: 2.25rem');
+    // Ранг `display` — тот же шаг шкалы, что у `h1` кита: заголовок крупнее
+    // заголовков тела редактора (1.5rem / 1.25rem).
+    expect(title).not.toContain('font-size: 1.375rem');
   });
 });
 

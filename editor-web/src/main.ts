@@ -28,7 +28,10 @@ import type { Text as YText } from 'yjs';
 
 import { canonicalizeEditorMarks, readTitle, replaceTitle } from './binding';
 import { createMirrorBridge } from './bridge';
-import { EDITOR_MIRROR_CLIENT_ID_GLOBAL } from '../../src/shared/config/editor';
+import {
+  EDITOR_MIRROR_CLIENT_ID_GLOBAL,
+  encodeEditorUiMessage,
+} from '../../src/shared/config/editor';
 import {
   EDITOR_BODY_ROOT,
   EDITOR_TITLE_ROOT,
@@ -142,7 +145,13 @@ function mountEditor(
     },
   });
 
-  toolbar = mountToolbar(view, toolbarParent);
+  toolbar = mountToolbar(view, toolbarParent, {
+    // Кнопка даты не пишет в документ: она сообщает нативной стороне о жесте, а
+    // маршрут расписания открывает страница (CAP-5). Канал тот же, что у моста.
+    openSchedule: () => {
+      postToNative(encodeEditorUiMessage('open-schedule'));
+    },
+  });
 
   bindTitle(titleInput, title);
 

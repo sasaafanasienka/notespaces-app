@@ -82,7 +82,10 @@ describe('шаблон страницы редактора', () => {
     expect(rest).toContain('color: var(--editor-text)');
     expect(rest).toContain('background: var(--editor-surface)');
     expect(rest).toContain('background: var(--editor-accent)');
-    expect(rest).toContain('border-block: 1px solid var(--editor-border)');
+    // Рамка панели из `page-layouts.md`: верхняя граница, а не обе. Проверка
+    // заменена явно: одна и та же переменная `--editor-border` осталась
+    // единственным источником цвета границы.
+    expect(rest).toContain('border-top: 1px solid var(--editor-border)');
 
     for (const color of SYSTEM_COLORS) {
       // Вне блока объявлений системный цвет означал бы, что часть поверхности
