@@ -62,8 +62,6 @@ export const SCHEDULE_SCREEN_TEST_IDS = {
   resolve: 'schedule-conflict-resolve',
   /** Почему действия недоступны: черновик, корзина, вычищение (AC3). */
   unavailable: 'schedule-unavailable',
-  /** Возврат штатным `back` (AC6). */
-  back: 'note-schedule-back',
   /** Строка состояния: пусто, ожидание, конфликт. */
   state: 'schedule-state',
   /** Отмена правки формы. */

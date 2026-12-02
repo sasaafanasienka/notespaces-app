@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Границы экрана рабочих областей (E8-S1, AC7, AC8, AC9; AD-10, AD-38, AD-39,
  * AD-48, AD-50, AD-51).
  *
@@ -127,6 +127,28 @@ describe('testID-контракт разметки (AC7, AC8)', () => {
     // области с любого экрана, и после инверсии корня этот пункт ведёт на
     // главную — сам бар при этом не меняется.
     expect(read(APP_TAB_BAR_HOST)).toContain('notes-workspaces-open');
+  });
+
+  it('верх страницы — общая шапка: «+» справа, «назад» нет (CAP-1, CAP-2)', () => {
+    const page = read(WORKSPACES_PAGE);
+
+    // Области — корень приложения: возвращаться некуда, поэтому `onBack` не
+    // передаётся вовсе, а единственное действие живёт в правой зоне шапки.
+    expect(page).toContain('<PageHeader');
+    expect(page).toContain('title={view.title}');
+    expect(page).toContain('actions={headerActions}');
+    // Именно пропс, а не любое имя с этой подстрокой: иначе будущий
+    // `onBackdropPress` где-то рядом валил бы контракт корня.
+    expect(page).not.toContain('onBack={');
+
+    // «+» скрыт, пока раскрыта форма создания: второго способа открыть ту же
+    // форму на экране не появляется.
+    const start = page.indexOf('const headerActions');
+    const end = page.indexOf('return (', start);
+
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    expect(page.slice(start, end)).toContain('view.create.open ? undefined :');
   });
 
   it('строка открывает папку, а настройки — экран настроек (CAP-2, CAP-4)', () => {

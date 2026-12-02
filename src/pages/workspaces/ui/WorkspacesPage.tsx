@@ -53,6 +53,7 @@ import {
 	Button,
 	EmptyState,
 	Input,
+	PageHeader,
 	Screen,
 	Skeleton,
 	Text,
@@ -171,8 +172,28 @@ export function WorkspacesPage() {
 
 	const scrollBottomPad = useAppScrollPaddingBottom();
 
+	/**
+	 * Правая зона шапки: единственное действие корня — создание области.
+	 *
+	 * Пока форма раскрыта, «+» скрыт: второе нажатие не открывает вторую форму, а
+	 * закрыть её можно только явной кнопкой в самой форме. «Назад» на корне нет:
+	 * возвращаться некуда (header-contract.md).
+	 */
+	const headerActions =
+		view.create.open ? undefined : (
+			<ActionIcon
+				icon="add"
+				label={COPY.workspaces.newA11y}
+				onPress={openCreate}
+				testID={IDS.createOpen}
+			/>
+		);
+
 	return (
 		<Screen testID={IDS.screen}>
+			{/* Общая шапка (CAP-1): заголовок и «+» живут в ней, а не в прокрутке. */}
+			<PageHeader title={view.title} actions={headerActions} />
+
 			<ScrollView
 				className="flex-1"
 				contentContainerStyle={{ paddingBottom: scrollBottomPad }}
@@ -181,20 +202,6 @@ export function WorkspacesPage() {
             иначе scrollbar отступает от края. */}
 				<Box gap="md" paddingY="md">
 					<Box paddingX="md" gap="md">
-						{/* Заголовок как у списка заметок: название и одно действие-иконка.
-              «Назад» живёт в нижнем баре и не дублируется на странице. */}
-						<Box className="flex-row items-center justify-between" gap="sm">
-							<Text variant="title">{view.title}</Text>
-							{view.create.open ? null : (
-								<ActionIcon
-									icon="add"
-									label={COPY.workspaces.newA11y}
-									onPress={openCreate}
-									testID={IDS.createOpen}
-								/>
-							)}
-						</Box>
-
 						{/* Форма создания живёт отдельно от списка: отказ создания не
               скрывает уже прочитанные области, а `DEGRADED` объясняет, почему
               запрос не начнётся (AC5). */}

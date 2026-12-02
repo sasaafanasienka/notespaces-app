@@ -780,3 +780,43 @@ describe('пункт «календарь» в нижнем навбаре (CAP-
   });
 });
 
+/*
+ * Верх календаря и расписания — общая шапка (CAP-1, CAP-2).
+ *
+ * До этой стори календарь рисовал заголовок внутри прокрутки и не имел своей
+ * стрелки, а расписание — ряд «back + Schedule» с отдельным `testID`. Второй верх
+ * и второй «назад» после перевода не должны вернуться молча.
+ */
+describe('общая шапка календаря и расписания (CAP-1, CAP-2)', () => {
+  it('календарь: шапка вне прокрутки и «назад» с fallback в области', () => {
+    const page = read(join(CALENDAR_PAGE, 'ui', 'CalendarPage.tsx'));
+
+    expect(page).toContain('<PageHeader');
+    expect(page).toContain('title={view.title}');
+    expect(page).toContain('onBack={goBack}');
+    expect(page).toContain('usePageBack({ fallback: ROUTES.workspaces })');
+
+    // Прежний заголовок жил внутри `ScrollView`, а «назад» не было вовсе:
+    // ни того, ни другого после перевода нет.
+    expect(page).not.toMatch(/<Text variant="title">\{view\.title\}/);
+    expect(page).not.toContain('router.back()');
+  });
+
+  it('расписание: шапка вместо ряда «back + Schedule», «назад» ведёт в заметку', () => {
+    const page = read(join(PAGE, 'ui', 'NoteSchedulePage.tsx'));
+    const dictionary = read(join(PAGE, 'model', 'scheduleScreenState.ts'));
+
+    expect(page).toContain('<PageHeader');
+    expect(page).toContain('title={COPY.schedule.screen.title}');
+    expect(page).toContain('onBack={goBack}');
+    expect(page).toContain('usePageBack({ fallback: noteFallback })');
+    expect(page).toContain('pathname: NOTE_ROUTE');
+
+    // Прежний `note-schedule-back` заменён `page-header-back` явно: ни в
+    // странице, ни в словаре его больше нет.
+    expect(page).not.toContain('SCHEDULE_SCREEN_TEST_IDS.back');
+    expect(dictionary).not.toContain("'note-schedule-back'");
+    expect(page).not.toContain('router.back()');
+  });
+});
+

@@ -581,7 +581,6 @@ export const COPY = {
     },
     settings: {
       title: 'Workspace settings',
-      back: 'Back',
       refresh: 'Refresh',
       loading: 'Reading workspace state…',
       metaVersionLabel: 'version',

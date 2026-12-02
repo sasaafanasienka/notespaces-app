@@ -23,7 +23,7 @@
  * повторения и «сегодня» (AD-14, AD-27, AD-40).
  */
 
-import { useRouter } from 'expo-router';
+import { type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ScrollView } from 'react-native';
 
@@ -56,8 +56,17 @@ import {
   ChecklistItemRow,
   toggleChecklistItemState,
 } from '@/features/toggle-checklist-item';
-import { COPY } from '@/shared/config';
-import { Box, Button, Input, Screen, Text, useAppScrollPaddingBottom } from '@/shared/ui';
+import { COPY, NOTE_ROUTE } from '@/shared/config';
+import {
+  Box,
+  Button,
+  Input,
+  PageHeader,
+  Screen,
+  Text,
+  useAppScrollPaddingBottom,
+  usePageBack,
+} from '@/shared/ui';
 
 import {
   CALENDAR_SCREEN_TEST_IDS,
@@ -157,7 +166,6 @@ function ErrorLine({ text }: { readonly text: string | null }) {
  * хранится ни в проекции, ни в outbox-строке.
  */
 export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
-  const router = useRouter();
   const syncStatus = useNoteSyncStatus();
   const schedule = useNoteSchedule({ noteId, problemCodes: syncStatus.problemCodes });
 
@@ -338,25 +346,34 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
 
   const scrollBottomPad = useAppScrollPaddingBottom();
 
+  /**
+   * Родитель места для «назад» без истории (CAP-2; header-contract.md).
+   *
+   * Расписание — вложенный маршрут заметки, поэтому возврат ведёт в эту же
+   * заметку: `noteId` пришёл из маршрута, а адрес собирает реестр (`NOTE_ROUTE`).
+   * Литерал на каждый рендер пересоздавал бы обработчик, поэтому `useMemo`.
+   */
+  const noteFallback = useMemo<Href>(
+    () => ({ pathname: NOTE_ROUTE, params: { noteId } }),
+    [noteId],
+  );
+  const goBack = usePageBack({ fallback: noteFallback });
+
   return (
     <Screen testID={SCHEDULE_SCREEN_TEST_IDS.screen}>
+      {/*
+        Шапка вне прокрутки (CAP-1): ряд «back + Schedule» ушёл, заголовок и
+        возврат в заметку живут в общей `PageHeader`. Правило «история или
+        fallback» — в `usePageBack`, а не в разметке (CAP-2).
+      */}
+      <PageHeader
+        title={COPY.schedule.screen.title}
+        onBack={goBack}
+        backLabel={COPY.schedule.screen.backA11y}
+      />
+
       <ScrollView className="flex-1" contentContainerStyle={{ paddingBottom: scrollBottomPad }}>
         <Box padding="md" gap="md">
-          <Box className="flex-row justify-between items-center" gap="sm">
-            <Button
-              size="sm"
-              onPress={() => {
-                // Возврат штатным `back`: экран не вводит своих переходов и deep
-                // links (AC6).
-                router.back();
-              }}
-              testID={SCHEDULE_SCREEN_TEST_IDS.back}
-              accessibilityLabel={COPY.schedule.screen.backA11y}
-            >
-              {COPY.common.back}
-            </Button>
-            <Text variant="subtitle">{COPY.schedule.screen.title}</Text>
-          </Box>
 
           {view.unavailableText === null ? null : (
             <Box

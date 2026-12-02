@@ -196,7 +196,12 @@ describe('словарь testID (AC9)', () => {
     // Переписано в E8-S4: 23 → 35. Причина — AC9 добавила двенадцать
     // идентификаторов секции приглашений (`workspace-invitations-*` и
     // `workspace-invitation-*`) в тот же список; словарь по-прежнему один.
-    expect(WORKSPACE_SETTINGS_SCREEN_REQUIRED_TEST_IDS).toHaveLength(35);
+    // Переписано в CAP-1 (стори «раскатка общей шапки»): 35 → 34. Причина —
+    // имя области стало заголовком общей шапки, а его `testID`
+    // (`page-header-title`) объявлен в `PAGE_HEADER_TEST_IDS` и проверяется
+    // стражем `workspaceSettingsBoundary`; прежний `workspace-settings-name`
+    // заменён явно, а не потерян.
+    expect(WORKSPACE_SETTINGS_SCREEN_REQUIRED_TEST_IDS).toHaveLength(34);
   });
 
   it('десять идентификаторов участников объявлены и в словаре, и в разметке (E8-S3, AC8)', () => {
@@ -492,5 +497,27 @@ describe('PERSONAL без действий (AC8, AD-10)', () => {
     expect(result.restore.visible).toBe(true);
     expect(result.restore.canPress).toBe(false);
     expect(result.restore.blockedText).toBe(REASONS.personal);
+  });
+});
+
+describe('заголовок шапки: имя области, пока оно известно (CAP-1)', () => {
+  it('пока область не прочитана, имени нет — подпись не выдумывается', () => {
+    // С CAP-1 имя области — заголовок общей шапки. В загрузке строки `notes` нет,
+    // и второй источник подписи не заводится: `nameText` пуст, `PageHeader`
+    // рисует только подзаголовок «настройки области».
+    const result = view({
+      state: { ...readyState(), phase: 'loading', workspace: null },
+    });
+
+    expect(result.kind).toBe('loading');
+    expect(result.hasWorkspace).toBe(false);
+    expect(result.nameText).toBe('');
+    expect(result.metaText).toBeNull();
+  });
+
+  it('имя прочитанной области приходит в `nameText` без изменений', () => {
+    // Ровно это значение страница передаёт пропсом `title` шапки: обрезка и
+    // многоточие — дело `PageHeader`, а не модели.
+    expect(view().nameText).toBe('Дача');
   });
 });

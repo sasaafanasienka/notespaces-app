@@ -19,8 +19,9 @@
  * Чего здесь нет:
  * - **сети** — ни запроса, ни клиента, ни `fetch`: догрузку делает сущность, а
  *   страница только передаёт ей доступ к сессии (AD-50);
- * - **своей стрелки «назад»** — возврат даёт система (Android), и вторая кнопка
- *   обещала бы второй способ выйти;
+ * - **своего верха страницы** — заголовок и «назад» рисует общая `PageHeader`
+ *   (CAP-1), а правило «история или fallback» для возврата живёт в `usePageBack`
+ *   (CAP-2): второй верх и второй способ выйти не появляются;
  * - **арифметики дат** — рост окна приходит готовым вызовом `feed.growEarlier` /
  *   `feed.growLater`; `addDays` и границы окна в разметке не считаются;
  * - **кэша ленты** — закрыл экран, лента забыта; следующий вход читает проекцию
@@ -33,14 +34,16 @@ import { Pressable, ScrollView } from 'react-native';
 
 import { useCalendarFeed } from '@/entities/occurrence';
 import { sessionAuth } from '@/entities/session';
-import { NOTE_ROUTE } from '@/shared/config';
+import { NOTE_ROUTE, ROUTES } from '@/shared/config';
 import {
   Box,
   Button,
+  PageHeader,
   Screen,
   Skeleton,
   Text,
   useAppScrollPaddingBottom,
+  usePageBack,
 } from '@/shared/ui';
 
 import {
@@ -96,18 +99,25 @@ export function CalendarPage() {
     router.push({ pathname: NOTE_ROUTE, params: { noteId: note.noteId } });
   };
 
+  /**
+   * «Назад» календаря (CAP-2; header-contract.md).
+   *
+   * Родитель места — области: календарь открывается из нижнего бара, а не из
+   * папки, поэтому без истории возврат идёт в корень приложения. Правило
+   * «история или fallback» живёт в хуке, а не в разметке.
+   */
+  const goBack = usePageBack({ fallback: ROUTES.workspaces });
+
   return (
     <Screen testID={IDS.screen}>
+      {/* Шапка вне прокрутки (CAP-1): лента дней прокручивается под ней. */}
+      <PageHeader title={view.title} onBack={goBack} />
+
       <ScrollView
         className="flex-1"
         contentContainerStyle={{ paddingBottom: scrollBottomPad }}
       >
         <Box gap="md" paddingY="md">
-          <Box paddingX="md">
-            {/* Заголовок как у остальных экранов: название и ничего больше.
-                «Назад» живёт в системе и не дублируется на странице. */}
-            <Text variant="title">{view.title}</Text>
-          </Box>
 
           {view.kind === 'loading' ? (
             <Box paddingX="md" gap="sm">

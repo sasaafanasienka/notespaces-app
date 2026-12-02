@@ -464,7 +464,9 @@ describe('токена и ссылки нет (AC7)', () => {
   });
 
   it('обязательный минимум словаря вырос на двенадцать идентификаторов E8-S4', () => {
-    expect(WORKSPACE_SETTINGS_SCREEN_REQUIRED_TEST_IDS).toHaveLength(35);
+    // CAP-1: 35 → 34 — имя области стало заголовком общей шапки
+    // (`page-header-title`), прежний `workspace-settings-name` заменён явно.
+    expect(WORKSPACE_SETTINGS_SCREEN_REQUIRED_TEST_IDS).toHaveLength(34);
 
     for (const testID of [
       'workspace-invitations-list',

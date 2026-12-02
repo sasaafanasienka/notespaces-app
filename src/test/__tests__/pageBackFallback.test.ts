@@ -33,7 +33,43 @@ const PAGE_HEADER_INDEX = join(PAGE_HEADER_DIR, 'index.ts');
 const NOTES_LIST_PAGE = join(SHARED_ROOT, 'pages', 'notes-list', 'ui', 'NotesListPage.tsx');
 const NOTE_VIEW_PAGE = join(SHARED_ROOT, 'pages', 'note-view', 'ui', 'NoteViewPage.tsx');
 const WORKSPACES_PAGE = join(SHARED_ROOT, 'pages', 'workspaces', 'ui', 'WorkspacesPage.tsx');
+const CALENDAR_PAGE = join(SHARED_ROOT, 'pages', 'calendar', 'ui', 'CalendarPage.tsx');
+const SETTINGS_PAGE = join(
+  SHARED_ROOT,
+  'pages',
+  'workspace-settings',
+  'ui',
+  'WorkspaceSettingsPage.tsx',
+);
+const SCHEDULE_PAGE = join(
+  SHARED_ROOT,
+  'pages',
+  'note-schedule',
+  'ui',
+  'NoteSchedulePage.tsx',
+);
+const INVITATION_PAGE = join(
+  SHARED_ROOT,
+  'pages',
+  'invitation-accept',
+  'ui',
+  'InvitationAcceptPage.tsx',
+);
 const APP_LAYOUT = join(PROJECT_ROOT, 'app', '_layout.tsx');
+
+/**
+ * Экраны таблицы `header-contract.md`, у которых есть история.
+ *
+ * Вход и dev-экраны вне контракта, корень (`WorkspacesPage`) — без «назад».
+ */
+const SCREENS_WITH_BACK = {
+  notesList: NOTES_LIST_PAGE,
+  noteView: NOTE_VIEW_PAGE,
+  calendar: CALENDAR_PAGE,
+  workspaceSettings: SETTINGS_PAGE,
+  noteSchedule: SCHEDULE_PAGE,
+  invitation: INVITATION_PAGE,
+} as const;
 
 function walk(directory: string): string[] {
   const files: string[] = [];
@@ -197,6 +233,48 @@ describe('таблица fallback по экранам (CAP-2)', () => {
     expect(page).not.toContain('page-header-back');
     expect(page).not.toContain('usePageBack');
     expect(page).not.toContain('router.back()');
+  });
+
+  it('календарь, настройки области и приглашение без истории уходят в области', () => {
+    for (const file of [CALENDAR_PAGE, SETTINGS_PAGE, INVITATION_PAGE]) {
+      const page = code(file);
+
+      expect(page, projectPath(file)).toContain('usePageBack({ fallback: ROUTES.workspaces })');
+      expect(page, projectPath(file)).toContain('onBack={goBack}');
+      expect(page, projectPath(file)).not.toContain('router.back()');
+    }
+  });
+
+  it('расписание без истории уходит в заметку', () => {
+    const page = code(SCHEDULE_PAGE);
+
+    // Родитель места — заметка: расписание вложено в `/note/<id>/schedule`.
+    expect(page).toContain('usePageBack({ fallback: noteFallback })');
+    expect(page).toContain('pathname: NOTE_ROUTE');
+    expect(page).toContain('params: { noteId }');
+    expect(page).not.toContain('router.back()');
+  });
+
+  it('каждый экран таблицы рисует ровно одну общую шапку', () => {
+    // Один `<PageHeader` на файл: второго верха (самодельной строки) после
+    // раскатки нет ни на одном экране с историей.
+    for (const file of Object.values(SCREENS_WITH_BACK)) {
+      const page = code(file);
+
+      expect(page.split('<PageHeader').length - 1, projectPath(file)).toBe(1);
+    }
+
+    // Корень тоже на общей шапке, но без «назад».
+    expect(code(WORKSPACES_PAGE)).toContain('<PageHeader');
+  });
+
+  it('ни одна страница не зовёт router.back(): правило живёт только в хуке', () => {
+    const offenders = walk(join(SHARED_ROOT, 'pages'))
+      .filter((file) => SOURCE_EXTENSIONS.some((extension) => file.endsWith(extension)))
+      .filter((file) => code(file).includes('router.back()'))
+      .map(projectPath);
+
+    expect(offenders).toEqual([]);
   });
 });
 

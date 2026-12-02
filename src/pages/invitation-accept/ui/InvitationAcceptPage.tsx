@@ -24,8 +24,17 @@ import { ScrollView } from 'react-native';
 
 import { sessionAuth, useSession } from '@/entities/session';
 import { invitationLinkNotice, useAcceptInvitation } from '@/entities/workspace';
-import { COPY, ROUTES } from '@/shared/config';
-import { Box, Button, Input, Screen, Text, useAppScrollPaddingBottom } from '@/shared/ui';
+import { ROUTES } from '@/shared/config';
+import {
+  Box,
+  Button,
+  Input,
+  PageHeader,
+  Screen,
+  Text,
+  useAppScrollPaddingBottom,
+  usePageBack,
+} from '@/shared/ui';
 
 import {
   INVITATION_ACCEPT_SCREEN_TEST_IDS as IDS,
@@ -117,22 +126,23 @@ export function InvitationAcceptPage({
 
   const scrollBottomPad = useAppScrollPaddingBottom();
 
+  /**
+   * «Назад» приглашения (CAP-2; header-contract.md).
+   *
+   * Родитель места — области: экран открывается по ссылке, истории может не быть
+   * вовсе, и тогда возврат идёт в корень приложения. Правило «история или
+   * fallback» живёт в `usePageBack`, а не в разметке: своего ряда «назад +
+   * заголовок» у экрана больше нет.
+   */
+  const goBack = usePageBack({ fallback: ROUTES.workspaces });
+
   return (
     <Screen testID={IDS.screen}>
+      {/* Шапка вне прокрутки (CAP-1): заголовок страницы и единственный «назад». */}
+      <PageHeader title={view.title} onBack={goBack} />
+
       <ScrollView className="flex-1" contentContainerStyle={{ paddingBottom: scrollBottomPad }}>
         <Box padding="md" gap="md">
-          <Button
-            size="sm"
-            onPress={() => {
-              router.back();
-            }}
-            accessibilityLabel={COPY.common.back}
-            className="self-start"
-          >
-            {COPY.common.back}
-          </Button>
-
-          <Text variant="subtitle">{view.title}</Text>
           <Text variant="caption" tone="muted">
             {view.hint}
           </Text>

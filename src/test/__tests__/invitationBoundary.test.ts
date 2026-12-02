@@ -204,6 +204,23 @@ describe('словарь testID (AC8)', () => {
     expect(page).not.toContain('invitation-accept-submit');
   });
 
+  it('верх страницы — общая шапка, ряд «назад + заголовок» удалён (CAP-1, CAP-2)', () => {
+    const page = read(ACCEPT_PAGE);
+    const header = read(
+      join(SRC_DIR, 'shared', 'ui', 'page-header', 'PageHeader.tsx'),
+    );
+
+    // Заголовок страницы и единственный «назад» живут в шапке: своей кнопки
+    // возврата с подписью `COPY.common.back` и второго заголовка у экрана нет.
+    expect(page).toContain('<PageHeader');
+    expect(page).toContain('title={view.title}');
+    expect(page).toContain('onBack={goBack}');
+    expect(page).toContain('usePageBack({ fallback: ROUTES.workspaces })');
+    expect(page).not.toContain('router.back()');
+    expect(page).not.toContain('COPY.common.back');
+    expect(header).toContain("back: 'page-header-back'");
+  });
+
   it('решение о виде принимает чистая функция, а не JSX', () => {
     const state = read(ACCEPT_STATE);
 

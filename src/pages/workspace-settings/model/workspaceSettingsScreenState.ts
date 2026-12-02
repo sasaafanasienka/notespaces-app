@@ -38,11 +38,14 @@ import { COPY } from '@/shared/config';
 export const WORKSPACE_SETTINGS_SCREEN_TEST_IDS = {
   /** Экран целиком. */
   screen: 'workspace-settings-screen',
-  /** Возврат к списку областей. */
-  back: 'workspace-settings-back',
-  /** Имя рабочей области (подтверждённое, из `GET /workspaces/{id}`). */
-  name: 'workspace-settings-name',
-  /** Вид, роль и версия — данные контракта как есть. */
+  /**
+   * Вид, роль и версия — данные контракта как есть.
+   *
+   * Имя области с CAP-1 — заголовок общей шапки, поэтому его `testID` —
+   * `page-header-title` из `src/shared/ui/page-header`; прежний
+   * `workspace-settings-name` заменён им явно (страж
+   * `src/test/__tests__/workspaceSettingsBoundary.test.ts`), а не потерян молча.
+   */
   meta: 'workspace-settings-meta',
   /** Жест «перечитать состояние» (AC6). */
   refresh: 'workspace-settings-refresh',
@@ -149,7 +152,10 @@ export const WORKSPACE_SETTINGS_SCREEN_TEST_IDS = {
  */
 export const WORKSPACE_SETTINGS_SCREEN_REQUIRED_TEST_IDS = [
   'workspace-settings-screen',
-  'workspace-settings-name',
+  // CAP-1: имя области стало заголовком общей шапки, поэтому прежний
+  // `workspace-settings-name` из списка ушёл. Его место — контрактный
+  // `page-header-title` (объявлен в `PAGE_HEADER_TEST_IDS`), и проверяет его
+  // страж `src/test/__tests__/workspaceSettingsBoundary.test.ts` явной заменой.
   'workspace-rename-open',
   'workspace-rename-submit',
   'workspace-delete-open',
@@ -199,7 +205,8 @@ export const WORKSPACE_SETTINGS_SCREEN_REQUIRED_TEST_IDS = [
  */
 export const WORKSPACE_SETTINGS_SCREEN_TEXTS = {
   title: COPY.workspaces.settings.title,
-  back: COPY.workspaces.settings.back,
+  // Подписи кнопки «назад» больше нет: возврат рисует общая шапка, а её подпись
+  // приходит пропсом `backLabel` (`COPY.workspaces.settings.backA11y`).
   refresh: COPY.workspaces.settings.refresh,
   loading: COPY.workspaces.settings.loading,
   metaVersionLabel: COPY.workspaces.settings.metaVersionLabel,

@@ -23,7 +23,6 @@
  * - кэша: состояние живёт в контроллере экрана и перечитывается `GET` (AD-51).
  */
 
-import { useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ScrollView } from 'react-native';
 
@@ -35,15 +34,17 @@ import {
   useWorkspaceSettings,
   type WorkspaceMembersWorkspace,
 } from '@/entities/workspace';
-import { COPY } from '@/shared/config';
+import { COPY, ROUTES } from '@/shared/config';
 import {
   Box,
   Button,
   Input,
+  PageHeader,
   Screen,
   Skeleton,
   Text,
   useAppScrollPaddingBottom,
+  usePageBack,
 } from '@/shared/ui';
 
 import {
@@ -466,7 +467,6 @@ function WorkspaceInvitationsSection({
  * Подтверждённое состояние области — только из `GET /workspaces/{id}`.
  */
 export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProps) {
-  const router = useRouter();
   const { state, userId } = useSession();
 
   const settings = useWorkspaceSettings({
@@ -516,36 +516,37 @@ export function WorkspaceSettingsPage({ workspaceId }: WorkspaceSettingsPageProp
 
   const scrollBottomPad = useAppScrollPaddingBottom();
 
+  /**
+   * «Назад» настроек области (CAP-2; header-contract.md).
+   *
+   * Родитель места — области: экран открывается из строки списка, и без истории
+   * возврат идёт в корень приложения. Правило «история или fallback» живёт в
+   * `usePageBack`, а не в разметке: своего возврата у экрана больше нет.
+   */
+  const goBack = usePageBack({ fallback: ROUTES.workspaces });
+
   return (
     <Screen testID={IDS.screen}>
+      {/*
+        Шапка вне прокрутки (CAP-1): заголовок — имя папки, подзаголовок —
+        «настройки области». Имя стало заголовком страницы, поэтому самодельной
+        строки «назад + заголовок» и второго заголовка в контенте больше нет.
+      */}
+      <PageHeader
+        title={view.nameText}
+        subtitle={COPY.notes.workspaceSettings}
+        onBack={goBack}
+        backLabel={COPY.workspaces.settings.backA11y}
+      />
+
       <ScrollView className="flex-1" contentContainerStyle={{ paddingBottom: scrollBottomPad }}>
         <Box padding="md" gap="md">
-          <Box className="flex-row justify-between items-center" gap="sm">
-            <Button
-              size="sm"
-              onPress={() => {
-                // Штатный `back`: экран не вводит своих переходов.
-                router.back();
-              }}
-              testID={IDS.back}
-              accessibilityLabel={COPY.workspaces.settings.backA11y}
-            >
-              {TEXTS.back}
-            </Button>
-            <Text variant="subtitle">{view.title}</Text>
-          </Box>
-
           {view.hasWorkspace ? (
-            <Box gap="sm">
-              <Text variant="title" testID={IDS.name}>
-                {view.nameText}
+            view.metaText === null ? null : (
+              <Text variant="caption" tone="muted" testID={IDS.meta}>
+                {view.metaText}
               </Text>
-              {view.metaText === null ? null : (
-                <Text variant="caption" tone="muted" testID={IDS.meta}>
-                  {view.metaText}
-                </Text>
-              )}
-            </Box>
+            )
           ) : view.kind === 'loading' ? (
             <Box gap="sm">
               <Skeleton className="h-6 w-40" />

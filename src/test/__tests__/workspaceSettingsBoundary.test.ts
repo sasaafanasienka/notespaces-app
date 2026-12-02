@@ -39,6 +39,14 @@ const SETTINGS_PAGE = join(
   'WorkspaceSettingsPage.tsx',
 );
 const SETTINGS_SLICE = join(PROJECT_ROOT, 'src', 'pages', 'workspace-settings');
+const PAGE_HEADER = join(
+  PROJECT_ROOT,
+  'src',
+  'shared',
+  'ui',
+  'page-header',
+  'PageHeader.tsx',
+);
 const SETTINGS_STATE = join(
   SETTINGS_SLICE,
   'model',
@@ -101,7 +109,6 @@ describe('testID-контракт разметки (AC9)', () => {
 
     for (const testID of [
       'workspace-settings-screen',
-      'workspace-settings-name',
       'workspace-rename-open',
       'workspace-rename-submit',
       'workspace-delete-open',
@@ -120,13 +127,37 @@ describe('testID-контракт разметки (AC9)', () => {
     }
   });
 
+  it('имя области стало заголовком общей шапки: явная замена testID (CAP-1)', () => {
+    const page = read(SETTINGS_PAGE);
+    const screenState = read(SETTINGS_STATE);
+    const header = read(PAGE_HEADER);
+
+    // Прежний `workspace-settings-name` не пропал молча: его место — контрактный
+    // `page-header-title`, объявленный в срезе шапки. Имя приходит пропсом
+    // `title`, поэтому второй заголовок в контенте не рисуется.
+    expect(screenState).not.toContain("'workspace-settings-name'");
+    expect(page).not.toContain('IDS.name');
+    expect(header).toContain("title: 'page-header-title'");
+    expect(page).toContain('title={view.nameText}');
+    expect(page).toContain('subtitle={COPY.notes.workspaceSettings}');
+
+    // Самодельной верхней строки и своего `router.back()` у экрана больше нет:
+    // верх и возврат рисует общая шапка (CAP-1, CAP-2).
+    expect(page).toContain('<PageHeader');
+    expect(page).toContain('onBack={goBack}');
+    expect(page).toContain('usePageBack({ fallback: ROUTES.workspaces })');
+    expect(page).not.toContain('router.back()');
+    expect(page).not.toContain('workspace-settings-back');
+    expect(screenState).not.toContain("'workspace-settings-back'");
+  });
+
   it('разметка ссылается на словарь, а состояния — на вычисленный testID (AC9)', () => {
     const page = read(SETTINGS_PAGE);
 
-    // Прямые ссылки на словарь: экран, имя, формы и кнопка восстановления.
+    // Прямые ссылки на словарь: экран, формы и кнопка восстановления. Имени
+    // `IDS.name` здесь больше нет — оно в шапке (`page-header-title`).
     for (const reference of [
       'IDS.screen',
-      'IDS.name',
       'IDS.renameOpen',
       'IDS.renameSubmit',
       'IDS.deleteOpen',
