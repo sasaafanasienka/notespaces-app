@@ -174,6 +174,12 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
               noteId: row.id,
               noteType: row.type,
               generation: row.noteGeneration,
+              // Папка и дата — из той же строки проекции, что уже прочитана
+              // (CAP-2, CAP-4; AD-24): второго запроса и второго источника нет,
+              // новых полей схемы не появляется. По `workspaceId` экран строит
+              // fallback «назад», по `updatedAt` — мета-строку заметки.
+              workspaceId: row.workspaceId,
+              updatedAt: row.updatedAt,
               // Вид подтверждённого расписания — из той же строки проекции, что уже
               // прочитана (E9-S3, AC3, AC4; AD-20): второго запроса и второго
               // читателя `schedules` не появляется, а неизвестный ответ остаётся

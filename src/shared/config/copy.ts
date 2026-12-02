@@ -247,7 +247,6 @@ export const COPY = {
   },
 
   noteView: {
-    schedule: 'Schedule',
     loading: 'Opening the note…',
     openScheduleA11y: 'Open note schedule',
     emptyNote: 'Note is empty',

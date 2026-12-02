@@ -2709,3 +2709,33 @@ describe('createNoteSession: коллизия входящего апдейта 
     expect(port.readItems().ok).toBe(true);
   });
 });
+
+describe('createNoteSession: папка и дата строки проекции (CAP-2, CAP-4)', () => {
+  it('отдаёт workspaceId и updatedAt из уже прочитанной строки notes', async () => {
+    const harness = createHarness({
+      note: { ...NOTE, workspaceId: 'w1', updatedAt: '2026-11-18T10:00:00.000Z' },
+    });
+
+    await harness.controller.activate(activation());
+
+    const view = harness.controller.getView();
+
+    // Экран строит fallback «назад» и мета-строку из снимка, а не из документа:
+    // оба значения пришли из строки проекции, которую контроллер и так читает.
+    expect(view.workspaceId).toBe('w1');
+    expect(view.updatedAt).toBe('2026-11-18T10:00:00.000Z');
+  });
+
+  it('у черновика строки notes нет: оба поля null, а не выдуманная папка', async () => {
+    const harness = createHarness({ note: { ...NOTE, draft: true } });
+
+    await harness.controller.activate(activation());
+
+    const view = harness.controller.getView();
+
+    // Черновик живёт в outbox: папка ему неизвестна, и экран обязан это видеть
+    // (`null`), а не получить подставленный корень или чужой идентификатор.
+    expect(view.workspaceId).toBeNull();
+    expect(view.updatedAt).toBeNull();
+  });
+});

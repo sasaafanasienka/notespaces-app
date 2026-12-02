@@ -19,7 +19,7 @@
 
 import { useRouter } from 'expo-router';
 import { ScrollView } from 'react-native';
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 
 import {
   ChecklistEditor,
@@ -42,8 +42,17 @@ import {
   checklistCheckAction,
   checklistReorderReason,
 } from '@/features/edit-checklist';
-import { COPY, NOTE_SCHEDULE_ROUTE } from '@/shared/config';
-import { Box, Button, EditorBottomPadded, Screen, Text, useAppScrollPaddingBottom } from '@/shared/ui';
+import { COPY, NOTE_SCHEDULE_ROUTE, ROUTES, folderNotesTarget } from '@/shared/config';
+import {
+  ActionIcon,
+  Box,
+  EditorBottomPadded,
+  PageHeader,
+  Screen,
+  Text,
+  useAppScrollPaddingBottom,
+  usePageBack,
+} from '@/shared/ui';
 import { EditorHost } from '@/widgets/editor-host';
 
 import { logNoteConnection, logNoteViewOpened } from '../model/noteViewDiagnostics';
@@ -222,41 +231,69 @@ export function NoteViewPage({ noteId }: NoteViewPageProps) {
   // Хук до early-return: иначе нарушим rules of hooks на `sign-in`.
   const scrollBottomPad = useAppScrollPaddingBottom();
 
+  /**
+   * Родитель места для «назад» без истории (CAP-2).
+   *
+   * Заметка живёт в папке, поэтому fallback — список заметок этой папки:
+   * `workspaceId` приходит из уже прочитанной строки `notes` (AD-24), а адрес
+   * собирает реестр маршрутов, а не страница. У черновика строки ещё нет, и
+   * папка неизвестна: тогда fallback — корень приложения. «Назад» без fallback
+   * не остаётся ни в одном случае.
+   */
+  const backFallback = useMemo(
+    () =>
+      note.workspaceId === null
+        ? ROUTES.workspaces
+        : folderNotesTarget({ id: note.workspaceId }),
+    [note.workspaceId],
+  );
+
+  const goBack = usePageBack({ fallback: backFallback });
+
   if (view.kind === 'sign-in') {
     return null;
   }
 
   return (
     <Screen testID="note-view-screen">
-      <Box padding="md" gap="sm">
-        <Box className="flex-row justify-between items-center" gap="sm">
-          {/*
-            Переход на расписание (E7-S5, AC6). Кнопка есть у открытой заметки, а
-            не у списка: расписание принадлежит заметке, и вернуться из него нужно
-            штатным `back`. Маршрут вложенный (`/note/<id>/schedule`), поэтому
-            существующий `note/[noteId]` не меняется и глубокие ссылки не
-            вводятся.
-          */}
-          <Button
-            size="sm"
-            onPress={() => {
-              router.push({
-                pathname: NOTE_SCHEDULE_ROUTE,
-                params: { noteId },
-              });
-            }}
-            testID="note-schedule-open"
-            accessibilityLabel={COPY.noteView.openScheduleA11y}
-          >
-            {COPY.noteView.schedule}
-          </Button>
-          <NoteConnectionBadge
-            status={note.connection}
-            label={view.connectionLabel}
-            testID={view.connectionTestID}
-          />
-        </Box>
-      </Box>
+      {/*
+        Шапка вне прокрутки (CAP-1): заголовок заметки живёт в контенте и
+        прокручивается вместе с ним, поэтому шапка несёт только «назад» и
+        правые действия — статус соединения (без роли кнопки) и существующий
+        вход в расписание. Самодельная верхняя строка «`Schedule` + статус»
+        уходит: её содержимое становится правой зоной шапки.
+      */}
+      <PageHeader
+        onBack={goBack}
+        actions={
+          <>
+            <NoteConnectionBadge
+              status={note.connection}
+              label={view.connectionLabel}
+              testID={view.connectionTestID}
+            />
+            {/*
+              Переход на расписание (E7-S5, AC6; CAP-5). Кнопка есть у открытой
+              заметки, а не у списка: расписание принадлежит заметке, и вернуться
+              из него нужно штатным `back`. Маршрут вложенный
+              (`/note/<id>/schedule`), поэтому существующий `note/[noteId]` не
+              меняется и глубокие ссылки не вводятся.
+            */}
+            <ActionIcon
+              icon="calendar-outline"
+              label={COPY.noteView.openScheduleA11y}
+              onPress={() => {
+                router.push({
+                  pathname: NOTE_SCHEDULE_ROUTE,
+                  params: { noteId },
+                });
+              }}
+              iconSize={24}
+              testID="note-schedule-open"
+            />
+          </>
+        }
+      />
 
       {view.kind === 'loading' ? <NoteViewLoading count={view.skeletonCount} /> : null}
 

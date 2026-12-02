@@ -18,6 +18,7 @@ export * from './icon';
 export * from './input';
 export * from './link';
 export * from './list-row';
+export * from './page-header';
 export * from './popover';
 export * from './provider';
 export * from './screen';

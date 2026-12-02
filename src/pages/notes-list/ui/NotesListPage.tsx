@@ -24,18 +24,20 @@ import {
 import { SessionNotice, sessionAuth, useSession } from '@/entities/session';
 import { usePersonalWorkspace, useWorkspaceDirectory } from '@/entities/workspace';
 import { DeleteNoteButton, RestoreNoteButton, trashItemView } from '@/features/delete-note';
-import { COPY, NOTE_ROUTE, ROUTES } from '@/shared/config';
+import { COPY, FOLDER_SETTINGS_ROUTE, NOTE_ROUTE, ROUTES } from '@/shared/config';
 import {
+  ActionIcon,
   AppBottomPadded,
-  Badge,
   Box,
   Button,
   EmptyState,
   Icon,
+  PageHeader,
   Screen,
   Spinner,
   Text,
   useAppScrollPaddingBottom,
+  usePageBack,
 } from '@/shared/ui';
 import { ConflictSheet } from '@/widgets/conflict-sheet';
 
@@ -93,7 +95,12 @@ import { NotesListError } from './NotesListError';
  * Состояния (E6-S8, AC6) решает чистое ядро `model/screenState.ts`, а не JSX:
  * `trash-empty` — состояние, а не ошибка, а `testID`-контракт
  * (`notes-trash-open`, `notes-trash-list`, `note-restore`, `notes-trash-empty`,
- * `notes-folder`, `notes-folder-label`) проверяется статическим стражем.
+ * `notes-sync-status`, `page-header-subtitle`) проверяется статическим стражем.
+ *
+ * Верх страницы — общая шапка (`shared/ui/page-header`, CAP-1): заголовок
+ * `Notes`/`Trash`, имя папки подзаголовком, справа статус синхронизации и
+ * настройки папки. Самодельной верхней строки у экрана больше нет, а правило
+ * «история или fallback» для «назад» живёт в `usePageBack`, а не здесь.
  */
 
 /** Сколько скелетонов висит в хвосте, пока читается следующая страница. */
@@ -113,8 +120,8 @@ if (
  * как называется её кнопка, а второй словарь идентификаторов разошёлся бы с тем,
  * что проверяет `src/test/__tests__/notesListBoundary.test.ts`.
  */
-const NOTES_FOLDER_TEST_ID = 'notes-folder';
-const NOTES_FOLDER_LABEL_TEST_ID = 'notes-folder-label';
+const NOTES_FOLDER_SETTINGS_TEST_ID = 'notes-folder-settings';
+const NOTES_SYNC_STATUS_TEST_ID = 'notes-sync-status';
 const NOTES_FOLDER_UNAVAILABLE_TEST_ID = 'notes-list-folder-unavailable';
 const NOTES_FOLDER_UNAVAILABLE_BACK_TEST_ID = 'notes-list-folder-unavailable-back';
 const NOTES_FOLDER_UNAVAILABLE_TRASH_TEST_ID = 'notes-list-folder-unavailable-trash';
@@ -751,72 +758,113 @@ export function NotesListPage({ initialMode = 'list', folder }: NotesListPagePro
   // Хук до early-return: иначе нарушим rules of hooks на `sign-in`.
   const scrollBottomPad = useAppScrollPaddingBottom();
 
+  /**
+   * «Назад» списка (CAP-2): история, а без неё — корень приложения.
+   *
+   * Родитель места — список областей: заметки живут только внутри папки, и
+   * второго адреса у корня нет (`ROUTES.workspaces` — тот же `/`). Хук до
+   * early-return по той же причине, что и `useAppScrollPaddingBottom`.
+   */
+  const goBack = usePageBack({ fallback: ROUTES.workspaces });
+
   if (screen.kind === 'sign-in') {
     return null;
   }
 
   const inTrash = mode === 'trash';
+  const folderSettingsId = folder?.id ?? null;
+
+  /**
+   * Подзаголовок шапки — имя папки (header-contract.md).
+   *
+   * Бейдж папки стал подзаголовком, а не отдельной меткой: в корзине его нет
+   * вовсе (корзина общая для всех папок), и подписи для скринридера тоже — она
+   * есть ровно там, где нарисовано имя.
+   */
+  const folderHeader = inTrash || !folderBadge.visible ? undefined : folderBadge;
+  const headerSubtitle = folderHeader?.label;
+  const headerSubtitleAccessibilityLabel = folderHeader?.accessibilityLabel;
+
+  /**
+   * Правая зона шапки (header-contract.md): статус синхронизации и настройки
+   * папки — только у списка. В корзине их нет: корзина общая для всех папок, и
+   * ни статус папки, ни её настройки к ней не относятся.
+   */
+  const headerActions = inTrash ? undefined : (
+    <>
+      <Box
+        className="flex-row items-center"
+        testID={NOTES_SYNC_STATUS_TEST_ID}
+        accessibilityLabel={syncView.label}
+      >
+        {syncStatus.running ? (
+          <Spinner size="sm" testID="notes-sync-spinner" />
+        ) : (
+          <Icon
+            name={
+              syncView.tone === 'danger'
+                ? 'alert-circle'
+                : syncStatus.runs > 0
+                  ? 'checkmark-circle'
+                  : 'cloud-offline-outline'
+            }
+            size={22}
+            tone={
+              syncView.tone === 'danger'
+                ? 'danger'
+                : syncStatus.runs > 0
+                  ? 'success'
+                  : 'muted'
+            }
+          />
+        )}
+      </Box>
+
+      {/* Настройки папки — существующий маршрут для `folder.id`, не новая
+          функция: шестерёнка только открывает `/workspace/<id>`. */}
+      {folderSettingsId === null ? null : (
+        <ActionIcon
+          icon="settings-outline"
+          label={COPY.notes.workspaceSettings}
+          onPress={() => {
+            router.push({
+              pathname: FOLDER_SETTINGS_ROUTE,
+              params: { workspaceId: folderSettingsId },
+            });
+          }}
+          iconSize={24}
+          testID={NOTES_FOLDER_SETTINGS_TEST_ID}
+        />
+      )}
+    </>
+  );
 
   return (
     <Screen testID="notes-list-screen">
-      <Box padding="md" gap="sm">
-        {/* Шапка папки и синхронизации — только у списка. В корзине сверху
-            только заголовок: корзина общая для всех папок, и подписывать её
-            папкой значило бы обещать фильтр, которого нет. */}
-        {inTrash ? null : (
-          <Box className="flex-row items-center justify-between">
-            {folderBadge.visible ? (
-              <Box testID={NOTES_FOLDER_TEST_ID}>
-                <Badge
-                  testID={NOTES_FOLDER_LABEL_TEST_ID}
-                  accessibilityLabel={folderBadge.accessibilityLabel}
-                >
-                  {folderBadge.label}
-                </Badge>
-              </Box>
-            ) : (
-              <Box />
-            )}
+      {/*
+        Шапка вне прокрутки (CAP-1): она остаётся на месте в любом состоянии
+        страницы — загрузка, пусто, ошибка, недоступная папка, корзина. Папка
+        стала подзаголовком (`page-header-subtitle`), а не отдельным бейджем.
+      */}
+      <PageHeader
+        title={inTrash ? COPY.notes.trashTitle : COPY.notes.title}
+        subtitle={headerSubtitle}
+        subtitleAccessibilityLabel={headerSubtitleAccessibilityLabel}
+        onBack={goBack}
+        actions={headerActions}
+      />
 
-            <Box
-              className="flex-row items-center"
-              testID="notes-sync-status"
-              accessibilityLabel={syncView.label}
-            >
-              {syncStatus.running ? (
-                <Spinner size="sm" testID="notes-sync-spinner" />
-              ) : (
-                <Icon
-                  name={
-                    syncView.tone === 'danger'
-                      ? 'alert-circle'
-                      : syncStatus.runs > 0
-                        ? 'checkmark-circle'
-                        : 'cloud-offline-outline'
-                  }
-                  size={22}
-                  tone={
-                    syncView.tone === 'danger'
-                      ? 'danger'
-                      : syncStatus.runs > 0
-                        ? 'success'
-                        : 'muted'
-                  }
-                />
-              )}
-            </Box>
-          </Box>
-        )}
-
-        <Text variant="title">
-          {inTrash ? COPY.notes.trashTitle : COPY.notes.title}
-        </Text>
-
-        {/* `DEGRADED` не выкидывает из приложения (AC3), но объясняет, почему
-            изменения недоступны: баннер приходит из `entities/session`. */}
-        {screen.showDegradedBanner ? <SessionNotice /> : null}
-        {refreshBanner}
-      </Box>
+      {/*
+        Баннеры — под шапкой и не прячут её (CAP-6). `DEGRADED` не выкидывает из
+        приложения (AC3), но объясняет, почему изменения недоступны: баннер
+        приходит из `entities/session`.
+      */}
+      {screen.showDegradedBanner || refreshBanner !== null ? (
+        <Box padding="md" gap="sm">
+          {screen.showDegradedBanner ? <SessionNotice /> : null}
+          {refreshBanner}
+        </Box>
+      ) : null}
 
       {screen.kind === 'list' || screen.kind === 'trash-list' ? (
         <Box fill>

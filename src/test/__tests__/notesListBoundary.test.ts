@@ -20,6 +20,7 @@ import { describe, expect, it } from 'vitest';
 const PROJECT_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const SOURCE_EXTENSIONS = ['.ts', '.tsx'];
 const NOTES_LIST_PAGE = join(PROJECT_ROOT, 'src', 'pages', 'notes-list', 'ui', 'NotesListPage.tsx');
+const PAGE_HEADER = join(PROJECT_ROOT, 'src', 'shared', 'ui', 'page-header', 'PageHeader.tsx');
 const APP_TAB_BAR_HOST = join(PROJECT_ROOT, 'app', 'providers', 'AppTabBarHost.tsx');
 const SYNC_NOTES = join(PROJECT_ROOT, 'src', 'shared', 'lib', 'sync', 'notes.ts');
 const CREATE_NOTE = join(PROJECT_ROOT, 'src', 'features', 'create-note');
@@ -78,10 +79,19 @@ describe('разметка корзины и шапки папки (AC6; E8-S7, 
       expect(page).toContain(testID);
     }
 
-    // Бейдж папки — часть разметки списка (E8-S7): шапка подписана именем из
-    // маршрута или видом папки, и это тот же `testID`-контракт.
-    for (const testID of ['notes-folder', 'notes-folder-label']) {
-      expect(page).toContain(`'${testID}'`);
+    // Бейдж папки стал подзаголовком общей шапки (header-contract.md): прежние
+    // `notes-folder`/`notes-folder-label` заменены `page-header-subtitle` — сам
+    // `testID` объявлен в срезе шапки, а страница передаёт в него имя папки и
+    // подпись для скринридера. Это явная замена, а не потеря контракта.
+    expect(page).toContain('<PageHeader');
+    expect(page).toContain('subtitle={headerSubtitle}');
+    expect(page).toContain('subtitleAccessibilityLabel={headerSubtitleAccessibilityLabel}');
+    expect(read(PAGE_HEADER)).toContain("subtitle: 'page-header-subtitle'");
+
+    // Старые идентификаторы бейджа не возвращаются: папка больше не отдельный
+    // бейдж, и второй способ её подписать разошёлся бы с шапкой.
+    for (const oldTestID of ['notes-folder', 'notes-folder-label']) {
+      expect(page).not.toContain(`'${oldTestID}'`);
     }
 
     // Старых идентификаторов «активной области» нет: их возврат не должен

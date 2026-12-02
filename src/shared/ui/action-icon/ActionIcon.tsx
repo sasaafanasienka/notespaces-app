@@ -39,6 +39,14 @@ export type ActionIconProps = {
 	 * не спорит с заголовком.
 	 */
 	readonly size?: ActionIconSize;
+	/**
+	 * Размер иконки, если он не выводится из `size`.
+	 *
+	 * Нужен шапке: по контракту (`header-contract.md`) её иконки — 24 при области
+	 * нажатия 44, а `size` связывает коробку и глиф одним числом. Переопределение
+	 * меняет только глиф: зона нажатия остаётся прежней.
+	 */
+	readonly iconSize?: number;
 	readonly tone?: IconTone;
 	readonly testID?: string;
 };
@@ -49,6 +57,7 @@ export function ActionIcon({
 	onPress,
 	disabled = false,
 	size = "md",
+	iconSize,
 	tone = "default",
 	testID,
 }: ActionIconProps) {
@@ -67,7 +76,7 @@ export function ActionIcon({
 		>
 			<Icon
 				name={icon}
-				size={dimensions.icon}
+				size={iconSize ?? dimensions.icon}
 				tone={disabled ? "muted" : tone}
 			/>
 		</Pressable>

@@ -421,6 +421,27 @@ export interface NoteSessionView {
   /** `notes.type` документа: чек-лист рисуется своей веткой экрана (E9-S2, AC1). */
   readonly noteType: string;
   /**
+   * `notes.workspace_id` открытой заметки (CAP-2; AD-24, AD-50).
+   *
+   * Папка, в которую возвращает «назад» без истории: экран открытой заметки
+   * обязан уметь построить адрес списка своей папки, а параметры маршрута
+   * второго источника не заводят. Значение приходит из уже прочитанной строки
+   * проекции (`NoteRow.workspace_id`), а не из нового запроса и не из документа:
+   * поле схемы не появляется (AD-43).
+   *
+   * `null` — строки `notes` ещё нет: черновик живёт в outbox, и его workspace
+   * известен только команде `CREATE_NOTE`. Тогда fallback экрана — корень
+   * приложения, а не «назад без fallback» (CAP-2).
+   */
+  readonly workspaceId: string | null;
+  /**
+   * `notes.updated_at` открытой заметки (CAP-4; AD-24).
+   *
+   * Дата мета-строки заметки: существующая дата строки проекции, а не новое
+   * поле схемы и не дата документа. У черновика строки нет — `null`.
+   */
+  readonly updatedAt: string | null;
+  /**
    * Счётчик изменений документа у чек-листа (E9-S2, AC1).
    *
    * Единственный признак, по которому экран перечитывает пункты: тело `TEXT`
@@ -508,6 +529,8 @@ export const INITIAL_NOTE_SESSION_VIEW: NoteSessionView = {
   editable: false,
   readOnlyReason: null,
   noteType: 'TEXT',
+  workspaceId: null,
+  updatedAt: null,
   checklistRevision: 0,
   checklistReadOnlyReason: null,
   connection: 'offline',
@@ -544,6 +567,17 @@ export interface NoteSessionNote {
    * заметка станет `READY` и соединение откроется.
    */
   readonly draft?: boolean;
+  /**
+   * `notes.workspace_id` строки проекции (CAP-2).
+   *
+   * Необязательно по той же причине, что `scheduleKind`: черновик и старые
+   * харнессы его не передают, и отсутствие означает «папка неизвестна» — ровно
+   * то же, что `null`. Нового чтения поле не заводит: строка `notes` уже
+   * прочитана (`listByIds`), и колонка у неё есть.
+   */
+  readonly workspaceId?: string | null;
+  /** `notes.updated_at` строки проекции; `undefined` — как `null` (CAP-4). */
+  readonly updatedAt?: string | null;
 }
 
 /** Локальное состояние контента вместе с причиной недоступности (AC2). */
@@ -716,6 +750,15 @@ interface ActiveSession {
    * решает чистая функция `checklistCheckAction`, а не контроллер (AD-20, AD-49).
    */
   scheduleKind: string | null;
+  /**
+   * Папка и дата строки проекции (CAP-2, CAP-4).
+   *
+   * Читаются один раз при открытии из той же строки `notes`, что и `noteType`:
+   * второго запроса и второго источника нет. Черновик строки не имеет — оба
+   * поля `null`.
+   */
+  workspaceId: string | null;
+  updatedAt: string | null;
   /** Счётчик изменений документа у чек-листа (E9-S2, AC1). */
   checklistRevision: number;
   doc: Y.Doc | null;
@@ -940,6 +983,8 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
       next.editable === view.editable &&
       next.readOnlyReason === view.readOnlyReason &&
       next.noteType === view.noteType &&
+      next.workspaceId === view.workspaceId &&
+      next.updatedAt === view.updatedAt &&
       next.checklistRevision === view.checklistRevision &&
       next.checklistReadOnlyReason === view.checklistReadOnlyReason &&
       next.connection === view.connection &&
@@ -1310,6 +1355,16 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
       session.noteType = note.noteType;
       session.generation = note.generation;
       session.scheduleKind = note.scheduleKind ?? null;
+      session.workspaceId = note.workspaceId ?? null;
+      session.updatedAt = note.updatedAt ?? null;
+
+      // Папка и дата — из той же строки проекции, что тип и поколение (CAP-2,
+      // CAP-4). Публикуются сразу: экран строит fallback «назад» и мета-строку
+      // независимо от того, скачается ли контент.
+      publishFor(session, {
+        workspaceId: session.workspaceId,
+        updatedAt: session.updatedAt,
+      });
 
       // Черновик (E6-S8, AC2): локальный документ есть, а строки `notes` нет.
       // Скачивать нечего — серверной заметки ещё не существует, — и сокет до
@@ -1523,6 +1578,8 @@ export function createNoteSession(deps: NoteSessionDeps): NoteSessionController 
         noteType: 'TEXT',
         generation: 0,
         scheduleKind: null,
+        workspaceId: null,
+        updatedAt: null,
         checklistRevision: 0,
         doc: null,
         handle: null,

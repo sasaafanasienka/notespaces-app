@@ -222,8 +222,14 @@ describe('недоступная папка и подпись для незря�
     expect(page).toContain('folderGone');
   });
 
-  it('бейдж папки получает подпись для скринридера', () => {
-    expect(pageCode()).toContain('accessibilityLabel={folderBadge.accessibilityLabel}');
+  it('подзаголовок шапки получает подпись для скринридера', () => {
+    // Папка стала подзаголовком общей шапки (header-contract.md): подпись
+    // для незрячих по-прежнему берётся из модели (`folderBadge`), а не
+    // собирается в разметке, и уходит в шапку отдельным пропсом.
+    const page = pageCode();
+
+    expect(page).toContain('folderHeader?.accessibilityLabel');
+    expect(page).toContain('subtitleAccessibilityLabel={headerSubtitleAccessibilityLabel}');
   });
 
   it('бар решает создание моделью, а не своей копией правила', () => {
