@@ -18,7 +18,8 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.sasaafanasienka.notespacesapp"
+      "package": "com.sasaafanasienka.notespacesapp",
+      "versionCode": 2
     },
     "web": {
       "output": "server",
