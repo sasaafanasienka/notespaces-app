@@ -38,6 +38,16 @@ APK появится в `android/app/build/outputs/apk/release/app-release.apk`.
 
 Release-сборка в сгенерированном проекте подписывается локальным `android/app/debug.keystore`. Чтобы обновления через Obtainium устанавливались поверх предыдущих версий, этот же ключ нужно сохранять между релизами.
 
+## Выпуск новой версии
+
+Версию нужно поднять одновременно в четырёх местах:
+
+- `app.json` — `expo.version` и `expo.android.versionCode` (versionCode всегда увеличивается);
+- `package.json` и `package-lock.json` — поле `version`;
+- `src/shared/config/app.ts` — `APP_VERSION`.
+
+Затем собрать APK по инструкции выше, убедиться, что подпись прежняя, и создать GitHub Release с тегом `vX.Y.Z`, приложив APK как ассет (например, `builds/NoteSpaces-X.Y.Z.apk`).
+
 ## Структура
 
 - `app/` — маршруты Expo Router.
