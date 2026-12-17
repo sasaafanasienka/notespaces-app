@@ -349,7 +349,7 @@ describe('yjsSchema: исполнение на пути записи (AC5; AD-44
         options(database),
       );
 
-      expect(result).toMatchObject({ ok: true, sent: true, itemCount: 1, itemIds: [ITEM_A] });
+      expect(result).toMatchObject({ ok: true, sent: false, itemCount: 1, itemIds: [ITEM_A] });
       expect(await tailRowCount(database)).toBe(1);
 
       // Запись создала корень `items` — ровно им, а не чтением (AD-43).

@@ -188,7 +188,9 @@ describe('E8: схема не сдвинулась, кроме справочн�
 
     expect(migrations).toContain('LATEST_SCHEMA_VERSION');
     // Миграций ровно восемь: новая таблица или колонка потребовала бы девятой.
-    expect(productFiles(join(SOURCE_ROOT, 'shared', 'lib', 'storage', 'migrations'))).toHaveLength(10);
+    // E11-S4 adds forward migration 0009 (savedRevision/publication).
+    // E11-S7 adds forward migration 0010 (offline draft/legacy migration).
+    expect(productFiles(join(SOURCE_ROOT, 'shared', 'lib', 'storage', 'migrations'))).toHaveLength(12);
 
     for (const table of [
       'notes',
@@ -200,6 +202,8 @@ describe('E8: схема не сдвинулась, кроме справочн�
       'schedules',
       'occurrences',
       'workspaces',
+      'note_saved_revisions',
+      'note_drafts',
     ]) {
       expect(wipe, table).toContain(`'${table}'`);
     }

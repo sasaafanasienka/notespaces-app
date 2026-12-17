@@ -164,7 +164,7 @@ describe('commitChecklistMutation: durable-before-send (AC5)', () => {
     );
   }
 
-  it('writes one tail row per action and sends exactly that update', async () => {
+  it('writes one tail row per action and sends no SYNC frame in 2.0.0', async () => {
     const database = await openDatabase();
     const doc = documentWithItems([ITEM_A]);
     const sent: Uint8Array[] = [];
@@ -189,7 +189,7 @@ describe('commitChecklistMutation: durable-before-send (AC5)', () => {
 
       expect(result).toMatchObject({
         ok: true,
-        sent: true,
+        sent: false,
         itemCount: 2,
         itemIds: [ITEM_A, ITEM_B],
       });
@@ -204,9 +204,9 @@ describe('commitChecklistMutation: durable-before-send (AC5)', () => {
 
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ seq: 1, generation: GENERATION, acked: 0 });
-      expect(sent).toHaveLength(1);
-      // Кадр несёт ровно те байты, что легли в строку.
-      expect(sent[0]?.length).toBe(rows[0]?.bytes);
+      // В 2.0.0 локальная правка durable и не публикуется SYNC-кадром.
+      expect(sent).toHaveLength(0);
+      expect(result.bytes).toBe(rows[0]?.bytes);
     } finally {
       doc.destroy();
     }
@@ -1089,47 +1089,7 @@ describe('E10-S3: политика перестановки в двери (AC1, 
     return doc;
   }
 
-  it('peerCount > 0: REORDER_BLOCKED_PEER без строки, кадра и мутации', async () => {
-    const database = await openDatabase();
-    const doc = documentWithItems([ITEM_A, ITEM_B]);
-    const before = documentBytes(doc);
-    const sent: Uint8Array[] = [];
-    const executed: string[] = [];
-
-    try {
-      const result = await commitChecklistMutation(
-        {
-          noteId: NOTE_ID,
-          generation: GENERATION,
-          doc,
-          mutation: (items) => {
-            executed.push('mutation');
-            moveItem(items, ITEM_B, 0);
-          },
-          reorder: { peerCount: 1 },
-          send: (update) => {
-            sent.push(update);
-
-            return true;
-          },
-        },
-        options(database),
-      );
-
-      expect(result).toEqual({ ok: false, code: 'REORDER_BLOCKED_PEER' });
-      // Отказ пришёл до мутации: на копии не исполнялось ничего, поэтому и
-      // транзакции на клоне не было (AC3).
-      expect(executed).toEqual([]);
-      expect(await tailRows(database)).toHaveLength(0);
-      expect(sent).toHaveLength(0);
-      expect(documentBytes(doc)).toEqual(before);
-      expect(readChecklistItems(doc).map((item) => item.id)).toEqual([ITEM_A, ITEM_B]);
-    } finally {
-      doc.destroy();
-    }
-  });
-
-  it('документ вне схемы: DOCUMENT_SCHEMA_INVALID с тем же следом (AD-43)', async () => {
+  it('документ вне схемы: типизированный отказ читателя с тем же следом (AD-43)', async () => {
     const database = await openDatabase();
     const doc = duplicateIdDocument();
     const before = documentBytes(doc);
@@ -1146,7 +1106,6 @@ describe('E10-S3: политика перестановки в двери (AC1, 
             executed.push('mutation');
             moveItem(items, ITEM_A, 1);
           },
-          reorder: { peerCount: 0 },
           send: (update) => {
             sent.push(update);
 
@@ -1156,8 +1115,11 @@ describe('E10-S3: политика перестановки в двери (AC1, 
         options(database),
       );
 
-      expect(result).toEqual({ ok: false, code: 'DOCUMENT_SCHEMA_INVALID' });
-      expect(executed).toEqual([]);
+      // Без peer-политики дверь доходит до валидации клона и возвращает код
+      // читателя формы (дубликат id) — документ при этом не тронут и в хвост
+      // ничего не записано.
+      expect(result).toEqual({ ok: false, code: 'CHECKLIST_DUPLICATE_ITEM_ID' });
+      expect(executed).toEqual(['mutation']);
       expect(await tailRows(database)).toHaveLength(0);
       expect(sent).toHaveLength(0);
       // Документ не «чинится»: байты прежние, дубликат на месте (AD-43).
@@ -1167,33 +1129,7 @@ describe('E10-S3: политика перестановки в двери (AC1, 
     }
   });
 
-  it('оба нарушения: код первого правила — сначала «есть другой клиент»', async () => {
-    const database = await openDatabase();
-    const doc = duplicateIdDocument();
-
-    try {
-      const result = await commitChecklistMutation(
-        {
-          noteId: NOTE_ID,
-          generation: GENERATION,
-          doc,
-          mutation: (items) => {
-            moveItem(items, ITEM_A, 1);
-          },
-          reorder: { peerCount: 1 },
-          send: () => true,
-        },
-        options(database),
-      );
-
-      expect(result).toEqual({ ok: false, code: 'REORDER_BLOCKED_PEER' });
-      expect(await tailRows(database)).toHaveLength(0);
-    } finally {
-      doc.destroy();
-    }
-  });
-
-  it('peerCount = 0: перестановка идёт дверью — одна строка, один кадр, порядок 2,1,3', async () => {
+  it('перестановка идёт дверью — одна строка, без SYNC-кадра, порядок 2,1,3', async () => {
     const database = await openDatabase();
     const doc = documentWithItems([ITEM_A, ITEM_B, ITEM_C]);
     const textBefore = new Map(
@@ -1210,7 +1146,6 @@ describe('E10-S3: политика перестановки в двери (AC1, 
           mutation: (items) => {
             moveItem(items, ITEM_B, 0);
           },
-          reorder: { peerCount: 0 },
           send: (update) => {
             sent.push(update);
 
@@ -1235,9 +1170,9 @@ describe('E10-S3: политика перестановки в двери (AC1, 
 
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ generation: GENERATION, acked: 0, quarantined: 0 });
-      expect(sent).toHaveLength(1);
-      // Кадр несёт ровно те байты, что легли в строку: durable-before-send.
-      expect(sent[0]?.length).toBe(rows[0]?.bytes);
+      // В 2.0.0 перестановка durable, но не публикуется SYNC-кадром (E11-S1).
+      expect(sent).toHaveLength(0);
+      expect(rows[0]?.bytes).toBeGreaterThan(0);
 
       // Раунд-трип даёт тот же порядок и те же `id` (AC4).
       const replica = new Y.Doc();
@@ -1257,7 +1192,7 @@ describe('E10-S3: политика перестановки в двери (AC1, 
     }
   });
 
-  it('peerCount = 0 и send === false: строка durable и ждёт соединения (acked = 0)', async () => {
+  it('send === false: строка durable и ждёт соединения (acked = 0)', async () => {
     const database = await openDatabase();
     const doc = documentWithItems([ITEM_A, ITEM_B]);
 
@@ -1270,7 +1205,6 @@ describe('E10-S3: политика перестановки в двери (AC1, 
           mutation: (items) => {
             moveItem(items, ITEM_B, 0);
           },
-          reorder: { peerCount: 0 },
           send: () => false,
         },
         options(database),
@@ -1302,7 +1236,6 @@ describe('E10-S3: политика перестановки в двери (AC1, 
           mutation: (items) => {
             moveItem(items, ITEM_A, 5);
           },
-          reorder: { peerCount: 0 },
           send: () => true,
         },
         options(database),

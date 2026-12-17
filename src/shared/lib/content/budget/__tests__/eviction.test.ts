@@ -420,6 +420,7 @@ describe('enforceContentBudget: восстановление после выте
           schemaVersion: 1,
           stateVector: EMPTY_DOCUMENTS[0]?.stateVectorBase64 ?? 'AQEC',
           update: encodeBase64(state),
+          savedRevision: 1,
         }),
       },
     ]);

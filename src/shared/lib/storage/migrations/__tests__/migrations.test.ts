@@ -73,6 +73,8 @@ const YJS_UPDATES_COLUMNS = [
   { name: 'update', type: 'BLOB', notnull: 1, dflt: null, pk: 0 },
   { name: 'acked', type: 'INTEGER', notnull: 1, dflt: '0', pk: 0 },
   { name: 'quarantined', type: 'INTEGER', notnull: 1, dflt: '0', pk: 0 },
+  { name: 'published', type: 'INTEGER', notnull: 1, dflt: '0', pk: 0 },
+  { name: 'draft', type: 'INTEGER', notnull: 1, dflt: '0', pk: 0 },
 ];
 
 /**
@@ -286,8 +288,16 @@ async function readE1E6Snapshot(
   const snapshot: Record<string, ReadonlyArray<Record<string, unknown>>> = {};
 
   for (const table of E1_E6_TABLES) {
+    // v9 adds `published` to `yjs_updates` with DEFAULT 0; compare the columns
+    // that existed before E11 so the test still proves those values were not
+    // rewritten, while the new flag is covered by its own v9 test.
+    const columns =
+      table === 'yjs_updates'
+        ? 'note_id, generation, seq, "update", acked, quarantined'
+        : '*';
+
     snapshot[table] = await driver.getAll<Record<string, unknown>>(
-      `SELECT * FROM ${table} ORDER BY rowid`,
+      `SELECT ${columns} FROM ${table} ORDER BY rowid`,
     );
   }
 
@@ -328,11 +338,13 @@ describe('storage migrations', () => {
   it('applies migrations from scratch and lands on schema version 8', async () => {
     const db = await openTrackedDatabase(await createTemporaryDatabasePath());
 
-    expect(db.schemaVersion).toBe(8);
-    expect(await readUserVersion(db)).toBe(8);
+    expect(db.schemaVersion).toBe(10);
+    expect(await readUserVersion(db)).toBe(10);
 
     expect(await readTableNames(db)).toEqual([
       'access_revocations',
+      'note_drafts',
+      'note_saved_revisions',
       'notes',
       'occurrences',
       'outbox',
@@ -513,6 +525,88 @@ describe('storage migrations', () => {
     expect(rows[0]?.update_blob).toEqual(zero);
     expect(rows[1]?.update_blob).toEqual(single);
     expect(rows[2]?.update_blob).toEqual(large);
+  });
+
+  it('creates durable savedRevision storage and defaults published to 0 (v9)', async () => {
+    const db = await openTrackedDatabase(await createTemporaryDatabasePath());
+
+    // Existing tails from v8 get `published = 0`: they are local unpublished
+    // until a save packet is accepted or compaction moves them into the snapshot.
+    await db.driver.run(
+      'INSERT INTO yjs_updates (note_id, generation, seq, "update") VALUES (?, ?, ?, ?)',
+      ['01JNOTE', 1, 1, new Uint8Array([0x00])],
+    );
+    const tail = await db.driver.getAll<{ published: number }>(
+      'SELECT published FROM yjs_updates WHERE note_id = ?',
+      ['01JNOTE'],
+    );
+    expect(tail).toEqual([{ published: 0 }]);
+
+    const columns = await db.driver.getAll<TableInfoRow>(
+      'PRAGMA table_info(note_saved_revisions)',
+    );
+    expect(columns.map(({ name, type, notnull, dflt_value, pk }) => ({
+      name,
+      type,
+      notnull,
+      dflt: dflt_value,
+      pk,
+    }))).toEqual([
+      { name: 'note_id', type: 'TEXT', notnull: 1, dflt: null, pk: 1 },
+      { name: 'generation', type: 'INTEGER', notnull: 1, dflt: null, pk: 2 },
+      { name: 'saved_revision', type: 'INTEGER', notnull: 1, dflt: '0', pk: 0 },
+    ]);
+
+    // Revision is monotonic and scoped by (note_id, generation).
+    await db.driver.run(
+      `INSERT INTO note_saved_revisions (note_id, generation, saved_revision)
+       VALUES (?, ?, ?)`,
+      ['01JNOTE', 1, 4],
+    );
+    await db.driver.run(
+      `INSERT INTO note_saved_revisions (note_id, generation, saved_revision)
+       VALUES (?, ?, ?)
+       ON CONFLICT(note_id, generation) DO UPDATE SET
+         saved_revision = MAX(note_saved_revisions.saved_revision, excluded.saved_revision)`,
+      ['01JNOTE', 1, 3],
+    );
+    const revision = await db.driver.getAll<{ saved_revision: number }>(
+      'SELECT saved_revision FROM note_saved_revisions WHERE note_id = ?',
+      ['01JNOTE'],
+    );
+    expect(revision).toEqual([{ saved_revision: 4 }]);
+  });
+
+  it('upgrades a v8 database to v9 without rewriting existing tails (E11-S4 AC7)', async () => {
+    const path = await createTemporaryDatabasePath();
+    const raw = await openNodeDatabase(path);
+    openedHandles.push(raw);
+
+    await applyMigrations(raw.driver, 0, MIGRATIONS.slice(0, 8));
+    await raw.driver.run(
+      `INSERT INTO notes (
+        id, workspace_id, title, type, lifecycle,
+        note_generation, version, raw_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['01JNOTE', '01JWORKSPACE', 'Title', 'TEXT', 'READY', 2, 3, '{"id":"01JNOTE"}', '2026-12-16T00:00:00.000Z'],
+    );
+    await raw.driver.run(
+      'INSERT INTO yjs_updates (note_id, generation, seq, "update", acked, quarantined) VALUES (?, ?, ?, ?, ?, ?)',
+      ['01JNOTE', 2, 1, new Uint8Array([0x02]), 0, 0],
+    );
+    await raw.close();
+
+    const db = await openTrackedDatabase(path);
+
+    expect(db.schemaVersion).toBe(10);
+    const tails = await db.driver.getAll<{ seq: number; acked: number; published: number }>(
+      'SELECT seq, acked, published FROM yjs_updates',
+    );
+    expect(tails).toEqual([{ seq: 1, acked: 0, published: 0 }]);
+    const saved = await db.driver.getAll<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM note_saved_revisions',
+    );
+    expect(saved[0]?.total).toBe(0);
   });
 
   it('creates outbox with the exact AD-29 columns and a single pending index (AC1)', async () => {
@@ -753,17 +847,40 @@ describe('storage migrations', () => {
 
     const db = await openTrackedDatabase(path);
 
-    expect(db.schemaVersion).toBe(8);
-    expect(await readUserVersion(db)).toBe(8);
+    expect(db.schemaVersion).toBe(10);
+    expect(await readUserVersion(db)).toBe(10);
     expect(await readSchedulesColumns(db)).toEqual(SCHEDULES_COLUMNS);
     expect(await readOccurrencesColumns(db)).toEqual(OCCURRENCES_COLUMNS);
     expect(await readWorkspacesColumns(db)).toEqual(WORKSPACES_COLUMNS);
 
-    // Ни одна строка E1–E6 не потеряна и не переписана: миграция добавляет
-    // таблицы, а не данные.
-    expect(await readE1E6Snapshot(db.driver)).toEqual(before);
+    // Миграция E11-S7 (v10) намеренно переводит старые note-scoped команды в
+    // терминальное локальное `LEGACY_UNSENT`; все остальные строки/поля
+    // сохраняются. Сравниваем с этим единственным ожидаемым изменением.
+    const legacyBefore = {
+      ...before,
+      outbox: before.outbox?.map((row) => ({ ...row, state: 'LEGACY_UNSENT' })),
+    };
+    expect(await readE1E6Snapshot(db.driver)).toEqual(legacyBefore);
 
-    // Новые таблицы пусты: схема создана, данных в ней ещё нет.
+    // `yjs_updates` старой сборки помечен как явный черновик; сами байты и
+    // `acked`/`quarantined` не переписаны.
+    const tail = await db.driver.getAll<{ seq: number; acked: number; draft: number }>(
+      'SELECT seq, acked, draft FROM yjs_updates ORDER BY seq ASC',
+    );
+    expect(tail).toEqual([
+      { seq: 1, acked: 1, draft: 0 },
+      { seq: 2, acked: 0, draft: 1 },
+    ]);
+    const draftMarker = await db.driver.getAll<{
+      note_id: string;
+      generation: number;
+      base_saved_revision: number;
+    }>('SELECT note_id, generation, base_saved_revision FROM note_drafts');
+    expect(draftMarker).toEqual([
+      { note_id: '01JNOTE', generation: 3, base_saved_revision: -1 },
+    ]);
+
+    // Новые таблицы расписаний/occurrence/workspace пусты.
     for (const table of ['schedules', 'occurrences', 'workspaces'] as const) {
       const rows = await db.driver.getAll<{ total: number }>(
         `SELECT COUNT(*) AS total FROM ${table}`,
@@ -772,9 +889,9 @@ describe('storage migrations', () => {
     }
 
     // Повторный прогон — no-op: версия не растёт, данные не меняются.
-    await expect(applyMigrations(db.driver, db.schemaVersion)).resolves.toBe(8);
-    expect(await readUserVersion(db)).toBe(8);
-    expect(await readE1E6Snapshot(db.driver)).toEqual(before);
+    await expect(applyMigrations(db.driver, db.schemaVersion)).resolves.toBe(10);
+    expect(await readUserVersion(db)).toBe(10);
+    expect(await readE1E6Snapshot(db.driver)).toEqual(legacyBefore);
   });
 
   it('upgrades a v7 database with notes and a trash to v8 without losing a row (AC4 v8)', async () => {
@@ -807,8 +924,8 @@ describe('storage migrations', () => {
 
     const db = await openTrackedDatabase(path);
 
-    expect(db.schemaVersion).toBe(8);
-    expect(await readUserVersion(db)).toBe(8);
+    expect(db.schemaVersion).toBe(10);
+    expect(await readUserVersion(db)).toBe(10);
     // Колонки ровно из миграции v8: пять, PK по `id`, без `CHECK` на enum.
     expect(await readWorkspacesColumns(db)).toEqual(WORKSPACES_COLUMNS);
 
@@ -830,8 +947,8 @@ describe('storage migrations', () => {
     expect(directory[0]?.total).toBe(0);
 
     // Повторное открытие — no-op: версия не растёт.
-    await expect(applyMigrations(db.driver, db.schemaVersion)).resolves.toBe(8);
-    expect(await readUserVersion(db)).toBe(8);
+    await expect(applyMigrations(db.driver, db.schemaVersion)).resolves.toBe(10);
+    expect(await readUserVersion(db)).toBe(10);
   });
 
   it('upgrades a v3 database with E1–E5 data to the latest schema without losing a row (AC1)', async () => {
@@ -872,8 +989,8 @@ describe('storage migrations', () => {
 
     const db = await openTrackedDatabase(path);
 
-    expect(db.schemaVersion).toBe(8);
-    expect(await readUserVersion(db)).toBe(8);
+    expect(db.schemaVersion).toBe(10);
+    expect(await readUserVersion(db)).toBe(10);
     expect(await readOutboxColumns(db)).toEqual(OUTBOX_COLUMNS);
     expect(await readAccessRevocationsColumns(db)).toEqual(ACCESS_REVOCATIONS_COLUMNS);
 
@@ -939,8 +1056,8 @@ describe('storage migrations', () => {
 
     const db = await openTrackedDatabase(path);
 
-    expect(db.schemaVersion).toBe(8);
-    expect(await readUserVersion(db)).toBe(8);
+    expect(db.schemaVersion).toBe(10);
+    expect(await readUserVersion(db)).toBe(10);
     expect(await readAccessRevocationsColumns(db)).toEqual(ACCESS_REVOCATIONS_COLUMNS);
 
     // Миграция добавляет таблицу, а не данные: строки E1–E5 на месте.
@@ -989,8 +1106,8 @@ describe('storage migrations', () => {
 
     const db = await openTrackedDatabase(path);
 
-    expect(db.schemaVersion).toBe(8);
-    expect(await readUserVersion(db)).toBe(8);
+    expect(db.schemaVersion).toBe(10);
+    expect(await readUserVersion(db)).toBe(10);
     expect(await readYjsSnapshotColumns(db)).toEqual(YJS_SNAPSHOT_COLUMNS);
     expect(await readYjsUpdatesColumns(db)).toEqual(YJS_UPDATES_COLUMNS);
 
@@ -1065,8 +1182,8 @@ describe('storage migrations', () => {
 
     const db = await openTrackedDatabase(path);
 
-    expect(db.schemaVersion).toBe(8);
-    expect(await readUserVersion(db)).toBe(8);
+    expect(db.schemaVersion).toBe(10);
+    expect(await readUserVersion(db)).toBe(10);
     expect(await readYjsSnapshotColumns(db)).toEqual(YJS_SNAPSHOT_COLUMNS);
 
     const notes = await db.driver.getAll<{ id: string; title: string }>(
@@ -1118,8 +1235,8 @@ describe('storage migrations', () => {
 
     const second = await openTrackedDatabase(path);
 
-    expect(second.schemaVersion).toBe(8);
-    expect(await readUserVersion(second)).toBe(8);
+    expect(second.schemaVersion).toBe(10);
+    expect(await readUserVersion(second)).toBe(10);
 
     const schemaAfter = await second.driver.getAll<{ schema_version: number }>(
       'PRAGMA schema_version',
@@ -1150,7 +1267,7 @@ describe('storage migrations', () => {
 
     expect(thrown).toBeInstanceOf(SchemaNewerThanAppError);
     expect((thrown as SchemaNewerThanAppError).schemaVersion).toBe(99);
-    expect((thrown as SchemaNewerThanAppError).supportedVersion).toBe(8);
+    expect((thrown as SchemaNewerThanAppError).supportedVersion).toBe(10);
 
     // Неудачное открытие закрывает соединение, чтобы не держать файл.
     await expect(handle.driver.getAll('PRAGMA user_version')).rejects.toThrow();
@@ -1256,8 +1373,8 @@ describe('storage migrations', () => {
     }
   });
 
-  it('reports the latest schema version as 8 (AC1)', () => {
-    expect(LATEST_SCHEMA_VERSION).toBe(8);
+  it('reports the latest schema version as 10 (AC1)', () => {
+    expect(LATEST_SCHEMA_VERSION).toBe(10);
     expect(MIGRATIONS.map(({ name }) => name)).toEqual([
       'init',
       'yjs_snapshot',
@@ -1267,6 +1384,8 @@ describe('storage migrations', () => {
       'schedules',
       'occurrences',
       'workspaces',
+      'saved_revisions',
+      'offline_drafts',
     ]);
   });
 });

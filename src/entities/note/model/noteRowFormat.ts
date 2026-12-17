@@ -234,7 +234,14 @@ export interface NoteRowSyncNotice {
 export const NOTE_ROW_SYNC_NOTICES = {
   conflict: { testID: 'note-row-conflict', text: COPY.notes.conflict, tone: 'accent' },
   unsaved: { testID: 'note-row-unsaved', text: COPY.notes.unsaved, tone: 'danger' },
-} as const satisfies Readonly<Record<'conflict' | 'unsaved', NoteRowSyncNotice>>;
+  deleteBlocked: {
+    testID: 'note-delete-blocked',
+    text: COPY.notes.deleteBlockedByEditing,
+    tone: 'danger',
+  },
+} as const satisfies Readonly<
+  Record<'conflict' | 'unsaved' | 'deleteBlocked', NoteRowSyncNotice>
+>;
 
 /**
  * Пометка по публичному состоянию синхронизации (E6-S6, AC7).
@@ -255,6 +262,12 @@ export function formatNoteSyncNotice(
   }
 
   if (sync.kind === 'unsaved') {
+    if (sync.code === 'NOTE_BUSY') {
+      // E11-S6, AC4: удаление занятой заметки — отдельный понятный отказ в
+      // строке, а не общее «не сохранено · NOTE_BUSY».
+      return NOTE_ROW_SYNC_NOTICES.deleteBlocked;
+    }
+
     // Код может быть неизвестен (после рестарта): тогда честное «не сохранено» без
     // выдуманного кода, а не `UNSUPPORTED` вместо него (AD-38).
     if (sync.code === null) {

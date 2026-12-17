@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+﻿import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -57,7 +57,7 @@ function ticketBody(): string {
   return JSON.stringify({
     ticket: TICKET,
     websocketUrl: SOCKET_BASE,
-    protocol: 'notespaces-yjs-v1',
+    protocol: 'notespaces-yjs-v2',
     noteGeneration: 1,
     expiresAt: new Date(Date.now() + REALTIME_TICKET_MAX_AGE_MS).toISOString(),
   });
@@ -162,7 +162,7 @@ describe('console interception on every ticket failure path (AC5)', () => {
         body: JSON.stringify({
           ticket: TICKET,
           websocketUrl: SOCKET_BASE,
-          protocol: 'notespaces-yjs-v1',
+          protocol: 'notespaces-yjs-v2',
           // Нарушение контракта: генерация не целое ≥ 1.
           noteGeneration: 0,
           expiresAt: '2026-11-12T18:01:00.000Z',

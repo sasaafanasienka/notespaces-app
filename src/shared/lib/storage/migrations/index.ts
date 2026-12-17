@@ -16,6 +16,8 @@ import { migration as migration0005 } from './0005_access_revocations';
 import { migration as migration0006 } from './0006_schedules';
 import { migration as migration0007 } from './0007_occurrences';
 import { migration as migration0008 } from './0008_workspaces';
+import { migration as migration0009 } from './0009_saved_revisions';
+import { migration as migration0010 } from './0010_offline_drafts';
 
 export interface Migration {
   /** Версия схемы после применения этой миграции. */
@@ -35,6 +37,8 @@ export const MIGRATIONS: readonly Migration[] = [
   migration0006,
   migration0007,
   migration0008,
+  migration0009,
+  migration0010,
 ];
 
 /** Максимальная версия схемы, известная этой сборке приложения. */

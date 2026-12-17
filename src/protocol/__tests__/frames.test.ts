@@ -38,9 +38,13 @@ describe('frame envelope', () => {
       DURABLE_STATE_VECTOR: 2,
       PING: 3,
       PONG: 3,
+      SAVE: 4,
+      SAVE_RESULT: 5,
+      LEASE_STATE: 6,
+      SAVED_UPDATE: 7,
       ERROR: 127,
     });
-    expect(SUB_PROTOCOL).toBe('notespaces-yjs-v1');
+    expect(SUB_PROTOCOL).toBe('notespaces-yjs-v2');
     expect(REALTIME_SUBPROTOCOL).toBe(SUB_PROTOCOL);
   });
 
@@ -131,6 +135,28 @@ describe('frame envelope', () => {
       { frameType: 'DURABLE_STATE_VECTOR', payload },
       { frameType: 'ERROR', error: ERROR_BODY },
       { frameType: 'PONG', payload },
+      {
+        frameType: 'SAVE_RESULT',
+        result: { requestId: '01K8E9J6DGNQ4X2ZH4T7W3C5YM', status: 'SAVED' },
+      },
+      {
+        frameType: 'LEASE_STATE',
+        observation: {
+          noteId: '01K8E9J6DGNQ4X2ZH4T7W3C5YM',
+          state: 'FREE',
+          lease: null,
+          savedRevision: 1,
+          noteGeneration: 1,
+        },
+      },
+      {
+        frameType: 'SAVED_UPDATE',
+        saved: {
+          noteId: '01K8E9J6DGNQ4X2ZH4T7W3C5YM',
+          savedRevision: 2,
+          update: 'AQEC',
+        },
+      },
     ];
 
     for (const frame of cases) {
@@ -145,6 +171,97 @@ describe('frame envelope', () => {
     expect(() =>
       encodeFrame({ frameType: 'PING', payload }, { direction: 'server-to-client' }),
     ).toThrow(ProtocolFrameError);
+    expect(() =>
+      encodeFrame(
+        {
+          frameType: 'SAVE',
+          batch: {
+            editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+            fence: 1,
+            baseSavedRevision: 0,
+            requestId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y2',
+            update: 'AQEC',
+          },
+        },
+        { direction: 'server-to-client' },
+      ),
+    ).toThrow(ProtocolFrameError);
+  });
+
+  it('round-trips the JSON v2 frames (SAVE, SAVE_RESULT, LEASE_STATE, SAVED_UPDATE)', () => {
+    const save: ProtocolFrame = {
+      frameType: 'SAVE',
+      batch: {
+        editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+        fence: 1,
+        baseSavedRevision: 1,
+        requestId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y2',
+        update: 'AQEC',
+      },
+    };
+    const saveResult: ProtocolFrame = {
+      frameType: 'SAVE_RESULT',
+      result: {
+        requestId: '01K8E9J6DGNQ4X2ZH4T7W3C5YM',
+        status: 'SAVED',
+        savedRevision: 2,
+        stateVector: 'AQEC',
+        duplicate: false,
+      },
+    };
+    const leaseState: ProtocolFrame = {
+      frameType: 'LEASE_STATE',
+      observation: {
+        noteId: '01K8E9J6DGNQ4X2ZH4T7W3C5YM',
+        state: 'BUSY',
+        lease: {
+          fence: 1,
+          holderUserId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y3',
+          editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+          expiresAt: '2026-12-16T00:00:30Z',
+          noteGeneration: 1,
+          workspaceAuthorizationEpoch: 1,
+        },
+        savedRevision: 1,
+        noteGeneration: 1,
+      },
+    };
+    const savedUpdate: ProtocolFrame = {
+      frameType: 'SAVED_UPDATE',
+      saved: {
+        noteId: '01K8E9J6DGNQ4X2ZH4T7W3C5YM',
+        savedRevision: 2,
+        update: 'AQEC',
+      },
+    };
+
+    expect(() => encodeFrame(save, { direction: 'server-to-client' })).toThrow();
+    expect(() => encodeFrame({ ...saveResult, frameType: 'SAVE_RESULT' }, {
+      direction: 'client-to-server',
+    })).toThrow();
+
+    const clientRoundTrip = encodeFrame(save, { direction: 'client-to-server' });
+    expect(decodeFrame(clientRoundTrip, { direction: 'client-to-server' })).toEqual(save);
+
+    for (const frame of [saveResult, leaseState, savedUpdate]) {
+      const bytes = encodeFrame(frame, { direction: 'server-to-client' });
+      expect(decodeFrame(bytes, { direction: 'server-to-client' })).toEqual(frame);
+      expect(() => encodeFrame(frame, { direction: 'client-to-server' })).toThrow();
+    }
+  });
+
+  it('rejects malformed JSON frames as BAD_FRAME', () => {
+    const malformed = [
+      new Uint8Array([FRAME_TYPE.SAVE, 0x02, 0x7b, 0x7d]),
+      new Uint8Array([FRAME_TYPE.LEASE_STATE, 0x02, 0x5b, 0x5d]),
+      new Uint8Array([FRAME_TYPE.SAVED_UPDATE, 0x02, 0x7b, 0x7d]),
+    ];
+
+    for (const bytes of malformed) {
+      expect(() => decodeFrame(bytes, { direction: 'server-to-client' })).toThrow(
+        ProtocolFrameError,
+      );
+    }
   });
 
   it('rejects decoding server-only frames as client frames', () => {

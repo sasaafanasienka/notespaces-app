@@ -189,6 +189,7 @@ describe('noteContentBootstrap conditional matrix (AC2, AC3)', () => {
       schemaVersion: 1,
       stateVector: document?.stateVectorBase64 ?? '',
       update: document?.updateBase64 ?? '',
+      savedRevision: 1,
     });
   }
 

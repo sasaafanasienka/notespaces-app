@@ -115,26 +115,12 @@ interface Harness {
   readonly sends: Uint8Array[];
   readonly port: () => NoteSessionChecklistDocument;
   /**
-   * Сколько чужих клиентов видит «движок» в следующий раз (E10-S3).
-   *
-   * Меняется без пересоздания сессии: снимок awareness читается портом в момент
-   * двери, поэтому тест проверяет именно сигнал, а не сохранённый флаг.
-   */
-  setPeers(peers: number): void;
-  /**
    * Доставляет входящий апдейт так, как это сделал бы движок (E10-S4).
    *
    * Байты — маркер: `receiveUpdate` подменён портом теста, а проверяется исход
    * отказа и его следствия в сессии, документе и базе.
    */
   emitRemote(): Promise<void>;
-  /**
-   * Доставляет число чужих клиентов так, как это сделал бы движок (E10-S4).
-   *
-   * Обновляет и снимок `getAwareness()`: «клиент ушёл» приходит одним событием, и
-   * сессия обязана снять коллизию тем же сигналом (AC6).
-   */
-  emitPeers(peers: number): void;
 }
 
 interface HarnessOptions {
@@ -144,8 +130,6 @@ interface HarnessOptions {
   readonly sendResult?: () => boolean;
   /** Вид подтверждённого расписания (E9-S3): `null` по умолчанию — его нет. */
   readonly scheduleKind?: string | null;
-  /** Сколько чужих клиентов видит снимок awareness (E10-S3): по умолчанию 0. */
-  readonly peers?: number;
   /**
    * Исход приёма входящего апдейта (E10-S4): по умолчанию `undefined` — сессия
    * ничего не публикует, поведение E9.
@@ -173,14 +157,10 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
 
   const doc = options.doc ?? checklistDocument();
   const sends: Uint8Array[] = [];
-  // Снимок «чужих клиентов»: ровно то, что отдаёт `handle.getAwareness()` движка
-  // (E10-S3). Своего клиента в снимке нет по определению (E10-S2).
-  let peers = options.peers ?? 0;
   // Порт входящего апдейта: тест доставляет кадр так, как это сделал бы движок,
   // и подменяет только исход приёма (E10-S4).
   let deliver: ((bytes: Uint8Array, meta: { kind: 'update'; generation: number }) => void) | null =
     null;
-  let deliverPeers: ((peers: number) => void) | null = null;
   const note = {
     ...NOTE,
     noteType: options.noteType ?? 'CHECKLIST',
@@ -197,6 +177,20 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
     // Настоящая дверь записи: та же, что в приложении, с тестовой базой.
     commitChecklistMutation: (input) =>
       commitChecklistMutation(input, { openDatabase: async () => ({ driver: db.driver }) }),
+    // E11-S5: пункты пишутся только в подтверждённой редакции.
+    acquireEditLease: async () => ({
+      ok: true,
+      lease: {
+        editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+        fence: 1,
+        expiresAt: '2026-12-16T00:00:30.000Z',
+        holderUserId: 'u1',
+        noteGeneration: GENERATION,
+        workspaceAuthorizationEpoch: 1,
+        acquiredAt: '2026-12-16T00:00:00.000Z',
+      },
+    }),
+    releaseEditLease: async () => undefined,
     realtime: {
       open: (input) => {
         deliver = input.onUpdate;
@@ -209,20 +203,6 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
           getStatus: () => ({ status: 'connected', attempt: 0, nextDelayMs: null, lastError: null }),
           subscribeStatus: () => () => undefined,
           statusListenerCount: 0,
-          getAwareness: () =>
-            new Map(
-              Array.from({ length: peers }, (_, index) => [
-                index + 1,
-                { clock: 1, state: {} as Readonly<Record<string, unknown>> },
-              ] as const),
-            ),
-          // E10-S2: новый метод интерфейса RealtimeHandle; заглушка обязана его
-          // реализовать — иначе TypeScript не примет handle.
-          subscribeAwareness: (listener) => {
-            deliverPeers = listener;
-
-            return () => undefined;
-          },
           sendUpdate: (update: Uint8Array) => {
             sends.push(update);
 
@@ -250,22 +230,16 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
     epoch: 1,
     sessionState: 'AUTHENTICATED',
   });
+  await controller.requestEdit();
 
   return {
     controller,
     db,
     doc,
     sends,
-    setPeers(next: number) {
-      peers = next;
-    },
     async emitRemote() {
       deliver?.(new Uint8Array([1]), { kind: 'update', generation: GENERATION });
       await controller.settle();
-    },
-    emitPeers(next: number) {
-      peers = next;
-      deliverPeers?.(next);
     },
     port: () => {
       const port = controller.readChecklistDocument();
@@ -375,8 +349,8 @@ describe('E9-S2: добавление пункта (AC2)', () => {
 
     expect(result.itemCount).toBe(2);
     expect(result.seq).not.toBeNull();
-    expect(result.sent).toBe(true);
-    expect(harness.sends).toHaveLength(1);
+    expect(result.sent).toBe(false);
+    expect(harness.sends).toHaveLength(0);
 
     const rows = await tailRows(harness.db);
     expect(rows).toHaveLength(1);
@@ -562,7 +536,7 @@ describe('E9-S2: удаление пункта (AC4)', () => {
 
     expect(rows).toHaveLength(1);
     expect(rows[0]?.acked).toBe(0);
-    expect(result.sent).toBe(true);
+    expect(result.sent).toBe(false);
   });
 
   it('удалённый `id` не возвращается на документе, собранном `snapshot + tail`', async () => {
@@ -795,7 +769,7 @@ describe('E9-S3: перестановка пунктов (AC1, AC2)', () => {
     // Живых пунктов столько же, id не переиспользованы (AC2).
     expect(new Set(items.map((item) => item.id)).size).toBe(3);
     expect(await tailRows(harness.db)).toHaveLength(1);
-    expect(harness.sends).toHaveLength(1);
+    expect(harness.sends).toHaveLength(0);
 
     const after = readChecklistItemsWithChecked(harness.doc);
 
@@ -1017,7 +991,7 @@ describe('E10-S3: guard перестановки на порту (AC2, AC3, AC6)
     harness = undefined;
   });
 
-  it('при одном чужом клиенте: отказ без строки, кадра и изменения документа', async () => {
+  it('E11-S8: перестановка доступна по режиму/праву, а не по числу клиентов', async () => {
     harness = await createHarness({
       doc: documentWithItems([
         { id: ITEM_A, text: 'хлеб' },
@@ -1026,63 +1000,39 @@ describe('E10-S3: guard перестановки на порту (AC2, AC3, AC6)
       ]),
     });
 
-    // Сосед появился уже после того, как модель посчитала доступность: guard
-    // обязан сработать в двери, а не только на кнопке (AC3).
-    const editor = createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false, 0);
-    const before = documentBytes(harness.doc);
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false);
 
-    harness.setPeers(1);
-
-    const result = await editor.moveUp(ITEM_B);
-
-    expect(result).toEqual({ ok: false, code: 'REORDER_BLOCKED_PEER' });
-    expect(await tailRows(harness.db)).toHaveLength(0);
-    expect(harness.sends).toHaveLength(0);
-    expect(documentBytes(harness.doc)).toEqual(before);
-    expect(liveIds(harness.doc)).toEqual([ITEM_A, ITEM_B, ITEM_C]);
-  });
-
-  it('модель при одном клиенте: перестановка выключена, остальные действия — прежние', async () => {
-    harness = await createHarness({
-      doc: documentWithItems([
-        { id: ITEM_A, text: 'хлеб' },
-        { id: ITEM_B, text: 'молоко' },
-      ]),
-      peers: 1,
-    });
-
-    const editor = createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false, 1);
-
-    expect(editor.state.rows.every((row) => !row.canMoveUp && !row.canMoveDown)).toBe(true);
-    expect(editor.state.canReorder).toBe(false);
-    expect(editor.state.canAdd).toBe(true);
-    expect(editor.state.canEditText).toBe(true);
-    expect(editor.state.canRemove).toBe(true);
-  });
-
-  it('клиент ушёл — перестановка снова работает без ручного сброса (AC6)', async () => {
-    harness = await createHarness({
-      doc: documentWithItems([
-        { id: ITEM_A, text: 'хлеб' },
-        { id: ITEM_B, text: 'молоко' },
-      ]),
-      peers: 1,
-    });
-
-    expect(
-      await createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false, 1).moveUp(ITEM_B),
-    ).toEqual({ ok: false, code: 'REORDER_BLOCKED_PEER' });
-
-    // Сигнал снялся: следующий расчёт видит ноль клиентов и дверь пропускает.
-    harness.setPeers(0);
-
-    const editor = createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false, 0);
     const result = await editor.moveUp(ITEM_B);
 
     expect(result.ok).toBe(true);
-    expect(liveIds(harness.doc)).toEqual([ITEM_B, ITEM_A]);
+    expect(editor.state.canReorder).toBe(true);
     expect(await tailRows(harness.db)).toHaveLength(1);
-    expect(harness.sends).toHaveLength(1);
+    expect(harness.sends).toHaveLength(0);
+    expect(liveIds(harness.doc)).toEqual([ITEM_B, ITEM_A, ITEM_C]);
+  });
+
+  it('E11-S8: перестановка и обратная перестановка — по одной строке и без SYNC', async () => {
+    harness = await createHarness({
+      doc: documentWithItems([
+        { id: ITEM_A, text: 'хлеб' },
+        { id: ITEM_B, text: 'молоко' },
+      ]),
+    });
+
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false);
+    const moved = await editor.moveUp(ITEM_B);
+
+    expect(moved.ok).toBe(true);
+    expect(liveIds(harness.doc)).toEqual([ITEM_B, ITEM_A]);
+
+    // Снимок экрана перечитывается после изменения документа: новая позиция B — 0.
+    const afterMove = createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false);
+    const back = await afterMove.moveDown(ITEM_B);
+
+    expect(back.ok).toBe(true);
+    expect(liveIds(harness.doc)).toEqual([ITEM_A, ITEM_B]);
+    expect(await tailRows(harness.db)).toHaveLength(2);
+    expect(harness.sends).toHaveLength(0);
   });
 
   it('порт перестановки один, и общий порт правок остался прежним (AC5)', async () => {
@@ -1170,7 +1120,7 @@ describe('E10-S4: коллизия входящего апдейта на пор
 
     expect(collision).toBe('CHECKLIST_DUPLICATE_ITEM_ID');
 
-    const editor = createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false, 0, collision);
+    const editor = createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false, collision);
 
     // Строки остаются в порядке документа: read-only не значит «пусто».
     expect(editor.state.kind).toBe('items');
@@ -1211,45 +1161,6 @@ describe('E10-S4: коллизия входящего апдейта на пор
     );
   });
 
-  it('клиент ушёл — коллизия снята, перестановка снова даёт ровно одну строку (AC6)', async () => {
-    harness = await createHarness({
-      doc: documentWithItems([{ id: ITEM_A, text: 'хлеб' }, { id: ITEM_B, text: 'молоко' }]),
-      receiveResult: () => schemaRefusal(),
-    });
-
-    await harness.emitRemote();
-    // Коллизия публикуется и запирает правку на настоящей двери.
-    expect(harness.controller.getView().checklistCollisionCode).toBe(
-      'CHECKLIST_DUPLICATE_ITEM_ID',
-    );
-    expect(
-      await createChecklistEditor(harness.port(), 'CHECKLIST', 'document', false, 0, 'CHECKLIST_DUPLICATE_ITEM_ID').moveUp(ITEM_B),
-    ).toEqual({ ok: false, code: 'CHECKLIST_DUPLICATE_ITEM_ID' });
-
-    // Второго клиента больше не видно: сигнал пуст — коллизия снимается, и та же
-    // перестановка проходит одной строкой и одним кадром.
-    harness.emitPeers(0);
-    expect(harness.controller.getView().checklistCollisionCode).toBeNull();
-
-    const editor = createChecklistEditor(
-      harness.port(),
-      'CHECKLIST',
-      'document',
-      false,
-      0,
-      harness.controller.getView().checklistCollisionCode,
-    );
-
-    expect(editor.state.canReorder).toBe(true);
-
-    const moved = await editor.moveUp(ITEM_B);
-
-    expect(moved.ok).toBe(true);
-    expect(await tailRows(harness.db)).toHaveLength(1);
-    expect(harness.sends).toHaveLength(1);
-    expect(liveIds(harness.doc)).toEqual([ITEM_B, ITEM_A]);
-  });
-
   it('чистый входящий апдейт снимает коллизию, правка снова даёт строку (AC6)', async () => {
     let next: unknown = schemaRefusal();
     harness = await createHarness({
@@ -1271,7 +1182,6 @@ describe('E10-S4: коллизия входящего апдейта на пор
       'CHECKLIST',
       'document',
       false,
-      0,
       harness.controller.getView().checklistCollisionCode,
     );
 
@@ -1281,7 +1191,7 @@ describe('E10-S4: коллизия входящего апдейта на пор
 
     expect(added.ok).toBe(true);
     expect(await tailRows(harness.db)).toHaveLength(1);
-    expect(harness.sends).toHaveLength(1);
+    expect(harness.sends).toHaveLength(0);
     expect(liveIds(harness.doc)).toHaveLength(3);
   });
 });

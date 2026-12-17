@@ -153,6 +153,29 @@ export {
   type InitialNoteSnapshotResult,
 } from './document/create';
 /*
+ * Явный офлайн-черновик и копия при конфликте (E11-S7; AD-57, AD-58).
+ *
+ * Наружу — метаданные черновика, вход/чтение локальной версии, запись снапшота
+ * копии и атомарная отвязка. Байты остаются в `yjs_snapshot`/`yjs_updates`;
+ * `sync` оркестрирует создание копии обычным путём (`CREATE_NOTE`), а контентный
+ * слой не импортирует `sync` и не заводит второго пути создания.
+ */
+export {
+  countDraftUpdates,
+  detachLocalDraftInTransaction,
+  enterOfflineDraft,
+  readLocalDocumentStateInTransaction,
+  readLocalUnpublishedUpdate,
+  readNoteDraft,
+  setDraftCopyNoteIdInTransaction,
+  type DraftLocalUpdate,
+  type DraftScope,
+  type EnterOfflineDraftInput,
+  type EnterOfflineDraftOutcome,
+  type NoteDraftRecord,
+} from './draft/draftRepository';
+export { writeSnapshotStateInTransaction } from './snapshot/snapshotRepository';
+/*
  * Метаданные снапшота без байтов (E6-S8, AC1; AD-55, AD-54).
  *
  * Списку черновиков нужны дата создания и наличие документа, а не `state`:
@@ -257,13 +280,6 @@ export {
  * проверкой на экране. Модуль не импортирует Yjs, realtime и сущности и не читает
  * документ, поэтому его таблица истинности проверяется без движка и базы.
  */
-export {
-  REORDER_POLICY_REFUSAL_CODES,
-  resolveReorderPolicy,
-  type ReorderPolicyDecision,
-  type ReorderPolicyInput,
-  type ReorderPolicyRefusalCode,
-} from './checklist/policy';
 /*
  * Версия схемы и её чтение из документа (E4-S2, AD-43).
  *
@@ -372,6 +388,45 @@ export {
   type ResendPendingTailOptions,
   type ResendPendingTailOutcome,
 } from './tail/resend';
+/*
+ * Граница сохранённой версии (E11-S4, AC2, AC3, AC7; AD-57).
+ *
+ * Наружу уходят сборка save-пакета, подтверждение `SAVE_RESULT SAVED`, приём
+ * `SAVED_UPDATE` и чтение durable ревизии. Пакет — префикс неопубликованного
+ * хвоста; подтверждение помечает его `published` и двигает `savedRevision`, а
+ * компакция остаётся доказанной только по DV/Q1.
+ */
+export {
+  buildSaveBatch,
+  type BuildSaveBatchInput,
+  type BuildSaveBatchOptions,
+  type BuildSaveBatchOutcome,
+  type SaveBatch,
+} from './save/saveBatch';
+export {
+  acceptSaveBatch,
+  type AcceptSaveBatchInput,
+  type AcceptSaveBatchOptions,
+  type AcceptSaveBatchResult,
+} from './save/acceptSave';
+export {
+  acceptFirstNoteVersion,
+  prepareFirstNoteVersion,
+  readFirstVersionUnpublishedSeqs,
+  type AcceptFirstNoteVersionInput,
+  type FirstVersionScope,
+  type PrepareFirstNoteVersionOutcome,
+} from './save/firstVersion';
+export {
+  readNoteSaveState,
+  receiveSavedUpdate,
+  type NoteSaveState,
+  type ReadNoteSaveStateInput,
+  type ReadNoteSaveStateOptions,
+  type ReceiveSavedUpdateInput,
+  type ReceiveSavedUpdateOptions,
+  type ReceiveSavedUpdateOutcome,
+} from './save/saveState';
 export {
   isTailQuarantineReason,
   readQuarantined,

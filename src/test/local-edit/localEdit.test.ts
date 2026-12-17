@@ -121,15 +121,9 @@ async function createHarness(database: Db, titleWriter: ReturnType<typeof create
           getStatus: () => ({ status: 'connected', attempt: 0, nextDelayMs: null, lastError: null }),
           subscribeStatus: () => () => undefined,
           statusListenerCount: 0,
-          getAwareness: () => new Map(),
           // E10-S2: новый метод интерфейса RealtimeHandle; заглушка обязана его
-          // реализовать — иначе TypeScript не примет handle.
-          subscribeAwareness: () => () => undefined,
-          sendUpdate: (update: Uint8Array) => {
-            sends.push(update);
-
-            return true;
-          },
+          // реализовать — иначе TypeScript не примет handle. sendUpdate в v2
+          // больше нет: локальная правка не публикуется SYNC-кадром.
         };
       },
       close: (_target: RealtimeTarget): void => undefined,
@@ -195,9 +189,9 @@ describe('E4-S3: правка заголовка из зеркала доход�
     harness.controller.readEditorDocument()?.applyMirrorUpdate(update);
     await harness.controller.settle();
 
-    // Правка ушла тем же путём, что и тело: строка в хвосте, затем кадр.
+    // Правка durable в хвосте и НЕ уходит SYNC-кадром (контракт 2.0.0).
     expect(await readRows(database)).toEqual([{ seq: 1, acked: false }]);
-    expect(harness.sends).toHaveLength(1);
+    expect(harness.sends).toHaveLength(0);
     expect(harness.doc.getText('title').toString()).toBe('Новый заголовок');
     // Владелец контента не сместился: сокет открыт один раз (AD-27, AD-33).
     expect(harness.opens).toBe(1);

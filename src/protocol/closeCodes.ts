@@ -1,6 +1,6 @@
 /**
  * Коды закрытия realtime-соединения из `x-notespaces-protocol.closeCodes`
- * контракта 1.1.0.
+ * контракта 2.0.0.
  *
  * Здесь только значения и предикат: маршрутизация (какой код в какое состояние
  * движка и какой backoff) — S3. Кодек не имеет права решать, переподключаться
@@ -25,6 +25,8 @@ export const CLOSE_CODES = {
   TICKET_ALREADY_CONSUMED: 4001,
   /** Версия схемы контента не поддерживается. */
   SCHEMA_VERSION_UNSUPPORTED: 4002,
+  /** Retired/unsupported protocol или upgrade; non-retryable (AD-59). */
+  UPGRADE_REQUIRED: 4003,
 } as const;
 
 export type CloseCode = (typeof CLOSE_CODES)[keyof typeof CLOSE_CODES];

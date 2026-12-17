@@ -50,14 +50,6 @@ export const CHECKLIST_ACTION_TEXTS = {
   notDone: COPY.checklist.notDone,
   overlay: COPY.checklist.overlay,
   unsupported: COPY.checklist.unsupported,
-  /**
-   * Причина недоступности перестановки (E10-S3, AC2; AD-4).
-   *
-   * Одна строка словаря, а не литерал в разметке: пока в заметке есть другой
-   * участник, перестановка пересоздала бы пункт с тем же `id` и могла бы дать
-   * документ вне схемы. Это объяснение, а не присутствие: R7 — про сходимость.
-   */
-  peer: COPY.checklist.peer,
 } as const;
 
 /** Готовое состояние действия для разметки. */
@@ -106,23 +98,9 @@ export function canRunChecklistAction(
   if (action === 'toggle') return editor.canToggle;
   if (action === 'editText') return editor.canEditText;
 
-  // Перестановка — правка документа, но с собственным правилом (E10-S3, AC2):
-  // `canReorder` уже учитывает и версию схемы, и число видимых клиентов, поэтому
-  // срез действий не повторяет политику варианта A вторым условием.
+  // Перестановка — обычная правка документа: `canReorder` уже учитывает схему,
+  // режим и коллизию, а один писатель обеспечивается серверным lease/fence.
   return editor.canReorder;
-}
-
-/**
- * Почему перестановка недоступна — строкой словаря (E10-S3, AC2; AD-38, AD-49).
- *
- * Возвращается причина ровно тогда, когда её надо объяснять: документ правится,
- * но в заметке есть другой клиент. Read-only (схема, отказ чтения) объясняется
- * существующей полосой причины, и второй текст там был бы ложью.
- */
-export function checklistReorderReason(editor: ChecklistEditorState): string | null {
-  if (!editor.editable) return null;
-
-  return editor.canReorder ? null : CHECKLIST_ACTION_TEXTS.peer;
 }
 
 /** Подпись действия по его имени. */

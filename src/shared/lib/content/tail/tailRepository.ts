@@ -74,9 +74,74 @@ WHERE note_id = ? AND generation = ? AND quarantined = 1
 ORDER BY seq ASC
 `;
 
+/**
+ * Неопубликованный локальный хвост: ещё не принят сервером и не карантинный.
+ *
+ * `published = 1` — строка уже стала сохранённой версией сервера (принята
+ * save-пакетом или пришла как сохранённый апдейт). Она может оставаться
+ * `acked = 0` до компакции по DV, но повторно в save-пакет не попадает.
+ */
+const SELECT_UNPUBLISHED_SQL = `
+SELECT ${TAIL_COLUMNS}
+FROM yjs_updates
+WHERE note_id = ? AND generation = ?
+  AND acked = 0 AND quarantined = 0 AND published = 0 AND draft = 0
+ORDER BY seq ASC
+`;
+
+/**
+ * Хвост явного офлайн-черновика (E11-S7): только строки `draft = 1`.
+ *
+ * Применяется одним save-пакетом после подтверждённого права и совпавшей базы;
+ * в обычный хвост онлайн-редакции не входит.
+ */
+const SELECT_DRAFT_SQL = `
+SELECT ${TAIL_COLUMNS}
+FROM yjs_updates
+WHERE note_id = ? AND generation = ?
+  AND acked = 0 AND quarantined = 0 AND published = 0 AND draft = 1
+ORDER BY seq ASC
+`;
+
+/**
+ * Все локальные неопубликованные строки пары (обычный хвост + черновик).
+ *
+ * Нужны только пути просмотра/входа в редакцию, который применяет локальную
+ * версию к документу: это не save-пакет и не публикация.
+ */
+const SELECT_LOCAL_UNPUBLISHED_SQL = `
+SELECT ${TAIL_COLUMNS}
+FROM yjs_updates
+WHERE note_id = ? AND generation = ?
+  AND acked = 0 AND quarantined = 0 AND published = 0
+ORDER BY seq ASC
+`;
+
+/**
+ * Опубликованные, но ещё не подтверждённые компакцией строки.
+ *
+ * Нужны только компакции по DV: сохранённая версия доказывает покрытие
+ * структур только для этих строк, неподтверждённый локальный остаток в неё не
+ * входит.
+ */
+const SELECT_PUBLISHED_PENDING_SQL = `
+SELECT ${TAIL_COLUMNS}
+FROM yjs_updates
+WHERE note_id = ? AND generation = ?
+  AND acked = 0 AND quarantined = 0 AND published = 1
+ORDER BY seq ASC
+`;
+
+const SELECT_UNPUBLISHED_COUNT_SQL = `
+SELECT COUNT(*) AS total
+FROM yjs_updates
+WHERE note_id = ? AND generation = ?
+  AND acked = 0 AND quarantined = 0 AND published = 0 AND draft = 0
+`;
+
 const INSERT_UPDATE_SQL = `
-INSERT INTO yjs_updates (note_id, generation, seq, "update", acked, quarantined)
-VALUES (?, ?, ?, ?, 0, ?)
+INSERT INTO yjs_updates (note_id, generation, seq, "update", acked, quarantined, published, draft)
+VALUES (?, ?, ?, ?, 0, ?, ?, ?)
 `;
 
 /**
@@ -200,6 +265,8 @@ export async function appendUpdate(
       seq,
       input.update,
       input.quarantined === true ? 1 : 0,
+      input.published === true ? 1 : 0,
+      input.draft === true ? 1 : 0,
     ]);
 
     return seq;
@@ -220,12 +287,110 @@ export async function readTail(
   return rows.map(toTailUpdate);
 }
 
+/**
+ * Строки сохранённой версии пары: только `published = 1` (E11-S7; AD-57).
+ *
+ * Нужны просмотру: он показывает только сохранённое сервером, а локальный
+ * неопубликованный хвост и черновик остаются durable до явного входа в
+ * редактирование.
+ */
+const SELECT_SAVED_TAIL_SQL = `
+SELECT ${TAIL_COLUMNS}
+FROM yjs_updates
+WHERE note_id = ? AND generation = ?
+  AND acked = 0 AND quarantined = 0 AND published = 1
+ORDER BY seq ASC
+`;
+
+/** Строки сохранённой версии пары по возрастанию `seq`. */
+export async function readSavedTail(
+  driver: SqlDriver,
+  scope: TailScope,
+): Promise<readonly TailUpdate[]> {
+  const rows = await driver.getAll<TailRow>(SELECT_SAVED_TAIL_SQL, [
+    scope.noteId,
+    scope.generation,
+  ]);
+
+  return rows.map(toTailUpdate);
+}
+
 /** Неотправленные и некарантинные строки — вход компакции S5 (AC2, AD-34). */
 export async function listPending(
   driver: SqlDriver,
   scope: TailScope,
 ): Promise<readonly TailUpdate[]> {
   const rows = await driver.getAll<TailRow>(SELECT_PENDING_SQL, [
+    scope.noteId,
+    scope.generation,
+  ]);
+
+  return rows.map(toTailUpdate);
+}
+
+/** Неопубликованный локальный хвост пары по возрастанию `seq`. */
+export async function listUnpublished(
+  driver: SqlDriver,
+  scope: TailScope,
+): Promise<readonly TailUpdate[]> {
+  const rows = await driver.getAll<TailRow>(SELECT_UNPUBLISHED_SQL, [
+    scope.noteId,
+    scope.generation,
+  ]);
+
+  return rows.map(toTailUpdate);
+}
+
+/** Сколько строк неопубликованного хвоста (без чтения BLOB'ов). */
+export async function countUnpublished(
+  driver: SqlDriver,
+  scope: TailScope,
+): Promise<number> {
+  const rows = await driver.getAll<{ total: number }>(SELECT_UNPUBLISHED_COUNT_SQL, [
+    scope.noteId,
+    scope.generation,
+  ]);
+
+  return Number(rows[0]?.total ?? 0);
+}
+
+/** Строки явного офлайн-черновика пары по возрастанию `seq`. */
+export async function listDraftUpdates(
+  driver: SqlDriver,
+  scope: TailScope,
+): Promise<readonly TailUpdate[]> {
+  const rows = await driver.getAll<TailRow>(SELECT_DRAFT_SQL, [
+    scope.noteId,
+    scope.generation,
+  ]);
+
+  return rows.map(toTailUpdate);
+}
+
+/**
+ * Все локальные неопубликованные строки пары (обычный хвост + черновик).
+ *
+ * Читается только для применения локальной версии к документу при входе в
+ * редакцию; в save-пакет эти строки попадают через свой отбор.
+ */
+export async function listLocalUnpublished(
+  driver: SqlDriver,
+  scope: TailScope,
+): Promise<readonly TailUpdate[]> {
+  const rows = await driver.getAll<TailRow>(SELECT_LOCAL_UNPUBLISHED_SQL, [
+    scope.noteId,
+    scope.generation,
+  ]);
+
+  return rows.map(toTailUpdate);
+}
+
+/** Опубликованные, но ещё не подтверждённые компакцией строки пары. */
+export async function listPublishedPending(
+  driver: SqlDriver,
+  scope: TailScope,
+): Promise<readonly TailUpdate[]> {
+  const rows = await driver.getAll<TailRow>(SELECT_PUBLISHED_PENDING_SQL, [
     scope.noteId,
     scope.generation,
   ]);
@@ -277,6 +442,38 @@ export async function markAckedInTransaction(
 
   await tx.run(
     `UPDATE yjs_updates SET acked = 1
+     WHERE note_id = ? AND generation = ? AND seq IN (${placeholders(seqs.length)})`,
+    [input.noteId, input.generation, ...seqs],
+  );
+}
+
+/**
+ * Помечает принятый сервером префикс опубликованным (E11-S4, AC3).
+ *
+ * Это не подтверждение компакции: `acked` не трогается, строка не удаляется и
+ * delete set не ослабляется. Отметка лишь исключает префикс из следующего
+ * save-пакета, чтобы перезапуск не переопубликовал уже принятые байты.
+ */
+export async function markPublished(
+  driver: SqlDriver,
+  input: TailSeqScope,
+): Promise<void> {
+  await driver.withExclusiveTransaction(async (tx) => markPublishedInTransaction(tx, input));
+}
+
+/** Та же отметка публикации в уже открытой транзакции вызывающего. */
+export async function markPublishedInTransaction(
+  tx: SqlDriver,
+  input: TailSeqScope,
+): Promise<void> {
+  const seqs = normalizeSeqs(input.seqs);
+
+  if (seqs.length === 0) {
+    return;
+  }
+
+  await tx.run(
+    `UPDATE yjs_updates SET published = 1, draft = 0
      WHERE note_id = ? AND generation = ? AND seq IN (${placeholders(seqs.length)})`,
     [input.noteId, input.generation, ...seqs],
   );

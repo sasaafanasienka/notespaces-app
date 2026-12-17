@@ -23,20 +23,20 @@ import {
  */
 
 const ASYNCAPI = readFileSync(
-  fileURLToPath(new URL('../../../contracts/releases/1.1.0/asyncapi.yaml', import.meta.url)),
+  fileURLToPath(new URL('../../../contracts/releases/2.0.0/asyncapi.yaml', import.meta.url)),
   'utf8',
 );
 
 const LINES = ASYNCAPI.split(/\r?\n/);
 
-/** Строки между `components.schemas.ProtocolError` и следующим top-level ключом. */
+/** Строки между `components.schemas.ProtocolError` и следующим schema того же уровня. */
 function protocolErrorBlock(): string[] {
   const start = LINES.findIndex((line) => line === '    ProtocolError:');
   expect(start, 'ProtocolError schema must exist').toBeGreaterThanOrEqual(0);
 
   const rest = LINES.slice(start + 1);
-  const end = rest.findIndex((line) => line === 'x-notespaces-protocol:');
-  expect(end, 'x-notespaces-protocol must follow the schemas').toBeGreaterThanOrEqual(0);
+  const end = rest.findIndex((line) => /^    [A-Za-z][A-Za-z0-9_]*:$/u.test(line));
+  expect(end, 'next schema must follow ProtocolError').toBeGreaterThanOrEqual(0);
 
   return rest.slice(0, end);
 }
@@ -51,7 +51,7 @@ function closeCodesBlock(): string[] {
 }
 
 describe('ProtocolError schema transcription (AC6)', () => {
-  it('transcribes exactly the ten contract codes in order', () => {
+  it('transcribes exactly the twenty contract 2.0.0 codes in order', () => {
     const block = protocolErrorBlock();
     const contractCodes = block
       .map((line) => /^\s+- ([A-Z_]+)$/.exec(line)?.[1])
@@ -60,12 +60,22 @@ describe('ProtocolError schema transcription (AC6)', () => {
     expect(contractCodes).toEqual([
       'BAD_FRAME',
       'UNSUPPORTED_PROTOCOL',
+      'UPGRADE_REQUIRED',
       'SCHEMA_VERSION_UNSUPPORTED',
       'DOCUMENT_SCHEMA_INVALID',
       'UNAUTHORIZED',
       'ACCESS_REVOKED',
       'NOTE_DELETED',
       'NOTE_GENERATION_STALE',
+      'NOTE_NOT_READY',
+      'LEASE_BUSY',
+      'LEASE_NOT_HELD',
+      'LEASE_EXPIRED',
+      'LEASE_RELEASED',
+      'LEASE_STALE_FENCE',
+      'SAVED_REVISION_CONFLICT',
+      'IDEMPOTENCY_KEY_REUSED',
+      'WRITE_REQUIRES_SAVE',
       'MESSAGE_TOO_LARGE',
       'INTERNAL_ERROR',
     ]);
@@ -76,7 +86,10 @@ describe('ProtocolError schema transcription (AC6)', () => {
     const block = protocolErrorBlock();
 
     expect(block).toContain('      additionalProperties: false');
-    expect(block).toContain('      required: [code, message, fatal]');
+    expect(block).toContain('      required:');
+    expect(block).toContain('        - code');
+    expect(block).toContain('        - message');
+    expect(block).toContain('        - fatal');
     expect(block).toContain(`          maxLength: ${String(PROTOCOL_ERROR_MESSAGE_MAX_LENGTH)}`);
   });
 
@@ -207,17 +220,18 @@ describe('ProtocolError schema transcription (AC6)', () => {
 });
 
 describe('close codes transcription (AC6)', () => {
-  it('transcribes all eight contract close codes', () => {
+  it('transcribes all nine contract close codes', () => {
     const block = closeCodesBlock();
     const contractCodes = block
       .map((line) => /^\s+"(\d{4})": (.+)$/.exec(line))
       .filter((match): match is RegExpExecArray => match !== null)
       .map((match) => Number(match[1]));
 
-    expect(contractCodes).toEqual([1000, 1002, 1008, 1009, 1011, 1013, 4001, 4002]);
+    expect(contractCodes).toEqual([1000, 1002, 1008, 1009, 1011, 1013, 4001, 4002, 4003]);
     expect(Object.values(CLOSE_CODES)).toEqual(contractCodes);
     expect(block).toContain('    "1002": Malformed frame or unsupported subprotocol');
     expect(block).toContain('    "4002": Content schema version unsupported');
+    expect(block.join('\n')).toContain('"4003"');
   });
 
   it('recognises only the contract codes', () => {

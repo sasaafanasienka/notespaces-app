@@ -60,12 +60,12 @@ function projectPath(file: string): string {
 }
 
 describe('единственная точка отправки', () => {
-  it('sendUpdate вызывается только из пути правки entities/note', () => {
+  it('sendUpdate больше не вызывается: SYNC-запись удалена в 2.0.0 (AD-59)', () => {
     const callers = productionFiles()
       .filter((file) => /\.sendUpdate\s*\(/.test(read(file)))
       .map(projectPath);
 
-    expect(callers).toEqual(['src/entities/note/model/noteSession.ts']);
+    expect(callers).toEqual([]);
   });
 
   it('мост и его порт не упоминают sendUpdate вовсе', () => {
@@ -79,34 +79,31 @@ describe('единственная точка отправки', () => {
     expect(bridgeFiles.filter((file) => read(file).includes('sendUpdate'))).toEqual([]);
   });
 
-  it('новых продюсеров кадров нет: кадр собирается в четырёх известных местах', () => {
+  it('новых продюсеров кадров нет: клиент собирает только просмотр/awareness/PING', () => {
     const producers = productionFiles()
       .filter((file) => read(file).includes('encodeClientFrame('))
       .map(projectPath)
       .sort();
 
-    // Четвёртое место — присутствие (E10-S2, AC1): ровно один `AWARENESS`-кадр
-    // после `sync-step-1`. Переписанное ожидание E4-S3, причина названа:
-    // до E10 у клиента не было ни одного продюсера awareness-кадра, потому что
-    // присутствие не публиковалось вовсе. Контентных кадров по-прежнему три
-    // (`SYNC`), и нового пути записи не появилось.
+    // В 2.0.0 контентный слой больше не собирает SYNC-кадры (`outgoing.ts`
+    // удалён из списка: запись идёт save-пакетом S4). Остаются кодек,
+    // движок (awareness) и handshake (sync-step-1).
     expect(producers).toEqual([
       'src/protocol/frames.ts',
-      'src/shared/lib/content/tail/outgoing.ts',
       'src/shared/lib/realtime/engine.ts',
       'src/shared/lib/realtime/handshake.ts',
     ]);
   });
 
-  it('присутствие собирается ровно в одном месте — в движке (E10-S2, AC1)', () => {
+  it('E11-S8: присутствие не публикуется продуктом — awareness только в кодеке', () => {
     const producers = productionFiles()
       // Кодек объявляет `encodeAwareness`, но присутствие не публикует.
       .filter((file) => !projectPath(file).startsWith('src/protocol/'))
       .filter((file) => read(file).includes('encodeAwareness('))
       .map(projectPath);
 
-    // Второй точки публикации присутствия нет: ни сессия, ни экран, ни
-    // контентный слой не кодируют `AWARENESS`-кадр.
-    expect(producers).toEqual(['src/shared/lib/realtime/engine.ts']);
+    // Ни движок, ни сессия, ни экран, ни контентный слой не кодируют
+    // AWARENESS-кадр: протокольный кодек остаётся, политики/присутствия нет.
+    expect(producers).toEqual([]);
   });
 });

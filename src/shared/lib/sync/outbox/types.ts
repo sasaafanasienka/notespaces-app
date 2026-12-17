@@ -104,6 +104,12 @@ export const OUTBOX_STATE = {
   resolved: 'RESOLVED',
   /** Сервер отказал терминально; контент не откатывается. */
   rejected: 'REJECTED',
+  /**
+   * Локальное терминальное состояние данных 1.1.0 (E11-S7, AD-59): старая
+   * note-scoped команда сохранена durable, но не отправляется как v1/v2-запись
+   * и не считается историей сервера.
+   */
+  legacyUnsent: 'LEGACY_UNSENT',
 } as const;
 
 /** Состояние команды в очереди. */
@@ -117,6 +123,7 @@ export const OUTBOX_STATES: readonly OutboxState[] = [
   OUTBOX_STATE.parked,
   OUTBOX_STATE.resolved,
   OUTBOX_STATE.rejected,
+  OUTBOX_STATE.legacyUnsent,
 ];
 
 /**
@@ -129,6 +136,7 @@ export const TERMINAL_OUTBOX_STATES: readonly OutboxState[] = [
   OUTBOX_STATE.applied,
   OUTBOX_STATE.resolved,
   OUTBOX_STATE.rejected,
+  OUTBOX_STATE.legacyUnsent,
 ];
 
 /**

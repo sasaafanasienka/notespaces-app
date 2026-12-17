@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import * as configApi from '@/shared/config';
 import {
   API_ORIGIN,
+  API_V2_ORIGIN,
   PROTOCOL_LIMITS,
   REALTIME_CLOCK_SKEW_MS,
   REALTIME_ORIGIN,
@@ -41,7 +42,7 @@ const TEST_SUPPORT_DIR = join(SRC_ROOT, 'test');
 /** Строка-значение длины тикета и возраста: только присваивание, а не проза в комментарии. */
 const TICKET_LENGTH_ASSIGNMENT = /(?:=|:|\?\?)\s*43\b/;
 const TICKET_AGE_ASSIGNMENT = /(?:=|:|\?\?)\s*60000\b/;
-const SUBPROTOCOL_LITERAL = 'notespaces-yjs-v1';
+const SUBPROTOCOL_LITERAL = 'notespaces-yjs-v2';
 
 function collectSourceFiles(directory: string): string[] {
   const collected: string[] = [];
@@ -105,13 +106,16 @@ describe('realtime ticket config (AC7)', () => {
     expect(configApi.REALTIME_ORIGIN).toBe(REALTIME_ORIGIN);
   });
 
-  it('pins the staging realtime origin as a build-time literal (AD-45)', () => {
+  it('pins the staging realtime origin as a build-time literal (AD-45, AD-59)', () => {
     expect(REALTIME_ORIGIN).toBe(
-      'wss://notespaces-backend-staging.afanasienka.workers.dev/v1/realtime',
+      'wss://notespaces-backend-staging.afanasienka.workers.dev/v2/realtime',
     );
     expect(REALTIME_ORIGIN.startsWith('wss://')).toBe(true);
+    expect(new URL(REALTIME_ORIGIN).pathname).toBe('/v2/realtime');
     // Тот же хост, что у REST: среда одна, и realtime не отдельный стенд.
     expect(new URL(REALTIME_ORIGIN).host).toBe(new URL(API_ORIGIN).host);
+    expect(new URL(REALTIME_ORIGIN).host).toBe(new URL(API_V2_ORIGIN).host);
+    expect(API_V2_ORIGIN.endsWith('/v2')).toBe(true);
   });
 
   it('keeps the subprotocol literal inside src/protocol and src/test (AC10)', () => {

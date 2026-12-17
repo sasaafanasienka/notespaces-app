@@ -1,4 +1,4 @@
-﻿/**
+/**
  * HTTP-клиент контракта 1.1.0 (AC3–AC7).
  *
  * Клиент — транспорт, а не кэш (AD-51): он не хранит ответы, не дедуплицирует
@@ -17,6 +17,7 @@
 
 import {
   API_ORIGIN,
+  API_V2_ORIGIN,
   HTTP_BASE_DELAY_MS,
   HTTP_MAX_ATTEMPTS,
   REALTIME_CLOCK_SKEW_MS,
@@ -25,8 +26,11 @@ import {
   REALTIME_TICKET_MAX_AGE_MS,
   REALTIME_TICKET_PATTERN,
 } from '../config';
+import type { components } from './contract';
 import {
   authPaths,
+  firstSavedVersionPath,
+  leasePaths,
   noteContentPath,
   occurrencePaths,
   pageQuery,
@@ -62,9 +66,14 @@ import type {
   CreateRealtimeTicketResult,
   CreateWorkspaceInput,
   CreateWorkspaceResult,
+  EditContext,
+  FirstSavedVersionRequest,
+  FirstSavedVersionResult,
   GetWorkspaceInput,
   Invitation,
   InvitationPage,
+  LeaseGrantResult,
+  LeaseObservation,
   ListAllWorkspacesInput,
   ListNotesMetadataInput,
   ListWorkspaceInvitationsInput,
@@ -75,6 +84,7 @@ import type {
   NoteContentResponse,
   NoteMetadata,
   NoteMetadataPage,
+  SaveFirstNoteVersionInput,
   Occurrence,
   OccurrenceListPage,
   PasswordAuthInput,
@@ -206,8 +216,14 @@ export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
 export interface ApiClientOptions {
   /** Транспорт запросов; в тестах — `FakeTransport` (AC10). */
   readonly transport: HttpTransport;
-  /** База API; по умолчанию закреплённая на сборке (AD-45). */
+  /** База retained `/v1` API; по умолчанию закреплённая на сборке (AD-45). */
   readonly apiOrigin?: string;
+  /**
+   * База note-scoped `/v2` API; по умолчанию закреплённая на сборке
+   * (`apiV2Origin` контракта 2.0.0, AD-59). Note-scoped операции не идут на
+   * `/v1`, даже если `apiOrigin` указывает туда.
+   */
+  readonly apiV2Origin?: string;
   /** Источник access-токена; вызывается перед каждой попыткой. */
   readonly getAccessToken?: () => string | null;
   /**
@@ -250,6 +266,43 @@ export interface GetNoteContentInput {
 }
 
 /**
+ * Вход acquire edit lease (E11-S2; AD-56).
+ *
+ * `editSessionId` — ULID попытки входа, создаётся клиентом; `requestId` —
+ * идентичность конкретного запроса для идемпотентного повтора. Сервер выбирает
+ * ровно одного победителя; проигравший получает `409 LEASE_BUSY`.
+ */
+export interface AcquireEditLeaseInput {
+  readonly noteId: string;
+  readonly editSessionId: string;
+  readonly requestId?: string;
+  readonly signal?: AbortSignal;
+}
+
+/** Вход release edit lease: право освобождает только его держатель/fence. */
+export interface ReleaseEditLeaseInput {
+  readonly noteId: string;
+  readonly editSessionId: string;
+  readonly fence: number;
+  readonly signal?: AbortSignal;
+}
+
+/** Вход наблюдения права: только чтение, без мутации (E11-S3; AD-56). */
+export interface ObserveEditLeaseInput {
+  readonly noteId: string;
+  readonly signal?: AbortSignal;
+}
+
+/** Вход renew: только своё `editSessionId`/`fence` и новый `requestId` (E11-S3). */
+export interface RenewEditLeaseInput {
+  readonly noteId: string;
+  readonly editSessionId: string;
+  readonly fence: number;
+  readonly requestId?: string;
+  readonly signal?: AbortSignal;
+}
+
+/**
  * Вход `pushSyncCommands` (E6-S3, AC1).
  *
  * Только сохранённые строки, а не объекты команд: `payload_json` из outbox уже
@@ -261,6 +314,12 @@ export interface GetNoteContentInput {
 export interface PushSyncCommandsInput {
   /** `payload_json` сохранённых команд в порядке `rowid`, по одной строке на команду. */
   readonly payloads: readonly string[];
+  /**
+   * Контекст права для schedule-команд (`PUT_SCHEDULE`/`DELETE_SCHEDULE`),
+   * E11-S5. Отдельное поле запроса, никогда не часть `SyncCommand` и его
+   * неизменяемых байтов. Без него schedule-команды не отправляются.
+   */
+  readonly editContexts?: readonly EditContext[];
   readonly signal?: AbortSignal;
 }
 
@@ -282,6 +341,29 @@ export interface ListNoteOccurrencesInput {
 
 export interface ApiClient {
   getNoteContent(input: GetNoteContentInput): Promise<NoteContentResponse>;
+  /**
+   * `POST /v2/notes/{noteId}/lease/acquire` — онлайн-запрос эксклюзивного
+   * права записи (E11-S2; AD-56). В outbox не ставится.
+   */
+  acquireNoteLease(input: AcquireEditLeaseInput): Promise<LeaseGrantResult>;
+  /**
+   * `POST /v2/notes/{noteId}/lease/renew` — heartbeat текущего держателя
+   * (E11-S3; AD-56). Ответ — новый `expiresAt`/grant; `LEASE_*` типизирован.
+   */
+  renewNoteLease(input: RenewEditLeaseInput): Promise<LeaseGrantResult>;
+  /** `GET /v2/notes/{noteId}/lease` — наблюдение (advisory, не право). */
+  observeNoteLease(input: ObserveEditLeaseInput): Promise<LeaseObservation>;
+  /**
+   * `POST /v2/notes/{noteId}/lease/release` — явное освобождение права
+   * текущим держателем/fence (204, идемпотентно).
+   */
+  releaseNoteLease(input: ReleaseEditLeaseInput): Promise<void>;
+  /**
+   * `POST /v2/notes/{noteId}/first-saved-version` — барьер CREATING→READY
+   * (E11-S6, AC2). Атомарно сохраняет первую версию и выдаёт право создателя;
+   * повтор с тем же `requestId` идемпотентен.
+   */
+  saveFirstNoteVersion(input: SaveFirstNoteVersionInput): Promise<FirstSavedVersionResult>;
   /**
    * `POST /auth/register` — создаёт аккаунт и возвращает пару токенов (E2-S2).
    *
@@ -572,6 +654,11 @@ export interface ApiClient {
 interface SendOptions {
   readonly headers?: HttpHeaders;
   readonly signal?: AbortSignal;
+  /**
+   * Какой origin выбрать: `v1` (retained note-unrelated API) или `v2`
+   * (note-scoped API). Признак явный, а не угадывается по форме пути (AD-59).
+   */
+  readonly api?: 'v1' | 'v2';
   /** Тело запроса как JSON-строка; вместе с ним ставится `Content-Type`. */
   readonly body?: string;
   /**
@@ -611,7 +698,10 @@ function isNoteContentBody(value: unknown): value is NoteContentBody {
     typeof body['noteGeneration'] === 'number' &&
     typeof body['schemaVersion'] === 'number' &&
     typeof body['stateVector'] === 'string' &&
-    typeof body['update'] === 'string'
+    typeof body['update'] === 'string' &&
+    typeof body['savedRevision'] === 'number' &&
+    Number.isInteger(body['savedRevision']) &&
+    (body['savedRevision'] as number) >= 0
   );
 }
 
@@ -639,6 +729,120 @@ function parseNoteContentBody(transport: HttpResponse): NoteContentBody {
   }
 
   return parsed;
+}
+
+function isEditLease(value: unknown): value is components['schemas']['EditLease'] {
+  if (!isRecord(value)) return false;
+
+  const fence = value['fence'];
+  const noteGeneration = value['noteGeneration'];
+  const epoch = value['workspaceAuthorizationEpoch'];
+
+  return (
+    typeof value['noteId'] === 'string' &&
+    value['noteId'].length > 0 &&
+    typeof value['holderUserId'] === 'string' &&
+    value['holderUserId'].length > 0 &&
+    typeof value['editSessionId'] === 'string' &&
+    value['editSessionId'].length > 0 &&
+    typeof value['expiresAt'] === 'string' &&
+    typeof value['acquiredAt'] === 'string' &&
+    typeof fence === 'number' &&
+    Number.isInteger(fence) &&
+    fence >= 1 &&
+    typeof noteGeneration === 'number' &&
+    Number.isInteger(noteGeneration) &&
+    noteGeneration >= 1 &&
+    typeof epoch === 'number' &&
+    Number.isInteger(epoch) &&
+    epoch >= 1
+  );
+}
+
+function parseLeaseObservation(transport: HttpResponse): LeaseObservation {
+  const parsed = parseJsonBody(transport, 'lease observation');
+
+  if (!isRecord(parsed)) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'lease observation body does not match LeaseObservation',
+    );
+  }
+
+  const state = parsed['state'];
+  const savedRevision = parsed['savedRevision'];
+  const noteGeneration = parsed['noteGeneration'];
+  const rawLease = parsed['lease'];
+
+  if (
+    typeof parsed['noteId'] !== 'string' ||
+    (state !== 'FREE' && state !== 'BUSY') ||
+    typeof savedRevision !== 'number' ||
+    !Number.isInteger(savedRevision) ||
+    savedRevision < 0 ||
+    typeof noteGeneration !== 'number' ||
+    !Number.isInteger(noteGeneration) ||
+    noteGeneration < 1 ||
+    typeof parsed['serverTime'] !== 'string' ||
+    (rawLease !== null && !isEditLease(rawLease))
+  ) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'lease observation body does not match LeaseObservation',
+    );
+  }
+
+  return {
+    noteId: parsed['noteId'],
+    state,
+    lease: rawLease as LeaseObservation['lease'],
+    savedRevision,
+    noteGeneration,
+    serverTime: parsed['serverTime'],
+  };
+}
+
+function parseFirstSavedVersionResult(transport: HttpResponse): FirstSavedVersionResult {
+  const parsed = parseJsonBody(transport, 'first saved version');
+
+  if (
+    !isRecord(parsed) ||
+    !isNoteMetadata(parsed['note']) ||
+    !isEditLease(parsed['lease']) ||
+    typeof parsed['savedRevision'] !== 'number' ||
+    !Number.isInteger(parsed['savedRevision']) ||
+    parsed['savedRevision'] < 1 ||
+    typeof parsed['stateVector'] !== 'string' ||
+    parsed['stateVector'].length === 0 ||
+    typeof parsed['duplicate'] !== 'boolean'
+  ) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'first saved version body does not match FirstSavedVersionResult',
+    );
+  }
+
+  return parsed as unknown as FirstSavedVersionResult;
+}
+
+function parseLeaseGrantResult(transport: HttpResponse): LeaseGrantResult {
+  const parsed = parseJsonBody(transport, 'lease grant');
+
+  if (
+    !isRecord(parsed) ||
+    typeof parsed['duplicate'] !== 'boolean' ||
+    !isEditLease(parsed['lease'])
+  ) {
+    throw ApiError.invalidResponse(
+      transport.status,
+      'lease grant body does not match LeaseGrantResult',
+    );
+  }
+
+  return {
+    lease: parsed['lease'],
+    duplicate: parsed['duplicate'],
+  };
 }
 
 function isTokenPair(value: unknown): value is AuthTokenPair {
@@ -1478,7 +1682,12 @@ function parseRealtimeTicket(
  * нижнему: хосты регистронезависимы (RFC 3986 §3.2.2), и `WSS://EXAMPLE.COM`
  * не должен выглядеть чужим.
  */
-function readRealtimeHost(url: string, what: string): string {
+interface RealtimeOriginParts {
+  readonly host: string;
+  readonly path: string;
+}
+
+function readRealtimeOriginParts(url: string, what: string): RealtimeOriginParts {
   if (!url.startsWith(WSS_SCHEME)) {
     throw ApiError.invalidResponse(
       REALTIME_TICKET_STATUS,
@@ -1486,7 +1695,8 @@ function readRealtimeHost(url: string, what: string): string {
     );
   }
 
-  const authority = url.slice(WSS_SCHEME.length).split(/[/?#]/, 1)[0] ?? '';
+  const rest = url.slice(WSS_SCHEME.length);
+  const authority = rest.split(/[/?#]/, 1)[0] ?? '';
   if (authority.length === 0) {
     throw ApiError.invalidResponse(
       REALTIME_TICKET_STATUS,
@@ -1494,7 +1704,10 @@ function readRealtimeHost(url: string, what: string): string {
     );
   }
 
-  return authority.toLowerCase();
+  const afterAuthority = rest.slice(authority.length);
+  const path = afterAuthority.split(/[?#]/, 1)[0] ?? '';
+
+  return { host: authority.toLowerCase(), path };
 }
 
 /**
@@ -1513,11 +1726,25 @@ function readRealtimeHost(url: string, what: string): string {
 export function buildRealtimeSocketUrl(
   ticket: Pick<RealtimeTicketBody, 'ticket' | 'websocketUrl'>,
 ): string {
-  const expectedHost = readRealtimeHost(REALTIME_ORIGIN, 'REALTIME_ORIGIN');
-  const actualHost = readRealtimeHost(ticket.websocketUrl, 'websocketUrl');
+  const expected = readRealtimeOriginParts(REALTIME_ORIGIN, 'REALTIME_ORIGIN');
+  const actual = readRealtimeOriginParts(ticket.websocketUrl, 'websocketUrl');
 
-  if (actualHost !== expectedHost) {
-    throw ApiError.unexpectedRealtimeHost(expectedHost, actualHost);
+  if (actual.host !== expected.host) {
+    throw ApiError.unexpectedRealtimeHost(expected.host, actual.host);
+  }
+
+  // Путь закреплённой среды — `/v2/realtime` (AD-59). Комната идёт глубже
+  // (`…/notes/{noteId}`); чужой префикс — не та среда, куда собирался клиент.
+  const expectedPath = expected.path.replace(/\/+$/u, '');
+  if (
+    expectedPath.length > 0 &&
+    actual.path !== expectedPath &&
+    !actual.path.startsWith(`${expectedPath}/`)
+  ) {
+    throw ApiError.invalidResponse(
+      REALTIME_TICKET_STATUS,
+      'websocketUrl is outside the pinned realtime path',
+    );
   }
 
   // Query у `websocketUrl` — нарушение контракта, а не «приклеим через `&`»:
@@ -1549,6 +1776,7 @@ export function buildRealtimeSocketUrl(
 export function createApiClient(options: ApiClientOptions): ApiClient {
   const { transport, onUnauthorized } = options;
   const apiOrigin = options.apiOrigin ?? API_ORIGIN;
+  const apiV2Origin = options.apiV2Origin ?? API_V2_ORIGIN;
   const random = options.random ?? Math.random;
   const sleep = options.sleep ?? delay;
   const maxAttempts = options.maxAttempts ?? HTTP_MAX_ATTEMPTS;
@@ -1631,7 +1859,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         // транспорта: `fetch` принимает строку и передаёт её как есть, а сам
         // `transport.ts` этой стори менять запрещено (граница эпика, E8-S2).
         method: method as HttpMethod,
-        url: `${apiOrigin}${path}`,
+        url: `${sendOptions.api === 'v2' ? apiV2Origin : apiOrigin}${path}`,
         headers: buildHeaders(
           sendOptions.headers,
           sendOptions.authenticated ?? true,
@@ -1699,6 +1927,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       const response = await send('GET', noteContentPath(input.noteId), {
         headers,
         signal: input.signal,
+        api: 'v2',
       });
 
       const etag = readEtag(response.headers);
@@ -1717,6 +1946,76 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       }
 
       return { kind: 'content', etag, body: parseNoteContentBody(response) };
+    },
+
+    async acquireNoteLease(input: AcquireEditLeaseInput): Promise<LeaseGrantResult> {
+      const body: Record<string, string> = { editSessionId: input.editSessionId };
+      if (input.requestId !== undefined) body['requestId'] = input.requestId;
+
+      const response = await send('POST', leasePaths.acquire(input.noteId), {
+        body: JSON.stringify(body),
+        signal: input.signal,
+        api: 'v2',
+      });
+
+      return parseLeaseGrantResult(response);
+    },
+
+    async renewNoteLease(input: RenewEditLeaseInput): Promise<LeaseGrantResult> {
+      const body: Record<string, string | number> = {
+        editSessionId: input.editSessionId,
+        fence: input.fence,
+      };
+      if (input.requestId !== undefined) body['requestId'] = input.requestId;
+
+      const response = await send('POST', leasePaths.renew(input.noteId), {
+        body: JSON.stringify(body),
+        signal: input.signal,
+        api: 'v2',
+      });
+
+      return parseLeaseGrantResult(response);
+    },
+
+    async observeNoteLease(input: ObserveEditLeaseInput): Promise<LeaseObservation> {
+      const response = await send('GET', leasePaths.observe(input.noteId), {
+        signal: input.signal,
+        api: 'v2',
+      });
+
+      return parseLeaseObservation(response);
+    },
+
+    async saveFirstNoteVersion(
+      input: SaveFirstNoteVersionInput,
+    ): Promise<FirstSavedVersionResult> {
+      const body: FirstSavedVersionRequest = {
+        editSessionId: input.editSessionId,
+        requestId: input.requestId,
+        update: input.update,
+      };
+      const response = await send('POST', firstSavedVersionPath(input.noteId), {
+        body: JSON.stringify(body),
+        signal: input.signal,
+        api: 'v2',
+      });
+
+      return parseFirstSavedVersionResult(response);
+    },
+
+    async releaseNoteLease(input: ReleaseEditLeaseInput): Promise<void> {
+      const response = await send('POST', leasePaths.release(input.noteId), {
+        body: JSON.stringify({
+          editSessionId: input.editSessionId,
+          fence: input.fence,
+        }),
+        signal: input.signal,
+        api: 'v2',
+      });
+
+      if (response.status !== 204) {
+        throw ApiError.invalidResponse(response.status, 'lease release must answer 204');
+      }
     },
 
     async register(input: PasswordAuthInput): Promise<AuthTokenPair> {
@@ -1973,7 +2272,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       const response = await send(
         'GET',
         `${projectionPaths.notes(input.workspaceId)}${query}`,
-        { signal: input.signal },
+        { signal: input.signal, api: 'v2' },
       );
 
       return parsePage(response, 'note metadata page', isNoteMetadata);
@@ -2111,6 +2410,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       // не будет — `shouldRetry('POST', ...)` ложно при любом отказе (AC1).
       const response = await send('POST', realtimeTicketPath(input.noteId), {
         signal: input.signal,
+        api: 'v2',
       });
 
       // Поколение сверяется до разбора: ответ мёртвой сессии не разбираем и не
@@ -2134,7 +2434,11 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       // `JSON.parse`/`JSON.stringify` над командами: порядок ключей и форма числа
       // остаются теми, что записаны в outbox (AD-29), иначе ретрай стал бы другой
       // командой под тем же `commandId`.
-      const body = `{"commands":[${input.payloads.join(',')}]}`;
+      const editContexts =
+        input.editContexts === undefined || input.editContexts.length === 0
+          ? ''
+          : `,"editContexts":${JSON.stringify(input.editContexts)}`;
+      const body = `{"commands":[${input.payloads.join(',')}]${editContexts}}`;
 
       // Ровно один POST: `Content-Type` ставится по наличию тела, `Authorization`
       // берётся из сессии в заголовке, `Idempotency-Key` не передаётся. Повтор
@@ -2142,6 +2446,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       const response = await send('POST', syncPaths.push, {
         body,
         signal: input.signal,
+        api: 'v2',
       });
 
       return parseSyncPushResult(response);
@@ -2163,6 +2468,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       // новым проходом (AD-30).
       const response = await send('GET', `${syncPaths.pull}${query}`, {
         signal: input.signal,
+        api: 'v2',
       });
 
       return parseSyncPullPage(response);
@@ -2178,7 +2484,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       const response = await send(
         'GET',
         occurrencePaths.list(input.noteId, { from: input.from, to: input.to }),
-        { signal: input.signal },
+        { signal: input.signal, api: 'v2' },
       );
 
       return parseOccurrenceListPage(response);

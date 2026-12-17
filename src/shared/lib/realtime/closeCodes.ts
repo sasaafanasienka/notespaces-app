@@ -183,6 +183,16 @@ export function routeClose(context: RealtimeCloseContext): RealtimeCloseRouting 
         { fatal: false },
       );
 
+    case CLOSE_CODES.UPGRADE_REQUIRED:
+      // Retired/unsupported protocol или upgrade (AD-59): терминально и
+      // неретраибельно, не lease-ошибка. Повтор не поможет — нужна новая сборка.
+      return stop(
+        'offline',
+        'UPGRADE_REQUIRED',
+        'protocol or client upgrade required (close code 4003)',
+        { fatal: true },
+      );
+
     case CLOSE_CODES.POLICY_VIOLATION:
       return routePolicyViolation(reason, lastErrorCode, ticketRetryUsed);
 

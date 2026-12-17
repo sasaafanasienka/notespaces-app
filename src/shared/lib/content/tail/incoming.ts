@@ -67,7 +67,7 @@ import {
 } from '../../../../protocol/sync';
 import { PROTOCOL_LIMITS } from '../../../../protocol/limits';
 import { ProtocolFrameError } from '../../../../protocol/protocolError';
-import { openAppDatabase, type Db } from '../../storage';
+import { openAppDatabase, writeSavedRevision, type Db } from '../../storage';
 import { ContentError } from '../bootstrap';
 import { ChecklistReadError, readChecklistItems, type ChecklistErrorCode } from '../checklist/read';
 import { copyDocumentWithUpdate, measureDocumentCopy } from '../document/measure';
@@ -90,6 +90,11 @@ export interface ReceiveRemoteUpdateInput {
   readonly update: Uint8Array;
   /** Документ, к которому применяется апдейт; владелец — контентный слой. */
   readonly doc: Y.Doc;
+  /**
+   * Серверная revision сохранённой версии, если она известна вызывающему
+   * (`SAVED_UPDATE`). Для `SYNC` step-2/update не передаётся: в кадре её нет.
+   */
+  readonly savedRevision?: number;
 }
 
 /** Зависимости приёма: всё, что тесту нужно подменить. */
@@ -323,6 +328,9 @@ export async function receiveRemoteUpdate(
       noteId: input.noteId,
       generation: input.generation,
       update,
+      // Любой входящий апдейт в 2.0.0 — сохранённая версия сервера, а не
+      // локальный черновик. Он не должен попасть в следующий save-пакет.
+      published: true,
     });
   } catch (error) {
     throw new ContentError(
@@ -354,6 +362,14 @@ export async function receiveRemoteUpdate(
   }
 
   (options.titleWriter ?? getTitleWriter()).schedule(input.noteId, input.doc);
+
+  if (input.savedRevision !== undefined) {
+    await writeSavedRevision(db.driver, {
+      noteId: input.noteId,
+      generation: input.generation,
+      savedRevision: input.savedRevision,
+    });
+  }
 
   return { applied: true, seq };
 }

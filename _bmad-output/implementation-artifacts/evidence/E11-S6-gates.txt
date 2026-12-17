@@ -1,0 +1,42 @@
+E11-S6 gates evidence (no content, tokens or payloads)
+
+date: 2026-12-16
+story: E11-S6
+status: review (local implementation complete with noted caveat; device/emulator check and commit pending)
+
+commands:
+- npx tsc --noEmit => exit 0
+- npx oxlint => exit 0 (0 warnings, 0 errors)
+- npx steiger ./src => exit 0 (No problems found)
+- npx vitest run => 273 test files passed, 3821 tests passed
+- npm run ci => exit 0
+
+implemented:
+- API POST /v2/notes/{id}/first-saved-version (saveFirstNoteVersion): exact
+  editSessionId/requestId/update body, strict FirstSavedVersionResult parsing, typed
+  NOTE_NOT_READY/problem errors without HTTP retry.
+- creator draft: readDraftNote/useOpenNote treat the new note as creator draft; noteSession
+  enters draft, interactive editor/Done via canInput, no acquire/SAVE before READY.
+- first-version barrier: full local Y.Doc encoded with schema/limit checks; complete port
+  persists READY projection + savedRevision + lease/fence atomically on success; failure keeps
+  the draft and does not mark READY; retryable NOTE_NOT_READY/network retries use the same
+  requestId/update until a new local intent; unpublished tail seqs are captured before document
+  snapshot so later edits remain for ordinary S4 save.
+- CREATING rows are hidden from READY list; creator keeps the local draft even when a
+  CREATING projection row exists; after READY the normal view/edit path and busy semantics
+  apply.
+- NOTE_BUSY classified as terminal busy; DELETE_NOTE not applied, command not retried,
+  row remains/returns and shows note-delete-blocked with COPY.notes.deleteBlockedByEditing;
+  conflict/gone/unsupported and trash/restore behavior preserved.
+- tests: firstSavedVersion API, notesLifecycle NOTE_BUSY/CREATING, noteSession creator barrier
+  and NOTE_NOT_READY retry same identity, noteRowFormat delete-blocked notice.
+
+caveat:
+- delete optimistic exit animation completes before the server answer; on NOTE_BUSY the row
+  returns with note-delete-blocked after the push run instead of cancelling the animation
+  pre-emptively.
+
+external/pending:
+- device/emulator manual verification not performed.
+- backend contract 2.0.0 publication commit pending (external).
+- no commit/push/deploy; backend unchanged.

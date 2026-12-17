@@ -1,0 +1,59 @@
+E11-S4 gates evidence (no content, tokens or payloads)
+
+date: 2026-12-16
+story: E11-S4
+status: review (local implementation complete; device/emulator check and commit pending)
+
+commands:
+- npx tsc --noEmit => exit 0
+- npx oxlint => exit 0 (0 warnings, 0 errors)
+- npx steiger ./src => exit 0 (No problems found)
+- npx vitest run => 272 test files passed, 3804 tests passed
+- npm run ci => exit 0 (typecheck, lint, steiger, vitest)
+
+implemented:
+- save batch: unpublished local tail prefix (acked=0, quarantined=0, published=0),
+  Y.mergeUpdates + canonical base64, exact SaveBatchRequest fields
+  (editSessionId/fence/baseSavedRevision/requestId/update), ULID requestId per new intent;
+  pre-send limits (base64, decoded update, document) with typed MESSAGE_TOO_LARGE.
+- one package in flight per note; SAVE frame 0x04 via notespaces-yjs-v2
+  (RealtimeHandle.sendSave); SAVE_RESULT/SAVED_UPDATE delivered to noteSession ports.
+- SAVE_RESULT SAVED: durable savedRevision + published prefix marking in one transaction;
+  compaction only over published rows using SAVE_RESULT stateVector; later local tail
+  remains acked=0; delete-set/Q1/quarantine rules unchanged; duplicate/stale revision idempotent.
+- SAVED_UPDATE: current generation only, stored as saved/published version, no merge with
+  unpublished local tail (LOCAL_UNPUBLISHED), observer receives saved version without reload.
+- storage migration 0009: yjs_updates.published DEFAULT 0 and note_saved_revisions table;
+  savedRevision read from bootstrap/lease observation/SAVE_RESULT/SAVED_UPDATE and persisted;
+  purge and session wipe include the new table; document schema v1 unchanged.
+- bootstrap/prefetch does not overwrite a note with unpublished local tail; does not publish it.
+- autosave debounce 1000 ms / max wait 5000 ms from shared config; honest statuses
+  saving/saved/unsaved/draft/failed with COPY.noteView.save.* and testIDs
+  note-view-save-saving/saved/unsaved/draft/failed; failure text danger and live-region.
+- Done/Back/close: stop input, flush chain until tail empty, wait SAVE_RESULT, release only
+  after SAVED; retryable/network failure stays editing with failed and keeps tail identity;
+  typed lease/conflict/schema/limit/idempotency refusals do not auto-retry; Back waits for
+  flush before navigation; close/unmount attempts final flush and best-effort release;
+  connection loss during final flush does not silently end editing (S3 loss behavior
+  preserved outside finish).
+- typed rejection mapping by error.code only; unknown -> UNSUPPORTED; SERVICE_UNAVAILABLE
+  retries same requestId/payload with bounded backoff/jitter; conflict ends input without
+  merge; no content/base64/tokens in logs.
+- tests: real SQLite + Y.Doc save batch/accept/saved update tests; noteSession autosave,
+  one-in-flight, retry identity, Done/Back/close, connection loss, rejection classes;
+  edit session status COPY/testID; note view status propagation; engine SAVE frame +
+  one-in-flight guard; migration/schema boundary/whitelist updates for v9.
+
+rewritten expectations reasons:
+- schema version v8 -> v9: S4 intentionally adds forward migration 0009.
+- yjs_updates six -> seven columns: adds published (publication state), not sent and not
+  a delete-set flag; acked/Q1 proof unchanged.
+- migration/session table lists include 0009_saved_revisions and note_saved_revisions.
+- E1-E6 migration snapshot compares pre-E11 columns; the new published default is covered
+  by a separate v9 migration test.
+
+external/pending:
+- manual device/emulator verification (autosave, statuses, Done/Back/close, save failure
+  without text loss, second-client saved observation) was not performed.
+- backend contract 2.0.0 publication commit remains pending (external dependency).
+- no commit/push/deploy; backend repository unchanged.

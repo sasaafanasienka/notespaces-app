@@ -10,28 +10,22 @@
  *
  * 1. **Fence** (AD-32): отозванный доступ отвергает правку до кодирования кадра и
  *    до записи — тем же `ContentError('ACCESS_REVOKED')`, что и `commitLocalUpdate`.
- * 2. **Политика перестановки** (E10-S3; AD-4, AD-43): если правка — перестановка
- *    (`reorder`), `resolveReorderPolicy` решает, можно ли её вообще исполнять:
- *    «в заметке есть другой клиент» отвергает до схемы, мутации и чтения базы.
- *    Валидность документа для политики считается **чтением** живого документа
- *    (`readDocumentShape` + `readChecklistItems`) — второго описания формы нет, а
- *    отказ приходит до транзакции на клоне, поэтому на копии ничего не исполнялось.
- * 3. **Схема** (AD-43): документ проходит v1 (`readDocumentShape`), `schemaVersion`
+ * 2. **Схема** (AD-43): документ проходит v1 (`readDocumentShape`), `schemaVersion`
  *    известна (`DOCUMENT_SCHEMA_VERSION`), тип — `CHECKLIST`. Неизвестная версия —
  *    read-only и отказ, а не «применим и посмотрим» (AD-35).
- * 4. **Поколение** (AD-35): переданная generation сравнивается с
+ * 3. **Поколение** (AD-35): переданная generation сравнивается с
  *    `notes.note_generation` — как на входящем пути. Чужая generation — отказ,
  *    ничего не записано.
- * 5. **Мутация на клоне**: действие исполняется на копии документа, поэтому
- *    проверка предела (6) стоит **до** `Y.applyUpdate` к живому документу, а любой
+ * 4. **Мутация на клоне**: действие исполняется на копии документа, поэтому
+ *    проверка предела (5) стоит **до** `Y.applyUpdate` к живому документу, а любой
  *    отказ оставляет его байт-в-байт прежним. Валидация результата — тот же
  *    `readChecklistItems` на клоне: второго описания формы элемента не появляется,
  *    а документ, ставший вне схемы (дубликат `id`, неизвестное поле), отвергается
  *    целиком.
- * 6. **Предел** (AD-5, AD-55): `readLocalDocumentLimit` — то же единственное
+ * 5. **Предел** (AD-5, AD-55): `readLocalDocumentLimit` — то же единственное
  *    измерение, что у входящего и зеркального пути; второго литерала и второй
  *    константы нет. Отказ — `DOCUMENT_TOO_LARGE` с `limitBytes`.
- * 7. **Применение и персист**: `Y.applyUpdate(doc, update, CHECKLIST_EDIT_ORIGIN)`
+ * 6. **Применение и персист**: `Y.applyUpdate(doc, update, CHECKLIST_EDIT_ORIGIN)`
  *    — одна транзакция на действие, затем `commitLocalUpdate` (строка
  *    `yjs_updates`, потом `send`; `send === false` оставляет `acked = 0`).
  *
@@ -72,7 +66,6 @@ import {
   ChecklistSchemaError,
   type ChecklistErrorCode,
 } from './item';
-import { resolveReorderPolicy } from './policy';
 import { readChecklistItems } from './read';
 
 /**
@@ -97,21 +90,10 @@ export interface CommitChecklistMutationInput {
   readonly doc: Y.Doc;
   /** Что именно меняется: выполняется на клоне, одной транзакцией. */
   readonly mutation: ChecklistMutation;
-  /**
-   * Правка — перестановка пункта (E10-S3, AC1, AC3; AD-4, AD-38, AD-43).
-   *
-   * Поле есть только у перестановки: оно включает политику варианта A и передаёт
-   * единственный её вход — число **чужих** клиентов, которых видит сессия в момент
-   * вызова (`noteSession` читает его из снимка awareness). `peerCount > 0` —
-   * типизированный отказ `REORDER_BLOCKED_PEER` до схемы, мутации и базы; при
-   * `peerCount = 0` перестановка идёт обычным путём двери (схема, поколение,
-   * предел, durable-before-send). Необязательно: без поля поведение E9.
-   */
-  readonly reorder?: {
-    readonly peerCount: number;
-  };
   /** Отправка уже персистенного апдейта; `false` — строка ждёт соединения. */
   readonly send: (update: Uint8Array) => boolean;
+  /** `true` — правка явного офлайн-черновика (E11-S7). */
+  readonly draft?: boolean;
 }
 
 /** Зависимости записи: всё, что тесту нужно подменить. */
@@ -127,8 +109,7 @@ export type ChecklistMutationRefusalCode =
   | 'DOCUMENT_SCHEMA_INVALID'
   | 'NOTE_TYPE_UNSUPPORTED'
   | 'GENERATION_MISMATCH'
-  | 'DOCUMENT_TOO_LARGE'
-  | 'REORDER_BLOCKED_PEER';
+  | 'DOCUMENT_TOO_LARGE';
 
 /**
  * Итог записи (AC5).
@@ -162,36 +143,6 @@ export type CommitChecklistMutationResult =
 
 const SELECT_NOTE_GENERATION_SQL = 'SELECT note_generation FROM notes WHERE id = ?';
 
-/**
- * Проходит ли документ схему v1 **сейчас** (E10-S3, AC1, AC3; AD-43).
- *
- * Вход политики перестановки, и здесь нет второго описания формы: те же
- * `readDocumentShape` и `readChecklistItems`, что у двери и у экрана, только
- * прочитанные, а не записанные. Чтение не материализует корни и не меняет байты
- * (`read.ts` смотрит `doc.share.has`), поэтому «проверить до мутации» ничего не
- * стоит документу.
- *
- * `false` — любой из отказов: посторонний корень, отсутствие `meta`, неизвестная
- * версия, не-`CHECKLIST`, дубликат `id`, неизвестное поле, строковый `text`.
- * Отдельный код у политики один — `DOCUMENT_SCHEMA_INVALID`: переставлять в таком
- * документе нечего, а «починить» его перестановкой нельзя (AD-43).
- */
-function isReorderableDocument(doc: Y.Doc): boolean {
-  try {
-    const shape = readDocumentShape(doc);
-
-    if (shape === null) return false;
-    if (shape.schemaVersion !== DOCUMENT_SCHEMA_VERSION) return false;
-    if (shape.noteType !== 'CHECKLIST') return false;
-
-    readChecklistItems(doc);
-
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** Отказ без изменения документа: одна форма на все guard'ы (AD-38). */
 function refuse(
   code: ChecklistMutationRefusalCode,
@@ -222,22 +173,7 @@ export async function commitChecklistMutation(
     );
   }
 
-  // Шаг 2: политика перестановки (E10-S3; AD-4, AD-38, AD-43). Стоит после fence
-  // и до схемы/мутации/базы: отказ не должен оставить следа, а транзакция на клоне
-  // после отказа не открывается вовсе. Валидность документа считается чтением —
-  // второго описания формы нет.
-  if (input.reorder !== undefined) {
-    const policy = resolveReorderPolicy({
-      peerCount: input.reorder.peerCount,
-      documentValid: isReorderableDocument(input.doc),
-    });
-
-    if (!policy.allowed) {
-      return refuse(policy.code ?? 'DOCUMENT_SCHEMA_INVALID');
-    }
-  }
-
-  // Шаг 3: схема на границе (AD-43). Неизвестная версия — read-only и отказ, а не
+  // Шаг 2: схема на границе (AD-43). Неизвестная версия — read-only и отказ, а не
   // «применить и посмотреть»; посторонние корни и отсутствие `meta` — тоже. Корень
   // `items`, созданный другим типом, Yjs не даёт прочитать — это тот же документ
   // вне схемы, поэтому исход один: типизированный отказ, а не исключение.
@@ -352,6 +288,7 @@ export async function commitChecklistMutation(
       update,
       doc: input.doc,
       send: input.send,
+      ...(input.draft === true ? { draft: true } : {}),
     },
     options,
   );

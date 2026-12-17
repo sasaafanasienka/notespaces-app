@@ -826,6 +826,7 @@ describe('storage public API', () => {
       'mergeTombstone',
       'openAppDatabase',
       'readOccurrence',
+      'readSavedRevision',
       'readScheduleById',
       'readScheduleByNote',
       'replaceWorkspaceDirectory',
@@ -837,6 +838,8 @@ describe('storage public API', () => {
       'upsertSchedule',
       'upsertWorkspaceDirectory',
       'writeNoteScheduleFieldInTransaction',
+      'writeSavedRevision',
+      'writeSavedRevisionInTransaction',
     ]);
   });
 });

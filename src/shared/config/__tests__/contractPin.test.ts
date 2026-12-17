@@ -1,13 +1,13 @@
 /**
- * Пин контракта как гейт (AD-15, AD-45).
+ * Пин контракта как гейт (AD-15, AD-45, AD-59).
  *
- * Тест не «проверяет константу»: он сверяет байты закреплённого релиза с
- * `checksums.sha256` и требует, чтобы типы, из которых компилируется клиент,
- * были байт-идентичны релизным. Поэтому любая ручная правка `openapi.d.ts` или
- * подмена релиза падает в `npm run ci`, а не всплывает в рантайме.
+ * Тест сверяет байты закреплённого релиза 2.0.0 с `checksums.sha256` и требует,
+ * чтобы типы, из которых компилируется клиент, были байт-идентичны релизным, а
+ * фикстуры — байтам, зафиксированным в `contracts/README.md`. Поэтому любая
+ * ручная правка `openapi.d.ts` или подмена релиза падает в `npm run ci`.
  *
- * `node:fs`/`node:crypto` здесь допустимы: тесты исполняются в Node
- * (`vitest.config.ts`, `environment: 'node'`) и в бандл не попадают.
+ * `node:fs`/`node:crypto` здесь допустимы: тесты исполняются в Node и в бандл
+ * не попадают.
  */
 
 import { createHash } from 'node:crypto';
@@ -16,7 +16,10 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { CONTRACT_VERSION } from '../env';
+import {
+  CONTRACT_VERSION,
+  MINIMUM_SUPPORTED_CONTRACT_VERSION,
+} from '../env';
 
 const ROOT = new URL('../../../../', import.meta.url);
 
@@ -43,17 +46,27 @@ function parseChecksums(text: string): readonly (readonly [string, string])[] {
     });
 }
 
-const RELEASE_DIR = 'contracts/releases/1.1.0/';
+const RELEASE_DIR = 'contracts/releases/2.0.0/';
 
-describe('contract release pin', () => {
+/** sha256 `contracts/fixtures.yaml` 2.0.0 (содержимое backend 2.0.0, LF). */
+const FIXTURES_SHA256 =
+  'cefea074a2ae99026a24b710068038f1441c5e567259ecf7dca5daf95c685977';
+
+describe('contract release pin (2.0.0)', () => {
   const checksums = parseChecksums(
     readRepoFile(`${RELEASE_DIR}checksums.sha256`).toString('utf8'),
   );
 
-  it('declares the pinned release version', () => {
-    expect(CONTRACT_VERSION).toBe('1.1.0');
+  it('declares the pinned release version and minimum supported version', () => {
+    expect(CONTRACT_VERSION).toBe('2.0.0');
+    expect(MINIMUM_SUPPORTED_CONTRACT_VERSION).toBe('2.0.0');
+
     const openapi = readRepoFile(`${RELEASE_DIR}openapi.yaml`).toString('utf8');
-    expect(openapi).toContain('version: 1.1.0');
+    expect(openapi).toContain('version: 2.0.0');
+
+    const asyncapi = readRepoFile(`${RELEASE_DIR}asyncapi.yaml`).toString('utf8');
+    expect(asyncapi).toContain('version: 2.0.0');
+    expect(asyncapi).toContain('notespaces-yjs-v2');
   });
 
   it('lists four checksummed artifacts', () => {
@@ -76,34 +89,69 @@ describe('contract release pin', () => {
     expect(sha256(generated)).toBe(sha256(released));
   });
 
-  it('pins a realtime sync-core compatible with the client yjs build', () => {
+  it('pins a realtime sync-core 2.0.0 compatible with the client yjs build', () => {
     const syncCore = JSON.parse(
       readRepoFile(`${RELEASE_DIR}sync-core.json`).toString('utf8'),
     ) as {
       contractVersion: string;
-      syncCore: { yjs: string; documentSchemaVersion: number; maxEncodedDocumentBytes: number };
+      syncCore: {
+        package: string;
+        version: string;
+        minimumContractVersion: string;
+        yjs: string;
+        yProtocols: string;
+        documentSchemaVersion: number;
+        maxEncodedDocumentBytes: number;
+        maxEncodedUpdateBytes: number;
+        editLeaseTtlSeconds: number;
+        editLeaseHeartbeatSeconds: number;
+      };
     };
 
     expect(syncCore.contractVersion).toBe(CONTRACT_VERSION);
+    expect(syncCore.syncCore.package).toBe('notespaces-yjs-v2');
+    expect(syncCore.syncCore.version).toBe('2.0.0');
+    expect(syncCore.syncCore.minimumContractVersion).toBe('2.0.0');
     expect(syncCore.syncCore.yjs).toBe('13.6.33');
+    expect(syncCore.syncCore.yProtocols).toBe('1.0.7');
     expect(syncCore.syncCore.documentSchemaVersion).toBe(1);
-    expect(syncCore.syncCore.maxEncodedDocumentBytes).toBe(512 * 1024);
+    expect(syncCore.syncCore.maxEncodedDocumentBytes).toBe(524288);
+    expect(syncCore.syncCore.maxEncodedUpdateBytes).toBe(921600);
+    expect(syncCore.syncCore.editLeaseTtlSeconds).toBe(30);
+    expect(syncCore.syncCore.editLeaseHeartbeatSeconds).toBe(10);
   });
 
-  it('pins the contract fixtures used by CI (AD-44)', () => {
-    // Хеш байтов коммита `31585e6` (`git cat-file blob`), а не рабочей копии: релиз 1.1.0
-    // фикстуры не публикует, а генераторный fingerprint в шапке `openapi.d.ts` на Windows
-    // не воспроизводится. Копия обязана остаться неизменной (см. `contracts/README.md`).
+  it('pins the 2.0.0 contract fixtures used by CI (AD-44)', () => {
     const fixtures = readRepoFile('contracts/fixtures.yaml');
 
-    expect(sha256(fixtures)).toBe(
-      '521dfc3d116940edec5d9823f833039f2e4f20b35f22000ec959cdfb1ca3ff0a',
-    );
+    expect(sha256(fixtures)).toBe(FIXTURES_SHA256);
 
     const text = fixtures.toString('utf8');
     expect(text).toContain('noteContentBootstrap:');
     expect(text).toContain('noteId: 01K8E9J6DGNQ4X2ZH4T7W3C5YM');
     expect(text).toContain('yjsSchema:');
     expect(text).toContain('refresh:');
+    expect(text).toContain('exclusiveEditing:');
+    expect(text).toContain('realtimeV2Frames:');
+    expect(text).toContain('retiredV1:');
+    expect(text).toContain('SAVED_REVISION_CONFLICT');
+    expect(text).toContain('NOTE_BUSY');
+  });
+
+  it('keeps release 1.1.0 as immutable history', () => {
+    const historyChecksums = parseChecksums(
+      readRepoFile('contracts/releases/1.1.0/checksums.sha256').toString('utf8'),
+    );
+
+    expect(historyChecksums.map(([, file]) => file).sort()).toEqual([
+      'asyncapi.yaml',
+      'openapi.d.ts',
+      'openapi.yaml',
+      'sync-core.json',
+    ]);
+
+    for (const [expected, file] of historyChecksums) {
+      expect(sha256(readRepoFile(`contracts/releases/1.1.0/${file}`))).toBe(expected);
+    }
   });
 });

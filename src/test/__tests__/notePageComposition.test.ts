@@ -156,14 +156,18 @@ describe('ровно один вход в расписание на состоя
     expect(PAGE).toContain('{hasEditor ? null : (');
     // Условие панели — то же, что у ветки редактора: два входа одновременно
     // невозможны, и ни одно состояние не остаётся без входа.
-    expect(PAGE).toContain("view.kind === 'content' && note.editor !== null && note.editable");
-    expect(PAGE).toContain('note.editor === null || !note.editable');
+    expect(PAGE).toContain("view.kind === 'content' && view.showEditor && note.editor !== null");
+    expect(PAGE).toContain('note.editor === null || !view.showEditor');
   });
 
   it('маршрут открывает только существующий экран расписания', () => {
     // Адрес — из реестра маршрутов, а не литерал; пуш один.
     expect(PAGE).toContain('pathname: NOTE_SCHEDULE_ROUTE');
-    expect(PAGE.split('router.push(').length - 1).toBe(1);
+    // E11-S7 adds exactly one navigation: «Open copy» opens the ordinary copy
+    // note via the existing NOTE_ROUTE; the schedule entry stays single.
+    expect(PAGE.split('pathname: NOTE_SCHEDULE_ROUTE').length - 1).toBe(1);
+    expect(PAGE.split('pathname: NOTE_ROUTE').length - 1).toBe(1);
+    expect(PAGE.split('router.push(').length - 1).toBe(2);
     expect(PAGE).not.toContain("'/note/");
   });
 
@@ -205,6 +209,58 @@ describe('UI-сообщение даты и граница моста (CAP-5)', 
     expect(config).toContain("export const EDITOR_BRIDGE_MESSAGE_TYPES = ['ready', 'document', 'update', 'end'] as const;");
     expect(config).toContain('EDITOR_UI_MESSAGE_TYPE');
     expect(config).toContain('EDITOR_UI_ACTIONS');
+  });
+});
+
+describe('view-first композиция 2.0.0 (E11-S2)', () => {
+  it('mounts the TEXT editor only through the edit mode, never through note.editable', () => {
+    expect(PAGE).not.toContain('note.editor !== null && note.editable');
+    expect(PAGE).not.toContain('!note.editable');
+    expect(PAGE.split('<EditorHost').length - 1).toBe(1);
+    expect(PAGE).toContain('view.showEditor');
+    expect(PAGE).toContain('<EditorBottomPadded');
+    // Редакторская ветка — только после решения модели о режиме.
+    expect(PAGE.indexOf('view.showEditor')).toBeLessThan(PAGE.indexOf('<EditorHost'));
+  });
+
+  it('renders checklist controls only in interactive editing mode', () => {
+    expect(PAGE).toContain('view.showChecklistControls ?');
+    expect(PAGE).toContain('interactive={false}');
+
+    const readOnlyBranch = PAGE.slice(PAGE.indexOf('interactive={false}'));
+    for (const control of [
+      'ChecklistItemTextInput',
+      'AddItemButton',
+      'MoveItemButton',
+      'ToggleItemButton',
+      'ChecklistItemDeleteButton',
+    ]) {
+      expect(readOnlyBranch, `${control} must not be mounted in the view branch`).not.toContain(
+        control,
+      );
+    }
+  });
+
+  it('renders mode statuses under the header with live-region text and no second action', () => {
+    expect(PAGE).toContain('NoteEditNotices');
+    expect(PAGE).toContain('accessibilityLiveRegion="polite"');
+    for (const testID of [
+      'note-view-edit-pending',
+      'note-view-edit-busy',
+      'note-view-edit-race-lost',
+    ]) {
+      expect(PAGE).toContain(testID);
+    }
+    // Одно действие режима: модель отдаёт ровно один testID за состояние.
+    expect(PAGE).toContain('view.editAction.testId');
+    expect(PAGE.split('EditModeAction').length - 1).toBeGreaterThanOrEqual(2);
+  });
+
+  it('shows the busy/pending/race texts from COPY, not literals in JSX', () => {
+    expect(PAGE).not.toContain('Requesting edit access');
+    expect(PAGE).not.toContain('Edited by');
+    expect(PAGE).not.toContain('Open on another device');
+    expect(PAGE).not.toContain('Someone else started editing');
   });
 });
 

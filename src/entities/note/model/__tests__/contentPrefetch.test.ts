@@ -115,6 +115,7 @@ function contentBody(noteId: string, title: string): string {
     // слой считает его заново из документа.
     stateVector: Buffer.from(Y.encodeStateVector(doc)).toString('base64'),
     update: Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64'),
+    savedRevision: 1,
   });
 }
 

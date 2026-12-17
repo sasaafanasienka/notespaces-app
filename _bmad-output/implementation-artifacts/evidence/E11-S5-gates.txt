@@ -1,0 +1,37 @@
+E11-S5 gates evidence (no content, tokens or payloads)
+
+date: 2026-12-16
+story: E11-S5
+status: review (local implementation complete; device/emulator check and commit pending)
+
+commands:
+- npx tsc --noEmit => exit 0
+- npx oxlint => exit 0 (0 warnings, 0 errors)
+- npx steiger ./src => exit 0 (No problems found)
+- npx vitest run => 272 test files passed, 3813 tests passed
+- npm run ci => exit 0
+
+implemented:
+- checklist mutations require editing + confirmed grant/fence; otherwise typed EDIT_REQUIRED
+  before document/tail/network. Existing domain refusal SCHEMA_UNSUPPORTED preserved.
+- reorder no longer receives peerCount/awareness from noteSession; page no longer passes
+  checklistPeers into the checklist model. Key values: state/answer/overlay unchanged.
+- schedule screen reads active edit context via useNoteEditContext; without it all
+  create/edit/remove/form/save/resolve controls stay hidden (read-only). No Edit button and
+  no finishEdit call on the schedule screen; note session/lease/socket stay with note-view.
+- active edit context registry in shared/lib/sync; noteSession sets it on confirmed grant,
+  clears on release/loss/finish/close; push runner gets it through notesSyncPorts.
+- PUT_SCHEDULE/DELETE_SCHEDULE are sent with separate editContexts
+  ({noteId, editSessionId, fence}) outside immutable command payload bytes. Missing context
+  skips the command and leaves it PENDING. Lease-* rejection returns it to PENDING without
+  cascade; no automatic retry. Occurrence commands do not get editContexts and remain
+  outside the note lease.
+- tests: push editContexts/skip/lease-reject/occurrence; noteSession checklist gate and
+  context registration; schedule screen read-only flags; schedule boundary guard; updated
+  E10 supervision expectations (peer is no longer a product condition); E7/E9 integration
+  fixtures simulate an active edit context.
+
+external/pending:
+- device/emulator manual verification not performed.
+- backend contract 2.0.0 publication commit pending (external).
+- no commit/push/deploy; backend unchanged.

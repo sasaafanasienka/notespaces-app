@@ -10,7 +10,7 @@
 export type NoteType = 'TEXT' | 'CHECKLIST';
 
 /** Состояния жизненного цикла из контракта (AD-46). */
-export type NoteLifecycle = 'READY' | 'TOMBSTONED' | 'PURGING' | 'PURGED';
+export type NoteLifecycle = 'CREATING' | 'READY' | 'TOMBSTONED' | 'PURGING' | 'PURGED';
 
 /**
  * Значение enum, которого эта сборка не знает (AD-38).

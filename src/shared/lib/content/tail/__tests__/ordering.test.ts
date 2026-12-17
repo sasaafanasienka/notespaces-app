@@ -12,8 +12,6 @@ import * as Y from 'yjs';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { PROTOCOL_LIMITS } from '@/shared/config';
-import { encodeClientFrame } from '@/protocol/frames';
-import { encodeSyncUpdate } from '@/protocol/sync';
 import type { Db, SqlDriver, SqlValue } from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
 
@@ -123,8 +121,8 @@ async function insertRow(
   );
 }
 
-describe('commitLocalUpdate: сначала база, потом сокет (AC3)', () => {
-  it('writes db:append before socket:send for every update and keeps seq order', async () => {
+describe('commitLocalUpdate: durable tail only in 2.0.0 (E11-S1, AD-59)', () => {
+  it('writes only db:append rows and never sends SYNC frames', async () => {
     const database = await openDatabase();
     const trace: string[] = [];
     const sends: Uint8Array[] = [];
@@ -149,18 +147,11 @@ describe('commitLocalUpdate: сначала база, потом сокет (AC3
         },
       );
 
-      expect(result.sent).toBe(true);
+      expect(result.sent).toBe(false);
     }
 
-    expect(trace).toEqual([
-      'db:append',
-      'socket:send',
-      'db:append',
-      'socket:send',
-      'db:append',
-      'socket:send',
-    ]);
-    expect(sends).toEqual(updates);
+    expect(trace).toEqual(['db:append', 'db:append', 'db:append']);
+    expect(sends).toEqual([]);
 
     const rows = await readTail(database.driver, { noteId: 'note-1', generation: 3 });
 
@@ -277,16 +268,20 @@ describe('commitLocalUpdate: сначала база, потом сокет (AC3
     ).toEqual([]);
   });
 
-  it('accepts exactly 900 KiB and the encoded frame fits 1 MiB (AC3)', async () => {
+  it('accepts exactly 900 KiB into the durable tail without any frame (E11-S1)', async () => {
     const database = await openDatabase();
     const update = new Uint8Array(PROTOCOL_LIMITS.maxEncodedUpdateBytes);
+    let sends = 0;
 
     const result = await commitLocalUpdate(
       {
         noteId: 'note-1',
         generation: 3,
         update,
-        send: () => true,
+        send: () => {
+          sends += 1;
+          return true;
+        },
       },
       {
         openDatabase: async () => ({ driver: database.driver }),
@@ -294,13 +289,8 @@ describe('commitLocalUpdate: сначала база, потом сокет (AC3
       },
     );
 
-    const frame = encodeClientFrame({
-      frameType: 'SYNC',
-      payload: encodeSyncUpdate(update),
-    });
-
-    expect(result.sent).toBe(true);
-    expect(frame.length).toBeLessThanOrEqual(PROTOCOL_LIMITS.maxInboundFrameBytes);
+    expect(result.sent).toBe(false);
+    expect(sends).toBe(0);
 
     const rows = await readTail(database.driver, { noteId: 'note-1', generation: 3 });
 

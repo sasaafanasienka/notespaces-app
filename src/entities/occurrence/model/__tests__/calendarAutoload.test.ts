@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Автодогрузка дат видимого окна (CAP-5; AD-14, AD-24, AD-30, AD-36, AD-51, AD-54).
  *
  * Доказывается на чистом контроллере с подменёнными портами и на сборке с
@@ -401,6 +401,7 @@ describe('автодогрузка с настоящими портами (CAP-5
       openDatabase: async () => ({ driver: database.driver }),
       transport,
       apiOrigin: 'https://api.test/v1',
+    apiV2Origin: 'https://api.test/v2',
     });
 
     const summary = await autoload.run(WINDOW.from, WINDOW.to);
@@ -408,7 +409,7 @@ describe('автодогрузка с настоящими портами (CAP-5
     expect(summary).toEqual({ ...EMPTY_CALENDAR_AUTOLOAD_SUMMARY, requested: 2, applied: 2 });
     expect(requests).toHaveLength(2);
     expect(requests).toContain(
-      `https://api.test/v1/notes/note-a/occurrences?from=${WINDOW.from}&to=${WINDOW.to}`,
+      `https://api.test/v2/notes/note-a/occurrences?from=${WINDOW.from}&to=${WINDOW.to}`,
     );
 
     // Даты видны не из ответа, а из проекции (AD-51).
@@ -449,6 +450,7 @@ describe('автодогрузка с настоящими портами (CAP-5
       openDatabase: async () => ({ driver: database.driver }),
       transport,
       apiOrigin: 'https://api.test/v1',
+    apiV2Origin: 'https://api.test/v2',
     });
 
     const summary: CalendarAutoloadSummary = await autoload.run(WINDOW.from, WINDOW.to);

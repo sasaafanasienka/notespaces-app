@@ -294,7 +294,6 @@ function createFakeRealtime(generation: number): FakeRealtime {
     nextDelayMs: null,
     lastError: null,
   };
-  let sendResult = (): boolean => true;
 
   const port: NoteSessionDeps['realtime'] = {
     open(input: OpenRealtimeInput): RealtimeHandle {
@@ -318,15 +317,6 @@ function createFakeRealtime(generation: number): FakeRealtime {
           };
         },
         statusListenerCount: listeners.size,
-        getAwareness: () => new Map(),
-        // E10-S2: новый метод интерфейса RealtimeHandle; заглушка обязана его
-        // реализовать — иначе TypeScript не примет handle.
-        subscribeAwareness: () => () => undefined,
-        sendUpdate: (update: Uint8Array) => {
-          sends.push({ noteId: input.noteId, update });
-
-          return sendResult();
-        },
       };
     },
 
@@ -336,8 +326,8 @@ function createFakeRealtime(generation: number): FakeRealtime {
   return {
     port,
     sends,
-    setSendResult(result) {
-      sendResult = result;
+    setSendResult(_result) {
+      // В 2.0.0 SYNC-отправка удалена; оставлено для совместимости тестов.
     },
     emitStatus(next) {
       status = { ...status, status: next };
@@ -465,6 +455,7 @@ export function contentBody(input: {
     schemaVersion: DOCUMENT_SCHEMA_VERSION,
     stateVector: Buffer.from(input.stateVector).toString('base64'),
     update: Buffer.from(input.update).toString('base64'),
+    savedRevision: 1,
   };
 }
 
@@ -679,6 +670,12 @@ export async function openEpic9Scenario(): Promise<Epic9Scenario> {
     driver: db.driver,
     client,
     getEpoch: () => EPOCH,
+    // E11-S5: schedule-команды идут от активного редактора.
+    getEditContext: (noteId) => ({
+      noteId,
+      editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+      fence: 1,
+    }),
     random: () => 0.5,
     baseDelayMs: 500,
     sleep: async () => undefined,
@@ -840,6 +837,20 @@ export async function openEpic9Scenario(): Promise<Epic9Scenario> {
       recordDurableStateVector: () => undefined,
       commitLocalUpdate: async (input) => commitLocalUpdate(input, { openDatabase }),
       commitChecklistMutation: async (input) => commitChecklistMutation(input, { openDatabase }),
+      // E11-S5: пункты пишутся только в подтверждённой редакции.
+      acquireEditLease: async () => ({
+        ok: true,
+        lease: {
+          editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+          fence: 1,
+          expiresAt: '2026-12-16T00:00:30.000Z',
+          holderUserId: USER_ID,
+          noteGeneration: 1,
+          workspaceAuthorizationEpoch: 1,
+          acquiredAt: '2026-12-16T00:00:00.000Z',
+        },
+      }),
+      releaseEditLease: async () => undefined,
       resendPendingTail: async (input) => resendPendingTail(input, { openDatabase }),
       realtime: realtime.port,
       ticketProvider: {
@@ -916,6 +927,7 @@ export async function openEpic9Scenario(): Promise<Epic9Scenario> {
         epoch: EPOCH,
         sessionState: 'AUTHENTICATED',
       });
+      await record.controller.requestEdit();
 
       return record;
     },

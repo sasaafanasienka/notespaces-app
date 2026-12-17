@@ -32,7 +32,6 @@ import type * as Y from 'yjs';
 
 import { PROTOCOL_LIMITS } from '../../../config';
 import { ProtocolFrameError } from '../../../../protocol/protocolError';
-import { encodeClientFrame } from '../../../../protocol/frames';
 import { encodeSyncUpdate } from '../../../../protocol/sync';
 import { openAppDatabase, type Db } from '../../storage';
 import { isNoteFenced } from '../access/fence';
@@ -54,10 +53,16 @@ export interface CommitLocalUpdateInput {
    */
   readonly doc?: Y.Doc;
   /**
-   * Отправка уже персистенного апдейта; в приложении — `handle.sendUpdate`.
-   * `false` — кадр не ушёл, строка остаётся неотправленной.
+   * Игнорируется в контракте 2.0.0 (AD-59): локальная правка больше не
+   * публикуется SYNC-кадром. Поле оставлено только для совместимости сигнатур
+   * вызывающих до S4; `commitLocalUpdate` его не вызывает.
    */
-  readonly send: (update: Uint8Array) => boolean;
+  readonly send?: (update: Uint8Array) => boolean;
+  /**
+   * `true` — правка явного офлайн-черновика (E11-S7): durable-строка
+   * помечается `draft = 1` и не попадает в обычный save-пакет.
+   */
+  readonly draft?: boolean;
 }
 
 /** Зависимости коммита: всё, что тесту нужно подменить. */
@@ -120,13 +125,10 @@ export function readLocalDocumentLimit(doc: Y.Doc, update: Uint8Array): LocalDoc
  * которой вызывающий узнаёт «этот апдейт нельзя отправить», не разбирая кодек.
  */
 function assertSendableFrame(update: Uint8Array): void {
-  let frame: Uint8Array;
-
   try {
-    frame = encodeClientFrame({
-      frameType: 'SYNC',
-      payload: encodeSyncUpdate(update),
-    });
+    // Проверяется только контрактный предел Yjs-апдейта (900 KiB). Никакой
+    // кадр не собирается: в 2.0.0 запись идёт save-пакетом S4, а не SYNC.
+    encodeSyncUpdate(update);
   } catch (error) {
     if (error instanceof ProtocolFrameError && error.code === 'MESSAGE_TOO_LARGE') {
       throw new ContentError('MESSAGE_TOO_LARGE', error.message);
@@ -137,13 +139,6 @@ function assertSendableFrame(update: Uint8Array): void {
     }
 
     throw error;
-  }
-
-  if (frame.length > PROTOCOL_LIMITS.maxInboundFrameBytes) {
-    throw new ContentError(
-      'MESSAGE_TOO_LARGE',
-      `frame is ${frame.length} bytes, limit is ${PROTOCOL_LIMITS.maxInboundFrameBytes}`,
-    );
   }
 }
 
@@ -182,6 +177,7 @@ export async function commitLocalUpdate(
       noteId: input.noteId,
       generation: input.generation,
       update: input.update,
+      ...(input.draft === true ? { draft: true } : {}),
     });
   } catch (error) {
     throw new ContentError(
@@ -196,5 +192,7 @@ export async function commitLocalUpdate(
     (options.titleWriter ?? getTitleWriter()).schedule(input.noteId, input.doc);
   }
 
-  return { seq, sent: input.send(input.update) };
+  // Контракт 2.0.0: локальная правка durable и НЕ публикуется по одной.
+  // Публикация — save-пакет S4; `send` намеренно не вызывается.
+  return { seq, sent: false };
 }

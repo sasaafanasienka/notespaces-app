@@ -27,6 +27,11 @@ export const PROTOCOL_LIMITS = {
   maxAwarenessBytes: 16384,
   /** Максимальный размер документа заметки, байт (512 KiB). */
   maxEncodedDocumentBytes: 524288,
+  /**
+   * Максимальная длина base64-поля `update` в `SAVE`/`FirstSavedVersionRequest`:
+   * `ceil(524288 / 3) * 4 = 699052` (asyncapi 2.0.0 `SaveBatchRequest.update`).
+   */
+  maxSaveUpdateBase64Chars: 699052,
   /** Размер куска снапшота при отправке, байт (512 KiB). */
   snapshotChunkBytes: 524288,
   /** Максимум соединений одного пользователя на одну заметку. */

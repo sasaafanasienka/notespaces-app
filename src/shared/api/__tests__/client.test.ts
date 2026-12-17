@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { API_ORIGIN, HTTP_MAX_ATTEMPTS } from '@/shared/config';
+import { API_ORIGIN, API_V2_ORIGIN, HTTP_MAX_ATTEMPTS } from '@/shared/config';
 
 import { createApiClient, type ApiClientOptions } from '../client';
 import { ApiError } from '../errors';
@@ -21,7 +21,8 @@ import {
 const NOTE_ID = ETAG_VECTORS[0]?.noteId ?? '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
 const ETAG = ETAG_VECTORS[0]?.etag ?? '"ncb1.x"';
 const EMPTY_TEXT = EMPTY_DOCUMENTS[0];
-const CONTENT_URL = `https://api.test/v1/notes/${NOTE_ID}/content`;
+const API_V2_TEST_ORIGIN = 'https://api.test/v2';
+const CONTENT_URL = `${API_V2_TEST_ORIGIN}/notes/${NOTE_ID}/content`;
 
 /** Тело `NoteContent` из фикстуры: base64 пустого TEXT-документа. */
 function fixtureBody(): string {
@@ -31,6 +32,7 @@ function fixtureBody(): string {
     schemaVersion: 1,
     stateVector: EMPTY_TEXT?.stateVectorBase64,
     update: EMPTY_TEXT?.updateBase64,
+    savedRevision: 1,
   });
 }
 
@@ -50,6 +52,7 @@ function makeHarness(
   const client = createApiClient({
     transport,
     apiOrigin: 'https://api.test/v1',
+    apiV2Origin: API_V2_TEST_ORIGIN,
     random: () => 0.5,
     baseDelayMs: 100,
     sleep: async (ms) => {
@@ -105,6 +108,7 @@ describe('api client', () => {
         schemaVersion: 1,
         stateVector: 'AQEC',
         update: EMPTY_TEXT?.updateBase64,
+        savedRevision: 1,
       },
     });
   });
@@ -275,6 +279,7 @@ describe('api client', () => {
     const client = createApiClient({
       transport,
       apiOrigin: 'https://api.test/v1',
+      apiV2Origin: API_V2_TEST_ORIGIN,
       random: () => 0.5,
       baseDelayMs: 100,
       sleep: async (ms) => {
@@ -344,6 +349,20 @@ describe('api client', () => {
     expect(transport.requests).toHaveLength(2);
   });
 
+  it('routes note-scoped content to /v2 and never to /v1 (AC2, AD-59)', async () => {
+    const { transport, client } = makeHarness(
+      [{ status: 304, headers: { ETag: ETAG } }],
+      { getAccessToken: () => 'access-token-value' },
+    );
+
+    await client.getNoteContent({ noteId: NOTE_ID });
+
+    const url = transport.requests[0]?.url ?? '';
+    expect(url).toBe(CONTENT_URL);
+    expect(url.split('/v2').length - 1).toBe(1);
+    expect(url).not.toContain('/v1/');
+  });
+
   it('keeps the token out of the query string (AC6)', async () => {
     const { transport, client } = makeHarness(
       [{ status: 304, headers: { ETag: ETAG } }],
@@ -390,17 +409,28 @@ describe('api client', () => {
     }
   });
 
-  it('defaults the API origin to the build-time pin (AD-45)', async () => {
+  it('defaults note-scoped content to the pinned /v2 origin and retained API to /v1 (AD-45, AD-59)', async () => {
     const transport = new FakeTransport([
       { status: 304, headers: { ETag: ETAG } },
+      {
+        status: 200,
+        body: JSON.stringify({
+          id: 'u1',
+          email: 'a@b.c',
+          emailVerified: true,
+          createdAt: '2026-12-16T00:00:00.000Z',
+        }),
+      },
     ]);
     const client = createApiClient({ transport, sleep: async () => {} });
 
     await client.getNoteContent({ noteId: NOTE_ID });
+    await client.getCurrentUser();
 
     expect(transport.requests[0]?.url).toBe(
-      `${API_ORIGIN}/notes/${NOTE_ID}/content`,
+      `${API_V2_ORIGIN}/notes/${NOTE_ID}/content`,
     );
+    expect(transport.requests[1]?.url).toBe(`${API_ORIGIN}/me`);
   });
 });
 
@@ -438,6 +468,7 @@ function projectionHarness(steps: ConstructorParameters<typeof FakeTransport>[0]
   const client = createApiClient({
     transport,
     apiOrigin: PROJECTION_ORIGIN,
+    apiV2Origin: API_V2_TEST_ORIGIN,
     getAccessToken: () => 'access-1',
   });
 
@@ -481,7 +512,7 @@ describe('api client projection endpoints (E2-S3)', () => {
     const page = await client.listNotes({ workspaceId: WORKSPACE.id });
 
     expect(transport.requests[0]?.url).toBe(
-      `${PROJECTION_ORIGIN}/workspaces/${WORKSPACE.id}/notes?limit=100`,
+      `${API_V2_TEST_ORIGIN}/workspaces/${WORKSPACE.id}/notes?limit=100`,
     );
     expect(page.items[0]?.contentSchemaVersion).toBe(1);
     expect(page.items[0]?.createdBy).toBe(WORKSPACE.ownerId);
@@ -557,6 +588,7 @@ function pushHarness(
   const client = createApiClient({
     transport,
     apiOrigin: PUSH_ORIGIN,
+    apiV2Origin: API_V2_TEST_ORIGIN,
     getAccessToken: () => 'access-1',
     ...options,
   });
@@ -590,7 +622,7 @@ describe('api client push (E6-S3)', () => {
     const request = transport.requests[0];
 
     expect(request?.method).toBe('POST');
-    expect(request?.url).toBe(`${PUSH_ORIGIN}/sync/push`);
+    expect(request?.url).toBe(`${API_V2_TEST_ORIGIN}/sync/push`);
     expect(request?.body).toBe(`{"commands":[${PUSH_PAYLOADS.join(',')}]}`);
     expect(request?.headers['Content-Type']).toBe('application/json');
     expect(request?.headers['Authorization']).toBe('Bearer access-1');
@@ -755,6 +787,7 @@ function pullHarness(
   const client = createApiClient({
     transport,
     apiOrigin: PULL_ORIGIN,
+    apiV2Origin: API_V2_TEST_ORIGIN,
     getAccessToken: () => 'access-pull',
     // Пауза между попытками инъектируется: тест не ждёт реального таймера (NFR2).
     random: () => 0.5,
@@ -777,7 +810,7 @@ describe('api client pull (E6-S4)', () => {
     const request = transport.requests[0];
 
     expect(request?.method).toBe('GET');
-    expect(request?.url).toBe(`${PULL_ORIGIN}/sync/pull?limit=200`);
+    expect(request?.url).toBe(`${API_V2_TEST_ORIGIN}/sync/pull?limit=200`);
     expect(request?.url).not.toContain('cursor=');
     expect(request?.headers['Authorization']).toBe('Bearer access-pull');
     expect(request?.url).not.toContain('access-pull');
@@ -796,7 +829,7 @@ describe('api client pull (E6-S4)', () => {
     await client.pullSyncChanges({ cursor });
 
     expect(transport.requests[0]?.url).toBe(
-      `${PULL_ORIGIN}/sync/pull?limit=200&cursor=${encodeURIComponent(cursor)}`,
+      `${API_V2_TEST_ORIGIN}/sync/pull?limit=200&cursor=${encodeURIComponent(cursor)}`,
     );
   });
 
@@ -807,7 +840,7 @@ describe('api client pull (E6-S4)', () => {
 
     await client.pullSyncChanges({ limit: 500 });
 
-    expect(transport.requests[0]?.url).toBe(`${PULL_ORIGIN}/sync/pull?limit=500`);
+    expect(transport.requests[0]?.url).toBe(`${API_V2_TEST_ORIGIN}/sync/pull?limit=500`);
   });
 
   it.each([
@@ -903,7 +936,7 @@ describe('api client pull (E6-S4)', () => {
  */
 describe('api client: occurrence window', () => {
   const SCHEDULE_ID = '01JSCHEDULE00000000000000A';
-  const OCCURRENCE_URL = `https://api.test/v1/notes/${NOTE_ID}/occurrences?from=2026-10-01&to=2026-10-31`;
+  const OCCURRENCE_URL = `${API_V2_TEST_ORIGIN}/notes/${NOTE_ID}/occurrences?from=2026-10-01&to=2026-10-31`;
 
   const ITEM = {
     id: `occ:v1:${SCHEDULE_ID}:1:2026-10-01`,

@@ -25,6 +25,7 @@ import {
   describeUnavailableReason,
   formatByteCount,
   resolveNoteView,
+  type NoteEditViewInput,
   type NoteViewInput,
 } from '../noteViewState';
 
@@ -194,7 +195,23 @@ describe('resolveNoteView: все комбинации', () => {
 
 describe('resolveNoteView: пустое тело в правке (E4-S3, AC5; UX-DR5)', () => {
   it('в правке надписи «Заметка пуста» нет — там пустой параграф с курсором', () => {
-    const view = resolveNoteView(input({ hasTitle: false, hasBlocks: false, editable: true }));
+    const view = resolveNoteView(
+      input({
+        hasTitle: false,
+        hasBlocks: false,
+        editable: true,
+        // E11-S2: редактор монтируется по режиму `editing` с grant, а не по
+        // старому `editable`; `interactive` — готовое решение модели права.
+        edit: {
+          action: null,
+          pendingText: null,
+          busyText: null,
+          raceLostText: null,
+          refusalText: null,
+          interactive: true,
+        },
+      }),
+    );
 
     // Вид не меняется: заголовка нет, тело пустое, но экран — контент.
     expect(view.kind).toBe('content');
@@ -650,5 +667,179 @@ describe('resolveNoteView: коллизия входящего апдейта (E
 
     expect(text.kind).toBe('content');
     expect(text.checklistCollisionText).toBeNull();
+  });
+});
+
+describe('resolveNoteView: режим просмотра/редактирования 2.0.0 (E11-S2)', () => {
+  function presentation(
+    overrides: Partial<NoteEditViewInput> = {},
+  ): NoteEditViewInput {
+    return {
+      action: null,
+      pendingText: null,
+      busyText: null,
+      raceLostText: null,
+      refusalText: null,
+      interactive: false,
+      ...overrides,
+    };
+  }
+
+  it('by default renders a view without editor or checklist controls', () => {
+    const text = resolveNoteView(input());
+    expect(text.kind).toBe('content');
+    expect(text.showEditor).toBe(false);
+    expect(text.showChecklistControls).toBe(false);
+
+    const checklist = resolveNoteView(input({ noteType: 'CHECKLIST' }));
+    expect(checklist.kind).toBe('checklist');
+    expect(checklist.showEditor).toBe(false);
+    expect(checklist.showChecklistControls).toBe(false);
+  });
+
+  it('carries the honest save status from the edit presentation (E11-S4)', () => {
+    const view = resolveNoteView(
+      input({
+        edit: presentation({
+          interactive: true,
+          saveStatus: {
+            text: 'Saving…',
+            testId: 'note-view-save-saving',
+            tone: 'muted',
+          },
+        }),
+      }),
+    );
+
+    expect(view.editSaveStatus).toEqual({
+      text: 'Saving…',
+      testId: 'note-view-save-saving',
+      tone: 'muted',
+    });
+    expect(resolveNoteView(input()).editSaveStatus).toBeNull();
+  });
+
+  it('mounts the TEXT editor only with an interactive editing presentation', () => {
+    const view = resolveNoteView(
+      input({ edit: presentation({ interactive: true }) }),
+    );
+
+    expect(view.showEditor).toBe(true);
+    expect(view.showChecklistControls).toBe(false);
+    // В правке пустое тело — пустой параграф, а не надпись.
+    expect(
+      resolveNoteView(
+        input({ hasTitle: false, hasBlocks: false, edit: presentation({ interactive: true }) }),
+      ).showEmptyNote,
+    ).toBe(false);
+  });
+
+  it('returns checklist controls only in interactive mode', () => {
+    const editing = resolveNoteView(
+      input({ noteType: 'CHECKLIST', edit: presentation({ interactive: true }) }),
+    );
+    expect(editing.showChecklistControls).toBe(true);
+    expect(editing.showEditor).toBe(false);
+  });
+
+  it('propagates action, pending, busy, race-lost and typed refusal texts', () => {
+    const view = resolveNoteView(
+      input({
+        edit: presentation({
+          action: {
+            kind: 'edit',
+            copyKey: 'noteView.edit',
+            testId: 'note-view-edit',
+            enabled: false,
+            disabledReason: { copyKey: 'noteView.busyBy', who: 'u2' },
+            a11yKey: 'noteView.editUnavailableA11y',
+          },
+          pendingText: COPY.noteView.requestingEdit,
+          busyText: COPY.noteView.busyBy('u2'),
+          raceLostText: COPY.noteView.raceLost,
+          refusalText: COPY.errors.actionFailedWithCode('UPGRADE_REQUIRED'),
+        }),
+      }),
+    );
+
+    expect(view.editAction?.testId).toBe('note-view-edit');
+    expect(view.editPendingText).toBe(COPY.noteView.requestingEdit);
+    expect(view.editBusyText).toBe(COPY.noteView.busyBy('u2'));
+    expect(view.editRaceLostText).toBe(COPY.noteView.raceLost);
+    expect(view.editRefusalText).toContain('UPGRADE_REQUIRED');
+  });
+
+  it('keeps loading/error/unavailable and technical read-only free of a mode action', () => {
+    const action = {
+      kind: 'edit' as const,
+      copyKey: 'noteView.edit' as const,
+      testId: 'note-view-edit' as const,
+      enabled: true,
+      disabledReason: null,
+      a11yKey: null,
+    };
+
+    for (const phase of ['loading', 'error', 'unavailable'] as const) {
+      const view = resolveNoteView(
+        input({ phase, edit: presentation({ action, interactive: true }) }),
+      );
+      expect(view.editAction).toBeNull();
+      expect(view.showEditor).toBe(false);
+      expect(view.showChecklistControls).toBe(false);
+    }
+
+    const readOnly = resolveNoteView(
+      input({
+        readOnlyReason: 'SCHEMA_UNSUPPORTED',
+        edit: presentation({ action: null, interactive: false }),
+      }),
+    );
+    expect(readOnly.kind).toBe('content');
+    expect(readOnly.editAction).toBeNull();
+    expect(readOnly.showEditor).toBe(false);
+    expect(readOnly.readOnlyText).toBe(describeUnavailableReason('SCHEMA_UNSUPPORTED'));
+  });
+
+  it('carries the offline-draft warning and copy notices with Open copy (E11-S7)', () => {
+    const draft = resolveNoteView(
+      input({
+        edit: presentation({
+          offlineDraftText: COPY.noteView.offlineDraft,
+          saveStatus: { text: COPY.noteView.save.draft, testId: 'note-view-save-draft', tone: 'muted' },
+          interactive: true,
+        }),
+      }),
+    );
+    expect(draft.offlineDraftText).toBe(COPY.noteView.offlineDraft);
+    expect(draft.editSaveStatus?.testId).toBe('note-view-save-draft');
+    expect(draft.showEditor).toBe(true);
+
+    const leaseCopy = resolveNoteView(
+      input({
+        edit: presentation({
+          leaseLostText: COPY.noteView.leaseLost,
+          openCopy: { label: COPY.noteView.openCopy, testId: 'note-view-open-copy' },
+        }),
+      }),
+    );
+    expect(leaseCopy.leaseLostText).toBe(COPY.noteView.leaseLost);
+    expect(leaseCopy.versionConflictText).toBeNull();
+    expect(leaseCopy.openCopy).toEqual({
+      label: COPY.noteView.openCopy,
+      testId: 'note-view-open-copy',
+    });
+    expect(leaseCopy.showEditor).toBe(false);
+
+    const conflictCopy = resolveNoteView(
+      input({
+        edit: presentation({
+          versionConflictText: COPY.noteView.versionConflict,
+          openCopy: { label: COPY.noteView.openCopy, testId: 'note-view-open-copy' },
+        }),
+      }),
+    );
+    expect(conflictCopy.versionConflictText).toBe(COPY.noteView.versionConflict);
+    expect(conflictCopy.leaseLostText).toBeNull();
+    expect(conflictCopy.openCopy?.testId).toBe('note-view-open-copy');
   });
 });

@@ -135,13 +135,10 @@ export interface ChecklistEditorState {
    * Можно ли переставлять пункты **вообще** (E10-S3, AC2, AC5; AD-4).
    *
    * Отдельный boolean, а не «посмотреть на `rows[0].canMoveUp`»: перестановка
-   * запрещена и тогда, когда двигать нечего (один пункт), и тогда, когда в заметке
-   * есть другой клиент. Срез действий и экран читают одно решение, а не
-   * пересчитывают политику каждый по-своему.
-   *
-   * `false` при `peerCount > 0` — то есть когда сессия видит другого клиента:
-   * перестановка пересоздаёт пункт с тем же `id`, и одновременная перестановка
-   * двух клиентов дала бы документ вне схемы (вариант A отказывает, а не мержит).
+   * запрещена, когда двигать нечего (один пункт) или документ read-only.
+   * Срез действий и экран читают одно решение, а не пересчитывают доступность
+   * каждый по-своему. Один писатель обеспечивается серверным lease/fence, а не
+   * клиентским guard по числу клиентов.
    */
   readonly canReorder: boolean;
   /**
@@ -202,15 +199,6 @@ export interface ChecklistEditorStateInput {
    */
   readonly pendingSend?: boolean;
   /**
-   * Сколько **чужих** клиентов видит сессия (E10-S3, AC2; AD-4).
-   *
-   * Необязателен и по умолчанию `0` — поведение E9: доступность перестановки
-   * решает позиция. `> 0` — перестановка недоступна (вариант A), остальные
-   * действия не меняются. Число приходит из снимка сессии, а не считается здесь:
-   * awareness — свойство соединения, а не документа (AD-33).
-   */
-  readonly peerCount?: number;
-  /**
    * Код коллизии документа (E10-S4, AC4, AC5).
    *
    * Необязателен и по умолчанию `null` — поведение E9: доступность решает схема и
@@ -218,6 +206,14 @@ export interface ChecklistEditorStateInput {
    * строки остаются: документ клиента валиден, отвергнут входящий апдейт.
    */
   readonly collisionCode?: string | null;
+  /**
+   * Явный режим 2.0.0 (E11-S2): в продуктовом просмотре контролов нет.
+   *
+   * Необязателен и по умолчанию `true` — поведение E9 для старых вызовов.
+   * `false` выключает все действия (`editable`/`can*`), но не подменяет
+   * технический read-only: `readOnlyReason` остаётся причиной схемы/типа.
+   */
+  readonly interactive?: boolean;
 }
 
 /** Счётчики по строкам: число пунктов и число отмеченных. */
@@ -257,19 +253,13 @@ export function resolveChecklistEditorState(
   // С E10-S4 он выключается и активной коллизией: read-only — это ни одного
   // действия, а не «все, кроме отметки».
   const collisionCode = input.collisionCode ?? null;
-  const editable = editability.editable && collisionCode === null;
+  const interactive = input.interactive !== false;
+  const editable = interactive && editability.editable && collisionCode === null;
   const canToggle = editable && checkMode === 'document';
 
   // Флаг «ещё не передано» — готовый факт из сессии (E9-S5, AC1): модель не
   // считает строки хвоста и не читает базу. Без него поведение S2–S4.
   const pendingSend = input.pendingSend === true;
-
-  // Политика варианта A на уровне модели (E10-S3, AC2): перестановка запрещена,
-  // пока сессия видит другого клиента. Второго правила здесь нет — решение уже
-  // принято публикацией `checklistPeers` и функцией `resolveReorderPolicy` в двери;
-  // модель только переводит число в доступность, как и `checked` — в `canToggle`.
-  const peerCount = typeof input.peerCount === 'number' ? input.peerCount : 0;
-  const noPeers = !(peerCount > 0);
 
   const emptyCounts: ChecklistEditorCounts = { items: 0, checked: 0 };
   const noActions = {
@@ -325,12 +315,10 @@ export function resolveChecklistEditorState(
     checked: item.checked,
     position,
     // Доступность перестановки — решение модели, а не `disabled`-логика в
-    // разметке (E9-S3, AC5): первый пункт не поднимается, последний не опускается.
-    // С E10-S3 оба условия умножаются на политику варианта A: пока сессия видит
-    // другого клиента, переставлять нельзя ни один пункт (AC2). С E10-S4 — и на
-    // отсутствие коллизии входящего апдейта.
-    canMoveUp: editable && noPeers && position > 0,
-    canMoveDown: editable && noPeers && position < itemCount - 1,
+    // разметке (E9-S3, AC5): первый пункт не поднимается, последний не опускается,
+    // read-only/коллизия выключает перестановку целиком.
+    canMoveUp: editable && position > 0,
+    canMoveDown: editable && position < itemCount - 1,
     nextChecked: !item.checked,
   }));
 
@@ -350,8 +338,8 @@ export function resolveChecklistEditorState(
     canEditText: editable,
     canRemove: editable,
     canToggle,
-    // Общий запрет перестановки при видимом соседе (E10-S3, AC2): не зависит от
-    // числа строк, поэтому отдельный boolean, а не вывод из `rows`.
-    canReorder: editable && noPeers,
+    // Доступность перестановки не зависит от числа строк: отдельный boolean,
+    // а не вывод из `rows`.
+    canReorder: editable,
   };
 }

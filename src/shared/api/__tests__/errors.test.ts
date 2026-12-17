@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ApiError,
+  classifyApiError,
+  classifyProblemCode,
   isProblemCode,
   parseProblemResponse,
   PROBLEM_CODES,
@@ -53,7 +55,7 @@ describe('problem parsing', () => {
     expect(coversEveryCode).toBe(true);
     expect(hasNoExtraCodes).toBe(true);
     expect(new Set(PROBLEM_CODES).size).toBe(PROBLEM_CODES.length);
-    expect(PROBLEM_CODES.length).toBe(21);
+    expect(PROBLEM_CODES.length).toBe(36);
   });
 
   it.each(PROBLEM_CODES.map((code) => [code]))(
@@ -194,5 +196,40 @@ describe('ApiError factories', () => {
     expect(readEtag({ etag: '"ncb1.x"' })).toBe('"ncb1.x"');
     expect(readEtag({ etag: '  ' })).toBeUndefined();
     expect(readEtag({})).toBeUndefined();
+  });
+});
+
+describe('typed failure classes for 2.0.0 (E11-S1, AC5; FR11)', () => {
+  it('classifies lease, saved-version, lifecycle, auth, upgrade and limit codes', () => {
+    expect(classifyProblemCode('LEASE_BUSY')).toBe('lease-busy');
+    expect(classifyProblemCode('LEASE_EXPIRED')).toBe('lease-lost');
+    expect(classifyProblemCode('LEASE_STALE_FENCE')).toBe('lease-lost');
+    expect(classifyProblemCode('SAVED_REVISION_CONFLICT')).toBe('saved-revision-conflict');
+    expect(classifyProblemCode('NOTE_BUSY')).toBe('delete-busy');
+    expect(classifyProblemCode('NOTE_GENERATION_STALE')).toBe('lifecycle');
+    expect(classifyProblemCode('ACCESS_REVOKED')).toBe('auth');
+    expect(classifyProblemCode('UPGRADE_REQUIRED')).toBe('upgrade');
+    expect(classifyProblemCode('UNSUPPORTED_PROTOCOL')).toBe('protocol');
+    expect(classifyProblemCode('DOCUMENT_SCHEMA_INVALID')).toBe('schema');
+    expect(classifyProblemCode('MESSAGE_TOO_LARGE')).toBe('limit');
+    expect(classifyProblemCode('SERVICE_UNAVAILABLE')).toBe('retryable');
+    expect(classifyProblemCode('IDEMPOTENCY_KEY_REUSED')).toBe('idempotency');
+    expect(classifyProblemCode('UNSUPPORTED')).toBe('unsupported');
+  });
+
+  it('classifies transport failures separately from problem codes', () => {
+    expect(classifyApiError(ApiError.network())).toBe('network');
+    expect(classifyApiError(ApiError.aborted())).toBe('aborted');
+    expect(classifyApiError(ApiError.invalidResponse(200, 'bad'))).toBe('invalid-response');
+    expect(
+      classifyApiError(
+        ApiError.problem({ code: 'LEASE_BUSY', status: 409, traceId: 'trace' }),
+      ),
+    ).toBe('lease-busy');
+    expect(
+      classifyApiError(
+        ApiError.problem({ code: 'UPGRADE_REQUIRED', status: 426, traceId: 'trace' }),
+      ),
+    ).toBe('upgrade');
   });
 });

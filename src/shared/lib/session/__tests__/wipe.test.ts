@@ -93,6 +93,8 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
       'schedules',
       'occurrences',
       'workspaces',
+      'note_saved_revisions',
+      'note_drafts',
     ]);
   });
 
@@ -202,6 +204,8 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
     );
     expect(tables.map(({ name }) => name)).toEqual([
       'access_revocations',
+      'note_drafts',
+      'note_saved_revisions',
       'notes',
       'occurrences',
       'outbox',
@@ -211,7 +215,7 @@ describe('wipeSessionData: tail в скоупе сессии (AC7)', () => {
       'yjs_snapshot',
       'yjs_updates',
     ]);
-    expect(database.schemaVersion).toBe(8);
+    expect(database.schemaVersion).toBe(10);
   });
 
   it('wipes in one exclusive transaction: a failure leaves every row in place (AC6)', async () => {

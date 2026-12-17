@@ -688,3 +688,34 @@ describe('сквозной сценарий create → delete → trash → rest
     }
   }, 30_000);
 });
+
+describe('E11-S6: CREATING и NOTE_BUSY', () => {
+  it('classifies NOTE_BUSY as a terminal busy failure', () => {
+    expect(classifyNoteCommandFailure('NOTE_BUSY')).toBe('busy');
+    expect(classifyNoteCommandFailure('GONE')).toBe('gone');
+  });
+
+  it('keeps a CREATING row as the creator draft and out of the READY list', async () => {
+    const db = await openTestDatabase();
+
+    try {
+      const created = await createNote(db.driver, { workspaceId: WORKSPACE_ID, now: () => NOW });
+      await upsertMany(db.driver, [
+        noteInput(created.noteId, { lifecycle: 'CREATING', version: 1 }) as never,
+      ]);
+
+      const drafts = await listDrafts(db.driver, WORKSPACE_ID);
+      expect(drafts.some((draft) => draft.noteId === created.noteId)).toBe(true);
+      expect(await readDraftNote(db.driver, created.noteId)).toMatchObject({
+        noteId: created.noteId,
+        draft: true,
+      });
+      expect(await listByWorkspace(db.driver, WORKSPACE_ID)).toEqual({
+        rows: [],
+        nextCursor: null,
+      });
+    } finally {
+      await closeDb(db);
+    }
+  });
+});

@@ -61,13 +61,6 @@ export {
   type AppStateLike,
 } from './appState';
 
-export type {
-  AwarenessChange,
-  AwarenessClientState,
-  AwarenessListener,
-  AwarenessSnapshot,
-} from './awareness';
-
 export {
   parseCloseReason,
   routeClose,
@@ -79,6 +72,11 @@ export {
 
 export { encodeSyncStep1Frame, encodeSyncUpdateFrame, readIncomingSync } from './handshake';
 export type { IncomingSync, RealtimeSyncKind } from './handshake';
+export type {
+  SaveBatchRequest,
+  SaveResultFrameBody,
+  SavedUpdateFrameBody,
+} from '../../../protocol/frames';
 
 export {
   createPingController,

@@ -64,6 +64,7 @@ function contentBody(noteId: string, text: string): string {
     schemaVersion: 1,
     stateVector: Buffer.from(Y.encodeStateVector(doc)).toString('base64'),
     update: Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64'),
+    savedRevision: 1,
   });
 }
 

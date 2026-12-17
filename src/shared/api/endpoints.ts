@@ -194,6 +194,33 @@ export const occurrencePaths = {
 } as const;
 
 /**
+ * Пути edit lease 2.0.0 (AD-56): онлайн-операции права записи, не outbox.
+ *
+ * Все они note-scoped и уходят на `/v2`-origin. `noteId` кодируется: значение
+ * приходит с сервера, и `../` в нём иначе сменил бы эндпоинт. Наблюдение и
+ * renew добавляются в S3 тем же способом.
+ */
+/** `POST /notes/{noteId}/first-saved-version` — барьер CREATING→READY (E11-S6). */
+export function firstSavedVersionPath(noteId: string): string {
+  return `/notes/${encodeURIComponent(noteId)}/first-saved-version`;
+}
+
+export const leasePaths = {
+  observe(noteId: string): string {
+    return `/notes/${encodeURIComponent(noteId)}/lease`;
+  },
+  acquire(noteId: string): string {
+    return `/notes/${encodeURIComponent(noteId)}/lease/acquire`;
+  },
+  renew(noteId: string): string {
+    return `/notes/${encodeURIComponent(noteId)}/lease/renew`;
+  },
+  release(noteId: string): string {
+    return `/notes/${encodeURIComponent(noteId)}/lease/release`;
+  },
+} as const;
+
+/**
  * `?version=N` — обязательный query-параметр `DELETE /workspaces/{id}` (E8-S2, AC3).
  *
  * Вынесен сюда, а не собран по месту в клиенте: синтаксис URL живёт в одном

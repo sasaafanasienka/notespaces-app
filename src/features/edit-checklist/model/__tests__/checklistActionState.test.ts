@@ -16,7 +16,6 @@ import {
   canRunChecklistAction,
   checklistActionStatus,
   checklistCheckAction,
-  checklistReorderReason,
   resolveChecklistActionState,
 } from '../checklistActionState';
 import type { ChecklistEditorState, NoteChecklistMutationResult } from '@/entities/note';
@@ -250,35 +249,22 @@ describe('checklistCheckAction: один авторитет `checked` (AC3, AC4)
   });
 });
 
-describe('E10-S3: перестановка по политике варианта A (AC2, AC5)', () => {
+describe('E11-S8: перестановка решается режимом/правом, а не числом клиентов', () => {
   it('canRunChecklistAction для перестановки читает `canReorder`, а не правку текста', () => {
     const blocked = editorState({ canReorder: false });
 
     expect(canRunChecklistAction(blocked, 'moveUp')).toBe(false);
     expect(canRunChecklistAction(blocked, 'moveDown')).toBe(false);
 
-    // Совместная правка не выключает остальные действия (AC2).
+    // Недоступность перестановки не выключает остальные действия.
     expect(canRunChecklistAction(blocked, 'add')).toBe(true);
     expect(canRunChecklistAction(blocked, 'editText')).toBe(true);
     expect(canRunChecklistAction(blocked, 'remove')).toBe(true);
   });
 
-  it('причина недоступности — строка словаря, а не литерал в разметке', () => {
-    expect(checklistReorderReason(editorState({ canReorder: false }))).toBe(
-      CHECKLIST_ACTION_TEXTS.peer,
-    );
-    expect(checklistReorderReason(editorState({ canReorder: true }))).toBeNull();
-  });
-
-  it('read-only объясняется существующей полосой: второго текста нет', () => {
-    expect(checklistReorderReason(READ_ONLY)).toBeNull();
-    expect(checklistReorderReason(REFUSED)).toBeNull();
-  });
-
-  it('словарь называет причину и пустым не бывает', () => {
-    expect(CHECKLIST_ACTION_TEXTS.peer.trim().length).toBeGreaterThan(0);
-    // Причина — про недоступность действия, а не про присутствие людей: R7.
-    expect(CHECKLIST_ACTION_TEXTS.peer).not.toContain('здесь');
+  it('в словаре действий нет отдельного текста-запрета по присутствию', () => {
+    expect(CHECKLIST_ACTION_TEXTS.moveUp.trim().length).toBeGreaterThan(0);
+    expect(CHECKLIST_ACTION_TEXTS.moveDown.trim().length).toBeGreaterThan(0);
   });
 
   it('resolveChecklistActionState выключает перестановку решением модели', () => {
@@ -319,12 +305,11 @@ describe('E10-S4: коллизия выключает действия реше�
     }
   });
 
-  it('без коллизии действия прежние, а причина перестановки — по-прежнему словарь', () => {
+  it('без коллизии действия прежние', () => {
     const free = editorState();
 
     expect(free.collisionCode).toBeNull();
     expect(canRunChecklistAction(free, 'add')).toBe(true);
     expect(canRunChecklistAction(free, 'moveUp')).toBe(true);
-    expect(checklistReorderReason(free)).toBeNull();
   });
 });

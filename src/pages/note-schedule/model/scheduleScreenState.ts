@@ -192,6 +192,12 @@ export interface ScheduleScreenInput {
   readonly availability: ScheduleAvailability;
   /** Форма раскрыта (решает страница: `Назначить`/`Изменить`). */
   readonly editing: boolean;
+  /**
+   * Есть ли активная сессия редактирования с подтверждённым grant/fence
+   * (E11-S5, AC2). `false` — расписание только читается, контролы скрыты.
+   * Отсутствие поля — прежнее поведение E7 (тесты/старые вызовы).
+   */
+  readonly sessionEditable?: boolean;
   /** Принимает ли форма значения: `false` выключает «Сохранить». */
   readonly formValid: boolean;
   /** Готовая подсказка формы (текст собирает страница из отказов модели). */
@@ -710,7 +716,8 @@ function scheduleSectionState(
 ): ScheduleSectionView {
   const { availability, editing, state } = input;
   const unavailableText = unavailableTextOf(availability);
-  const formAllowed = editing && availability.canEdit;
+  const allowed = availability.canEdit && input.sessionEditable !== false;
+  const formAllowed = editing && allowed;
   const canSave = formAllowed && input.formValid;
 
   if (input.error !== null) {
@@ -732,7 +739,7 @@ function scheduleSectionState(
       ...HIDDEN,
       kind: 'conflict',
       showSummary: state.confirmed !== null,
-      showResolve: state.resolvable,
+      showResolve: state.resolvable && allowed,
       statusText: state.resolvable
         ? `${head}${COPY.schedule.conflictResolveSuffix}`
         : `${head}${COPY.schedule.conflictBlockedSuffix(
@@ -756,11 +763,11 @@ function scheduleSectionState(
       // называется по факту: у подтверждённого — «Изменить», у пустого —
       // «Назначить».
       showForm: formAllowed,
-      showCreate: !editing && availability.canEdit && state.confirmed === null,
-      showEdit: !editing && availability.canEdit && state.confirmed !== null,
+      showCreate: !editing && allowed && state.confirmed === null,
+      showEdit: !editing && allowed && state.confirmed !== null,
       showSave: formAllowed,
       canSave,
-      canRemove: state.confirmed !== null,
+      canRemove: state.confirmed !== null && allowed,
       errorText: input.actionError,
     };
   }
@@ -772,7 +779,7 @@ function scheduleSectionState(
       ...HIDDEN,
       kind: 'empty',
       statusText: SCHEDULE_SCREEN_TEXTS.empty,
-      showCreate: availability.canEdit && !editing,
+      showCreate: allowed && !editing,
       showForm: formAllowed,
       showSave: formAllowed,
       canSave,
@@ -788,12 +795,12 @@ function scheduleSectionState(
       kind: 'intent-pending',
       showSummary: state.confirmed !== null,
       showUnsaved: true,
-      showEdit: !editing && availability.canEdit,
-      showRemove: availability.canEdit,
+      showEdit: !editing && allowed,
+      showRemove: allowed,
       showForm: formAllowed,
       showSave: formAllowed,
       canSave,
-      canRemove: true,
+      canRemove: allowed,
       // Отдельной строки состояния нет: пометка «не подтверждено» и есть
       // состояние (AC4), а второй текст о том же был бы шумом.
       unavailableText,
@@ -805,12 +812,12 @@ function scheduleSectionState(
     ...HIDDEN,
     kind: 'ready',
     showSummary: true,
-    showEdit: !editing && availability.canEdit,
-    showRemove: availability.canEdit,
+    showEdit: !editing && allowed,
+    showRemove: allowed,
     showForm: formAllowed,
     showSave: formAllowed,
     canSave,
-    canRemove: true,
+    canRemove: allowed,
     unavailableText,
     errorText,
   };

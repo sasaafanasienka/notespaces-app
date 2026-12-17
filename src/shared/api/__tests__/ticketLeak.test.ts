@@ -6,7 +6,6 @@ import {
   REALTIME_PING_INTERVAL_MS,
   REALTIME_PING_TIMEOUT_MS,
   REALTIME_TICKET_LENGTH,
-  PROTOCOL_LIMITS,
 } from '@/shared/config';
 import { createHarness } from '@/shared/lib/realtime/__tests__/harness';
 import type { RealtimeStatus, TicketProvider } from '@/shared/lib/realtime';
@@ -180,7 +179,14 @@ async function observeRealtimePath(
       harness.timers.runDelay(REALTIME_PING_TIMEOUT_MS);
       await harness.flush();
     } else {
-      handle.sendUpdate(new Uint8Array(PROTOCOL_LIMITS.maxEncodedUpdateBytes + 1));
+      // S1: локальный SYNC-апдейт больше не отправляется; размерный дефект
+      // приходит как типизированный `ERROR`-кадр сервера.
+      harness.server.sendError(harness.sockets[0]!, {
+        code: 'MESSAGE_TOO_LARGE',
+        message: 'frame exceeds the application limit',
+        fatal: true,
+      });
+      await harness.flush();
     }
 
     const status = handle.getStatus();

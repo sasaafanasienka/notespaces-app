@@ -188,9 +188,9 @@ describe('локальный коммит контента (AC2)', () => {
       { openDatabase: async () => ({ driver: database.driver }) },
     );
 
-    expect(result).toMatchObject({ seq: 1, sent: true });
+    expect(result).toMatchObject({ seq: 1, sent: false });
     expect(await countTail(database)).toBe(1);
-    expect(sent).toBe(1);
+    expect(sent).toBe(0);
   });
 
   it('names the refusal with the content error family, not an untyped error', async () => {

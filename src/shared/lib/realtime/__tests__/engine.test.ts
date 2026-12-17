@@ -1,18 +1,13 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import { Awareness, applyAwarenessUpdate } from 'y-protocols/awareness';
 
 import { ApiError } from '../../../api';
 import { CLOSE_CODES } from '../../../../protocol/closeCodes';
 import {
-  FRAME_TYPE,
   decodeClientFrame,
-  decodeServerFrame,
   encodeServerFrame,
 } from '../../../../protocol/frames';
-import { PROTOCOL_LIMITS } from '../../../../protocol/limits';
 import { decodePing } from '../../../../protocol/ping';
-import { ProtocolFrameError } from '../../../../protocol/protocolError';
 import {
   SYNC_MESSAGE_TYPE,
   encodeSyncUpdate,
@@ -21,7 +16,6 @@ import {
 import { SUB_PROTOCOL } from '../../../../protocol/frames';
 import { FakeWebSocket } from '../../../../test/webSocket';
 import {
-  closeRealtime,
   getRealtimeStatus,
   realtimeSocketsCount,
   subscribeRealtimeStatus,
@@ -33,7 +27,6 @@ import {
   TEST_NOTE_ID,
   TEST_USER_ID,
   createHarness,
-  remoteAwarenessUpdate,
   type Harness,
   type HarnessOptions,
 } from './harness';
@@ -57,11 +50,6 @@ afterEach(() => {
 /** Кадр `SYNC` с одним Yjs-апдейтом в направлении server-to-client. */
 function serverUpdateFrame(update: Uint8Array): Uint8Array {
   return encodeServerFrame({ frameType: 'SYNC', payload: encodeSyncUpdate(update) });
-}
-
-/** Кадр `AWARENESS` в направлении server-to-client. */
-function serverAwarenessFrame(update: Uint8Array): Uint8Array {
-  return encodeServerFrame({ frameType: 'AWARENESS', payload: update });
 }
 
 interface ConnectedHarness {
@@ -210,8 +198,6 @@ describe('realtime engine: connect and handshake (AC2, AC3)', () => {
     await h.flush();
     expect(h.updates).toHaveLength(3);
 
-    // Апдейт не попал в awareness и не изменил статус.
-    expect(handle.getAwareness().size).toBe(0);
     expect(handle.getStatus().status).toBe('connected');
   });
 
@@ -230,21 +216,6 @@ describe('realtime engine: connect and handshake (AC2, AC3)', () => {
     expect(h.durable).toHaveLength(1);
     expect(h.durable[0]?.generation).toBe(7);
     expect(h.durable[0]?.bytes).toEqual(Y.encodeStateVector(h.server.doc));
-  });
-
-  it('applies awareness without touching onUpdate or the connection status', async () => {
-    const { h, handle } = await connected();
-    const socket = socketOf(h);
-
-    const before = h.updates.length;
-    socket?.receive(serverAwarenessFrame(remoteAwarenessUpdate(4242, { name: 'peer' })));
-    await h.flush();
-
-    const awareness = handle.getAwareness();
-    expect(awareness.size).toBe(1);
-    expect(awareness.get(4242)?.state).toMatchObject({ name: 'peer' });
-    expect(h.updates).toHaveLength(before);
-    expect(handle.getStatus().status).toBe('connected');
   });
 
   it('records an unexpected server sync-step-1 and stays connected (no reply)', async () => {
@@ -621,7 +592,7 @@ describe('realtime engine: close code table (AC6)', () => {
   });
 
   it('an unknown close code stops with UNKNOWN_CLOSE_CODE', async () => {
-    for (const code of [4000, 4003, 4999]) {
+    for (const code of [4000, 4999]) {
       const { h, handle, tickets } = await connected();
       h.server.close(socketOf(h), code);
       await h.flush();
@@ -863,51 +834,126 @@ describe('realtime engine: AppState and session gates (AC8)', () => {
   });
 });
 
-describe('realtime engine: local update sending (S4 handoff)', () => {
-  it('sends a persisted local update as a SYNC frame and returns true', async () => {
-    const { h, handle } = await connected();
-    const socket = socketOf(h);
-    const before = socket?.sentFrames.length ?? 0;
+describe('realtime engine: view-only SYNC in v2 (S1, AD-59)', () => {
+  it('exposes no sendUpdate door on the handle', async () => {
+    const { handle } = await connected();
 
-    // Настоящий Yjs-апдейт: фейковый сервер применяет его к своему документу.
-    const doc = new Y.Doc();
-    const update = Y.encodeStateAsUpdate(doc);
-    doc.destroy();
+    expect((handle as unknown as { sendUpdate?: unknown }).sendUpdate).toBeUndefined();
+  });
 
-    expect(handle.sendUpdate(update)).toBe(true);
-
+  it('sends only sync-step-1 as a client SYNC frame after connect', async () => {
+    const { h } = await connected();
     const sent = sentFramesOf(h);
-    expect(sent).toHaveLength(before + 1);
-    const frame = sent[sent.length - 1] as Uint8Array;
-    const decoded = decodeClientFrame(frame);
-    expect(decoded.frameType).toBe('SYNC');
-    if (decoded.frameType === 'SYNC') {
-      expect(decoded.payload).toEqual(encodeSyncUpdate(update));
+
+    const syncFrames = sent
+      .map((frame) => decodeClientFrame(frame))
+      .filter((frame) => frame.frameType === 'SYNC');
+
+    expect(syncFrames.length).toBeGreaterThanOrEqual(1);
+    for (const frame of syncFrames) {
+      expect(frame.frameType).toBe('SYNC');
+      if (frame.frameType === 'SYNC') {
+        // `sync-step-1` — единственный клиентский SYNC; update/step-2 как
+        // запись в 2.0.0 не отправляются.
+        expect(frame.payload[0]).toBe(0);
+      }
     }
+    // Никаких SAVE-кадров без подтверждённого права/пакета S4.
+    expect(sent.map((frame) => decodeClientFrame(frame).frameType)).not.toContain('SAVE');
   });
+});
 
-  it('returns false and sends nothing when the socket is closed', async () => {
-    const { h, handle } = await connected();
+describe('realtime engine: v2 lease/save frames reach ports (S3)', () => {
+  it('delivers LEASE_STATE, SAVE_RESULT and SAVED_UPDATE without closing the socket', async () => {
+    const h = createHarness();
+    harness = h;
+    const handle = h.open();
+    await h.flush();
+    h.connectLast();
+    await h.flush();
+
     const socket = socketOf(h);
-    const before = socket?.sentFrames.length ?? 0;
 
-    closeRealtime({ userId: TEST_USER_ID, noteId: TEST_NOTE_ID });
+    socket.receive(
+      encodeServerFrame({
+        frameType: 'LEASE_STATE',
+        observation: {
+          noteId: TEST_NOTE_ID,
+          state: 'FREE',
+          lease: null,
+          savedRevision: 1,
+          noteGeneration: 1,
+        },
+      }),
+    );
+    socket.receive(
+      encodeServerFrame({
+        frameType: 'SAVE_RESULT',
+        result: {
+          requestId: '01K8E9J6DGNQ4X2ZH4T7W3C5YM',
+          status: 'REJECTED',
+          error: { code: 'LEASE_NOT_HELD', fatal: false },
+        },
+      }),
+    );
+    socket.receive(
+      encodeServerFrame({
+        frameType: 'SAVED_UPDATE',
+        saved: {
+          noteId: TEST_NOTE_ID,
+          savedRevision: 2,
+          update: 'AQEC',
+        },
+      }),
+    );
+    // Три кадра идут через async-цепочку сокета; 8 микрозадач одного flush
+    // обрабатывают только часть очереди — дожидаемся всех.
+    await h.flush();
+    await h.flush();
 
-    expect(handle.sendUpdate(new Uint8Array([1]))).toBe(false);
-    expect(socket?.sentFrames).toHaveLength(before);
-    expect(realtimeSocketsCount()).toBe(0);
-    void h;
-  });
-
-  it('refuses an update above the 900 KiB limit before it reaches the socket', async () => {
-    const { h, handle } = await connected();
-    const socket = socketOf(h);
-    const before = socket?.sentFrames.length ?? 0;
-
-    expect(handle.sendUpdate(new Uint8Array(921_601))).toBe(false);
-    expect(socket?.sentFrames).toHaveLength(before);
-    expect(handle.getStatus().lastError?.code).toBe('MESSAGE_TOO_LARGE');
+    expect(h.leaseStates).toEqual([
+      {
+        noteId: TEST_NOTE_ID,
+        state: 'FREE',
+        lease: null,
+        savedRevision: 1,
+        noteGeneration: 1,
+      },
+    ]);
+    expect(h.saveResults).toEqual([
+      {
+        requestId: '01K8E9J6DGNQ4X2ZH4T7W3C5YM',
+        status: 'REJECTED',
+        error: { code: 'LEASE_NOT_HELD', fatal: false },
+      },
+    ]);
+    expect(handle.getStatus().lastError).toBeNull();
+    expect(h.savedUpdates).toEqual([
+      { noteId: TEST_NOTE_ID, savedRevision: 2, update: 'AQEC' },
+    ]);
     expect(handle.getStatus().status).toBe('connected');
+  });
+
+  it('a non-fatal lease error frame does not close the socket', async () => {
+    const h = createHarness();
+    harness = h;
+    const handle = h.open();
+    await h.flush();
+    h.connectLast();
+    await h.flush();
+
+    socketOf(h).receive(
+      encodeServerFrame({
+        frameType: 'ERROR',
+        error: { code: 'LEASE_NOT_HELD', message: 'lease lost', fatal: false },
+      }),
+    );
+    await h.flush();
+
+    expect(handle.getStatus()).toMatchObject({
+      status: 'connected',
+      lastError: { code: 'LEASE_NOT_HELD', fatal: false },
+    });
   });
 });
 
@@ -1009,351 +1055,77 @@ describe('realtime engine: status model and subscription (AC10)', () => {
     expect(seen).toContain('connected');
   });
 
-  it('leaves no active y-protocols timer after closeAllRealtime (AC3 guard)', async () => {
-    // Реальные таймеры осознанно включаются: проверяется именно интервал
-    // awareness, который живёт в библиотеке, а не в инъектированном планировщике.
-    const { closeAllRealtime } = await import('..');
-    vi.useFakeTimers();
-    try {
-      const h = createHarness();
-      harness = h;
-      await h.openAndConnect();
-      expect(vi.getTimerCount()).toBeGreaterThan(0);
+  it('closes all sockets and clears injected timers on closeAllRealtime', async () => {
+    const { closeAllRealtime, realtimeSocketsCount } = await import('..');
+    const h = createHarness();
+    harness = h;
+    await h.openAndConnect();
 
-      closeAllRealtime();
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
+    closeAllRealtime();
+
+    expect(realtimeSocketsCount()).toBe(0);
+    expect(h.timers.size).toBe(0);
   });
 });
 
-/**
- * Кадры присутствия, отправленные этим сокетом (E10-S2, AC1).
- *
- * Читаются из `sentFrames` самого сокета, а не из журнала сервера: нужен
- * per-socket счёт «рукопожатие + продления» и полезная нагрузка для рассылки.
- */
-function presencePayloadsOf(socket: FakeWebSocket): Uint8Array[] {
-  const payloads: Uint8Array[] = [];
-
-  for (const frame of socket.sentFrames) {
-    if (!(frame instanceof Uint8Array)) continue;
-
-    const decoded = decodeClientFrame(frame);
-    if (decoded.frameType === 'AWARENESS') payloads.push(decoded.payload);
-  }
-
-  return payloads;
-}
-
-/**
- * Часы принятого присутствия первого клиента в снимке второго (E10-S2, AC1).
- *
- * Часы — то, что проверяет `applyAwarenessUpdate`: принят только `currClock <
- * clock`, а принятие обновляет `lastUpdated` (и снимает таймаут).
- */
-function firstPeerClock(handle: RealtimeHandle): number {
-  const [entry] = Array.from(handle.getAwareness().values());
-
-  return entry?.clock ?? -1;
-}
-
-/**
- * Присутствие — внутренний сигнал безопасности (E10-S2, AC1–AC5).
- *
- * Проверяется наблюдаемое: что ушло в сокет, в каком порядке, что увидел второй
- * клиент и что осталось после закрытия. Ни аватаров, ни курсоров, ни списка «кто
- * здесь» здесь нет и быть не должно: R7 — про сходимость, а не про присутствие.
- */
-describe('realtime engine: presence as an internal signal (E10-S2)', () => {
-  it('publishes exactly one presence frame after sync-step-1 and connected', async () => {
+describe('realtime engine: awareness is protocol-only (E11-S8)', () => {
+  it('sends no AWARENESS frame and ignores an inbound AWARENESS frame without touching ports', async () => {
     const { h, handle } = await connected();
+    const socket = socketOf(h);
 
-    expect(handle.getStatus().status).toBe('connected');
-    // Сервер получил ровно один awareness-кадр от одного сокета.
-    expect(h.server.receivedAwareness).toHaveLength(1);
+    // Клиент больше не публикует присутствие: в сокете только рукопожатие/SAVE.
+    const types = sentFramesOf(h).map((frame) => decodeClientFrame(frame).frameType);
+    expect(types).not.toContain('AWARENESS');
 
-    const frames = sentFramesOf(h);
-    expect(frames).toHaveLength(2);
-
-    // Порядок: сначала step-1 рукопожатия, затем присутствие.
-    expect(decodeClientFrame(frames[0] as Uint8Array).frameType).toBe('SYNC');
-
-    const presence = decodeClientFrame(frames[1] as Uint8Array);
-    expect(presence.frameType).toBe('AWARENESS');
-
-    if (presence.frameType !== 'AWARENESS') throw new Error('expected an AWARENESS frame');
-
-    expect(presence.payload.length).toBeLessThanOrEqual(PROTOCOL_LIMITS.maxAwarenessBytes);
-    expect(presence.payload).toEqual(h.server.receivedAwareness[0]);
-
-    // Состояние — пустой маркер: ни текста, ни идентификаторов, ни токена.
-    const peerDoc = new Y.Doc();
-    const peerAwareness = new Awareness(peerDoc);
-    try {
-      applyAwarenessUpdate(peerAwareness, presence.payload, 'test');
-      // Собственная (пустая) запись второго awareness не в счёт: читаем то, что
-      // пришло от первого клиента.
-      const published = Array.from(peerAwareness.getStates().entries())
-        .filter(([clientId]) => clientId !== peerAwareness.clientID)
-        .map(([, state]) => state);
-
-      expect(published).toEqual([{}]);
-      expect(published.flatMap((state) => Object.keys(state))).toEqual([]);
-    } finally {
-      peerAwareness.destroy();
-      peerDoc.destroy();
-    }
-  });
-
-  it('keeps one awareness state and one presence frame on a repeated open', async () => {
-    const { h } = await connected();
-
-    h.open();
+    const before = h.updates.length;
+    socket.receive(encodeServerFrame({ frameType: 'AWARENESS', payload: new Uint8Array([1, 2, 3]) }));
     await h.flush();
 
-    expect(h.sockets).toHaveLength(1);
-    expect(h.server.receivedAwareness).toHaveLength(1);
-    expect(realtimeSocketsCount()).toBe(1);
+    // Кадр остаётся частью протокола/кодека, но не меняет продукт.
+    expect(h.updates).toHaveLength(before);
+    expect(handle.getStatus().status).toBe('connected');
+  });
+});
+
+describe('realtime engine: SAVE frames (E11-S4, AC2)', () => {
+  const batch = {
+    editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+    fence: 3,
+    baseSavedRevision: 2,
+    requestId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y2',
+    update: 'AQEC',
+  } as const;
+
+  it('sends one SAVE frame and refuses a second package while one is in flight', async () => {
+    const { h, handle } = await connected();
+
+    expect(handle.sendSave?.(batch)).toBe(true);
+    expect(handle.sendSave?.(batch)).toBe(false);
+
+    const savedFrames = sentFramesOf(h)
+      .map((frame) => decodeClientFrame(frame))
+      .filter((frame) => frame.frameType === 'SAVE');
+
+    expect(savedFrames).toEqual([{ frameType: 'SAVE', batch }]);
+
+    socketOf(h).receive(
+      encodeServerFrame({
+        frameType: 'SAVE_RESULT',
+        result: { requestId: batch.requestId, status: 'SAVED', savedRevision: 3 },
+      }),
+    );
+    await h.flush();
+    expect(h.saveResults).toHaveLength(1);
+
+    expect(handle.sendSave?.(batch)).toBe(true);
   });
 
-  it('publishes no presence when sync-step-1 could not be sent', async () => {
+  it('returns false when the socket is not open', async () => {
     const h = createHarness();
     harness = h;
-
     const handle = h.open();
     await h.flush();
 
-    const socket = h.sockets[0];
-    expect(socket).toBeDefined();
-
-    // `send` срывается: соединение уже негодно, `connected` выставлять нельзя,
-    // и присутствия в нём тоже быть не должно.
-    if (socket !== undefined) {
-      socket.send = () => {
-        throw new Error('send failed');
-      };
-    }
-
-    h.connectLast();
-    await h.flush();
-
-    expect(handle.getStatus().status).not.toBe('connected');
-    expect(h.server.receivedAwareness).toHaveLength(0);
-    expect(
-      (socket?.sentFrames ?? []).filter(
-        (frame): frame is Uint8Array => frame instanceof Uint8Array,
-      ),
-    ).toHaveLength(0);
-  });
-
-  it('rejects an inbound presence frame above the limit without touching the state', async () => {
-    const { h, handle } = await connected();
-    const socket = socketOf(h);
-    const updatesBefore = h.updates.length;
-    const peersBefore = handle.getAwareness().size;
-
-    // `AWARENESS` с payload ровно на байт больше лимита: кадр обязан быть
-    // отвергнут до применения, а соединение — остаться открытым.
-    const frame = new Uint8Array(PROTOCOL_LIMITS.maxAwarenessBytes + 2);
-    frame[0] = FRAME_TYPE.AWARENESS;
-
-    socket?.receive(frame);
-    await h.flush();
-
-    expect(handle.getStatus().status).toBe('connected');
-    expect(handle.getStatus().lastError?.code).toBe('MESSAGE_TOO_LARGE');
-    expect(handle.getAwareness().size).toBe(peersBefore);
-    // Awareness не попадает ни в `onUpdate`, ни в контентный путь.
-    expect(h.updates).toHaveLength(updatesBefore);
-
-    // Тот же отказ на кодеке — типизированный, с пределом в байтах.
-    try {
-      decodeServerFrame(frame);
-      throw new Error('decodeServerFrame must reject the oversized frame');
-    } catch (error) {
-      expect(error).toBeInstanceOf(ProtocolFrameError);
-      expect(error).toMatchObject({
-        code: 'MESSAGE_TOO_LARGE',
-        limitBytes: PROTOCOL_LIMITS.maxAwarenessBytes,
-      });
-    }
-  });
-
-  it('keeps an unknown frame type a typed BAD_FRAME and leaves presence alone', async () => {
-    const { h, handle } = await connected();
-    const updatesBefore = h.updates.length;
-
-    // `frameType` 5 нет в контракте: `BAD_FRAME`, а не маппинг на известное (AD-38).
-    socketOf(h).receive(new Uint8Array([0x05]));
-    await h.flush();
-
-    expect(handle.getStatus().status).toBe('connected');
-    expect(handle.getStatus().lastError?.code).toBe('BAD_FRAME');
-    expect(handle.getAwareness().size).toBe(0);
-    expect(h.updates).toHaveLength(updatesBefore);
-  });
-
-  it('lets each of two clients see exactly one other client, never itself', async () => {
-    const h = createHarness();
-    harness = h;
-
-    const first = h.open();
-    await h.flush();
-    h.connectLast();
-    await h.flush();
-
-    const second = h.open({ userId: 'user-2' });
-    await h.flush();
-    h.connectLast();
-    await h.flush();
-
-    expect(h.sockets).toHaveLength(2);
-    expect(h.server.receivedAwareness).toHaveLength(2);
-
-    const [firstPresence, secondPresence] = h.server.receivedAwareness;
-    if (firstPresence === undefined || secondPresence === undefined) {
-      throw new Error('harness: both clients must publish their presence');
-    }
-
-    // Сервер рассылает присутствие остальным участникам; здесь это делает тест.
-    h.sockets[0]?.receive(serverAwarenessFrame(secondPresence));
-    h.sockets[1]?.receive(serverAwarenessFrame(firstPresence));
-    await h.flush();
-
-    // Ровно один чужой клиент: собственное присутствие в снимок не входит —
-    // иначе каждый видел бы двух (себя и соседа).
-    expect(first.getAwareness().size).toBe(1);
-    expect(second.getAwareness().size).toBe(1);
-  });
-
-  it('publishes one presence frame per upgrade, not one per handle', async () => {
-    const { h } = await connected();
-
-    expect(h.server.receivedAwareness).toHaveLength(1);
-
-    h.server.close(socketOf(h), CLOSE_CODES.NORMAL);
-    await h.flush();
-    h.timers.runNext();
-    await h.flush();
-    h.connectLast();
-    await h.flush();
-
-    // Новый upgrade — новое состояние awareness и ровно один кадр присутствия:
-    // старое уничтожено вместе с сокетом, второй интервал не появился.
-    expect(h.sockets).toHaveLength(2);
-    expect(h.server.receivedAwareness).toHaveLength(2);
-    expect(h.timers.delays).toEqual([25_000]);
-  });
-
-  it('renews presence on the existing PING tick so the peer never times it out', async () => {
-    const h = createHarness();
-    harness = h;
-
-    // Первый клиент — источник присутствия: его handle в проверках не участвует,
-    // только сокет и отправленные им кадры.
-    h.open();
-    await h.flush();
-    h.connectLast();
-    await h.flush();
-
-    const second = h.open({ userId: 'user-2' });
-    await h.flush();
-    h.connectLast();
-    await h.flush();
-
-    const firstSocket = h.sockets[0];
-    const secondSocket = h.sockets[1];
-    if (firstSocket === undefined || secondSocket === undefined) {
-      throw new Error('harness: both clients must have a socket');
-    }
-
-    const [handshake] = presencePayloadsOf(firstSocket);
-    if (handshake === undefined) throw new Error('harness: no presence payload');
-
-    // Второй клиент получил присутствие первого: clock 1.
-    secondSocket.receive(serverAwarenessFrame(handshake));
-    await h.flush();
-    const accepted = firstPeerClock(second);
-    expect(accepted).toBe(1);
-
-    // Контроль: повторная отправка того же кадра не принимается —
-    // `applyAwarenessUpdate` требует `currClock < clock`. Значит «просто
-    // отправить ещё раз» от таймаута не спасает, clock обязан расти.
-    secondSocket.receive(serverAwarenessFrame(handshake));
-    await h.flush();
-    expect(firstPeerClock(second)).toBe(1);
-
-    // Тик `PING` (25 с) — существующий таймер движка: присутствие продлевается.
-    h.timers.runDelay(25_000);
-    await h.flush();
-
-    const payloads = presencePayloadsOf(firstSocket);
-    expect(payloads).toHaveLength(2);
-
-    const renewal = payloads[1];
-    if (renewal === undefined) throw new Error('harness: no renewal payload');
-
-    // Второй клиент принимает продление: clock вырос, а вместе с ним
-    // `meta.lastUpdated` — именно это (`y-protocols/awareness.js:230`) снимает
-    // 30-секундный таймаут. Окно продления — 25 с < 30 с, второго таймера нет.
-    secondSocket.receive(serverAwarenessFrame(renewal));
-    await h.flush();
-
-    expect(firstPeerClock(second)).toBe(2);
-    expect(second.getAwareness().size).toBe(1);
-
-    // Продление не создаёт второго кадра присутствия «на всякий случай»: ровно
-    // один тик — ровно один кадр.
-    expect(presencePayloadsOf(secondSocket)).toHaveLength(1);
-  });
-
-  it('reports zero peers when access is revoked (ACCESS_REVOKED)', async () => {
-    const { h, handle } = await connected();
-    const seen: number[] = [];
-    handle.subscribeAwareness((peers) => {
-      seen.push(peers);
-    });
-
-    socketOf(h).receive(serverAwarenessFrame(remoteAwarenessUpdate(4242, { name: 'peer' })));
-    await h.flush();
-    expect(seen).toEqual([1]);
-
-    h.server.sendError(socketOf(h), {
-      code: 'ACCESS_REVOKED',
-      message: 'access revoked',
-      fatal: true,
-    });
-    await h.flush();
-
-    expect(handle.getAwareness().size).toBe(0);
-    expect(seen).toEqual([1, 0]);
-    expect(handle.getStatus().status).toBe('read-only');
-  });
-
-  it('reports the peer count on the subscription and zero when the socket goes away', async () => {
-    const { h, handle } = await connected();
-    const seen: number[] = [];
-    const unsubscribe = handle.subscribeAwareness((peers) => {
-      seen.push(peers);
-    });
-
-    socketOf(h).receive(serverAwarenessFrame(remoteAwarenessUpdate(4242, { name: 'peer' })));
-    await h.flush();
-
-    expect(handle.getAwareness().size).toBe(1);
-    expect(seen).toEqual([1]);
-
-    // Background закрывает сокет и уничтожает awareness: сигнал гаснет.
-    h.appState.emit('background');
-    await h.flush();
-
-    expect(handle.getAwareness().size).toBe(0);
-    expect(seen).toEqual([1, 0]);
-    expect(h.timers.size).toBe(0);
-
-    unsubscribe();
-    unsubscribe();
+    expect(handle.sendSave?.(batch)).toBe(false);
   });
 });

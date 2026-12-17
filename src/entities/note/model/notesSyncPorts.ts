@@ -49,6 +49,7 @@ import {
   createSyncSession,
   createSyncTriggers,
   failureCodeOf,
+  getActiveEditContext,
   type PushRunResult,
   type SyncDurableStateVector,
   type SyncExchangeStep,
@@ -287,6 +288,7 @@ export function createNotesSyncController(options: NotesSyncOptions): NotesSyncC
     driver,
     client,
     getEpoch: () => options.auth.getEpoch(),
+    getEditContext: getActiveEditContext,
   });
   const pullRunner = createPullRunner({
     driver,

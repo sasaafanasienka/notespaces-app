@@ -26,7 +26,7 @@ import { pullPages, type PullPageEvent, type PullPorts, type PullRunResult } fro
 import { readSyncState, type SyncState } from '../state';
 
 /** База API теста: сравнение URL целиком, без реального хоста. */
-export const TEST_PULL_ORIGIN = 'https://api.test/v1';
+export const TEST_PULL_ORIGIN = 'https://api.test/v2';
 
 /** Access-токен теста: проверяется, что он едет только заголовком. */
 export const TEST_ACCESS_TOKEN = 'access-pull-1';
@@ -95,6 +95,7 @@ export async function openPullFixture(
   const client = createApiClient({
     transport,
     apiOrigin: TEST_PULL_ORIGIN,
+    apiV2Origin: TEST_PULL_ORIGIN,
     getAccessToken: () => TEST_ACCESS_TOKEN,
     getEpoch: options.getEpoch,
     random: () => 0.5,
@@ -486,7 +487,9 @@ export async function tableCount(
     | 'access_revocations'
     | 'schedules'
     | 'occurrences'
-    | 'workspaces',
+    | 'workspaces'
+    | 'note_saved_revisions'
+    | 'note_drafts',
 ): Promise<number> {
   const rows = await db.driver.getAll<{ total: number }>(
     `SELECT COUNT(*) AS total FROM ${table}`,

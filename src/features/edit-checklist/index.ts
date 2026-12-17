@@ -38,7 +38,6 @@ export {
   canRunChecklistAction,
   checklistActionStatus,
   checklistCheckAction,
-  checklistReorderReason,
   resolveChecklistActionState,
   type ChecklistActionName,
   type ChecklistActionState,

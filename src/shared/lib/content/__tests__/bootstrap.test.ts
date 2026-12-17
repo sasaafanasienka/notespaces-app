@@ -109,6 +109,7 @@ function contentBody(
     schemaVersion: overrides.schemaVersion ?? 1,
     stateVector: fixture?.stateVectorBase64 ?? 'AQEC',
     update: overrides.update ?? fixture?.updateBase64 ?? '',
+    savedRevision: 1,
   });
 }
 

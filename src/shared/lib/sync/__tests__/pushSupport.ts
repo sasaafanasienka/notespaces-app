@@ -29,7 +29,7 @@ import { commandIds } from '../outbox/__tests__/support';
 import { runPush, type PushPorts, type PushRunResult } from '../push';
 
 /** База API теста: сравнение URL целиком, без реального хоста. */
-export const TEST_API_ORIGIN = 'https://api.test/v1';
+export const TEST_API_ORIGIN = 'https://api.test/v2';
 
 /** Access-токен теста: проверяется, что он едет только заголовком. */
 export const TEST_ACCESS_TOKEN = 'access-push-1';
@@ -54,6 +54,12 @@ export interface OpenPushFixtureOptions {
   readonly onUnauthorized?: () => Promise<void> | void;
   readonly getAccessToken?: () => string | null;
   readonly getEpoch?: () => number;
+  /**
+   * Активный edit context для schedule-команд (E11-S5). По умолчанию тестовый
+   * контекст с фиксированными `editSessionId`/`fence`, чтобы прежние сценарии
+   * push расписания продолжали доказывать свою часть контракта.
+   */
+  readonly getEditContext?: PushPorts['getEditContext'];
 }
 
 /** Собирает базу, транспорт, клиент и порты движка. */
@@ -68,6 +74,7 @@ export async function openPushFixture(
   const client = createApiClient({
     transport,
     apiOrigin: TEST_API_ORIGIN,
+    apiV2Origin: TEST_API_ORIGIN,
     getAccessToken: options.getAccessToken ?? (() => TEST_ACCESS_TOKEN),
     onUnauthorized: options.onUnauthorized,
     getEpoch: options.getEpoch,
@@ -82,6 +89,13 @@ export async function openPushFixture(
     driver: db.driver,
     client,
     getEpoch: options.getEpoch,
+    getEditContext:
+      options.getEditContext ??
+      ((noteId) => ({
+        noteId,
+        editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+        fence: 1,
+      })),
     random: () => 0.5,
     baseDelayMs: 500,
     sleep: async (ms) => {

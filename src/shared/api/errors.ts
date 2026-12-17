@@ -18,7 +18,7 @@ import type { components } from './contract';
 import { isRetryableStatus } from './retry';
 import { getHeader, parseRetryAfterMs, type HttpHeaders } from './transport';
 
-/** `Problem.code` из закреплённого контракта 1.1.0. */
+/** `Problem.code` из закреплённого контракта 2.0.0. */
 export type ProblemCode = components['schemas']['Problem']['code'];
 
 /**
@@ -38,7 +38,7 @@ export type ClientProblemCode = 'UNSUPPORTED' | 'UNEXPECTED_REALTIME_HOST';
 export type ProblemCodeValue = ProblemCode | ClientProblemCode;
 
 /**
- * Все коды enum контракта.
+ * Все коды enum контракта 2.0.0.
  *
  * Массив — не копия «на память»: тип элемента `ProblemCode`, поэтому пропущенный
  * или лишний код не компилируется. Тест `errors.test.ts` дополнительно
@@ -67,7 +67,106 @@ export const PROBLEM_CODES: readonly ProblemCode[] = [
   'PAYLOAD_TOO_LARGE',
   'SERVICE_UNAVAILABLE',
   'INTERNAL_ERROR',
+  'LEASE_BUSY',
+  'LEASE_NOT_HELD',
+  'LEASE_EXPIRED',
+  'LEASE_RELEASED',
+  'LEASE_STALE_FENCE',
+  'SAVED_REVISION_CONFLICT',
+  'NOTE_BUSY',
+  'NOTE_DELETED',
+  'NOTE_GENERATION_STALE',
+  'NOTE_NOT_READY',
+  'ACCESS_REVOKED',
+  'DOCUMENT_SCHEMA_INVALID',
+  'MESSAGE_TOO_LARGE',
+  'UPGRADE_REQUIRED',
+  'UNSUPPORTED_PROTOCOL',
 ];
+
+/**
+ * Класс типизированного исхода по `Problem.code` (AD-38, FR11).
+ *
+ * Решения принимаются по коду, а не по `detail`; неизвестный код (включая
+ * клиентский `UNSUPPORTED`) — отдельный класс `unsupported`, который ничего не
+ * маппит в lease-ошибки и не ретраит.
+ */
+export type ProblemClass =
+  | 'lease-busy'
+  | 'lease-lost'
+  | 'saved-revision-conflict'
+  | 'delete-busy'
+  | 'lifecycle'
+  | 'auth'
+  | 'upgrade'
+  | 'protocol'
+  | 'schema'
+  | 'limit'
+  | 'retryable'
+  | 'idempotency'
+  | 'conflict'
+  | 'other'
+  | 'unsupported';
+
+/** Классифицирует код контракта 2.0.0 в типизированный исход. */
+export function classifyProblemCode(code: ProblemCodeValue): ProblemClass {
+  switch (code) {
+    case 'LEASE_BUSY':
+      return 'lease-busy';
+    case 'LEASE_NOT_HELD':
+    case 'LEASE_EXPIRED':
+    case 'LEASE_RELEASED':
+    case 'LEASE_STALE_FENCE':
+      return 'lease-lost';
+    case 'SAVED_REVISION_CONFLICT':
+      return 'saved-revision-conflict';
+    case 'NOTE_BUSY':
+      return 'delete-busy';
+    case 'NOTE_DELETED':
+    case 'NOTE_GENERATION_STALE':
+    case 'NOTE_NOT_READY':
+      return 'lifecycle';
+    case 'ACCESS_REVOKED':
+    case 'SESSION_REVOKED':
+    case 'UNAUTHORIZED':
+      return 'auth';
+    case 'UPGRADE_REQUIRED':
+      return 'upgrade';
+    case 'UNSUPPORTED_PROTOCOL':
+    case 'SCHEMA_VERSION_UNSUPPORTED':
+      return 'protocol';
+    case 'DOCUMENT_SCHEMA_INVALID':
+    case 'VALIDATION_FAILED':
+      return 'schema';
+    case 'MESSAGE_TOO_LARGE':
+    case 'PAYLOAD_TOO_LARGE':
+      return 'limit';
+    case 'SERVICE_UNAVAILABLE':
+    case 'RATE_LIMITED':
+      return 'retryable';
+    case 'IDEMPOTENCY_KEY_REUSED':
+    case 'COMMAND_ID_REUSED':
+      return 'idempotency';
+    case 'CONFLICT':
+    case 'METADATA_CONFLICT':
+    case 'WORKSPACE_DELETION_IN_PROGRESS':
+      return 'conflict';
+    case 'UNSUPPORTED':
+      return 'unsupported';
+    default:
+      return 'other';
+  }
+}
+
+/** Класс `ApiError` с учётом сети/отмены (FR11). */
+export type ApiFailureClass = ProblemClass | 'network' | 'aborted' | 'invalid-response';
+
+export function classifyApiError(error: ApiError): ApiFailureClass {
+  if (error.kind === 'network') return 'network';
+  if (error.kind === 'aborted') return 'aborted';
+  if (error.kind === 'invalid-response') return 'invalid-response';
+  return classifyProblemCode(error.code ?? 'UNSUPPORTED');
+}
 
 export type ApiErrorKind =
   | 'problem'

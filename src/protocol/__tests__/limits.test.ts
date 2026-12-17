@@ -19,7 +19,6 @@ import {
   REALTIME_SUBPROTOCOL as CONFIG_SUBPROTOCOL,
   SUB_PROTOCOL as CONFIG_SUB_PROTOCOL,
 } from '../../shared/config';
-import { createHarness } from '../../shared/lib/realtime/__tests__/harness';
 import { readSnapshot } from '../../shared/lib/content/snapshot/snapshotRepository';
 import { receiveRemoteUpdate } from '../../shared/lib/content/tail/incoming';
 import { commitLocalUpdate } from '../../shared/lib/content/tail/outgoing';
@@ -46,12 +45,13 @@ const BYTE_LIMITS = [
 ] as const;
 
 describe('PROTOCOL_LIMITS (AC5)', () => {
-  it('pins the six contract limits', () => {
+  it('pins the contract limits', () => {
     expect(PROTOCOL_LIMITS).toEqual({
       maxInboundFrameBytes: 1048576,
       maxEncodedUpdateBytes: 921600,
       maxAwarenessBytes: 16384,
       maxEncodedDocumentBytes: 524288,
+      maxSaveUpdateBase64Chars: 699052,
       snapshotChunkBytes: 524288,
       maxConnectionsPerUserPerNote: 5,
     });
@@ -304,38 +304,34 @@ function updateOfDocumentSize(baseState: Uint8Array, targetBytes: number): Uint8
 }
 
 describe('limits before send (E3-S7 AC3)', () => {
-  it('rejects an oversized update without sending a single frame (900 KiB)', async () => {
-    const harness = createHarness();
+  it('keeps local commits off the socket in v2 (no SYNC write frames)', async () => {
+    const db = await openTestDatabase();
 
     try {
-      const handle = harness.open();
-      await harness.flush();
+      await insertNote(db);
+      let sends = 0;
 
-      const socket = harness.sockets[0];
-      expect(socket).toBeDefined();
-
-      // Сокет открывается без `FakeSyncServer`: сервер отклонил бы кадр и закрыл
-      // соединение, а проверяется именно «0 кадров при превышении».
-      (socket as FakeWebSocket).open();
-      await harness.flush();
-
-      expect(handle.getStatus().status).toBe('connected');
-      const sentBefore = (socket as FakeWebSocket).sentFrames.length;
-
-      expect(
-        handle.sendUpdate(new Uint8Array(PROTOCOL_LIMITS.maxEncodedUpdateBytes + 1)),
-      ).toBe(false);
-
-      expect((socket as FakeWebSocket).sentFrames).toHaveLength(sentBefore);
-      expect(handle.getStatus().lastError).toMatchObject({ code: 'MESSAGE_TOO_LARGE' });
-
-      // Ровно на границе — отправка проходит: лимит включительный.
-      expect(handle.sendUpdate(new Uint8Array(PROTOCOL_LIMITS.maxEncodedUpdateBytes))).toBe(
-        true,
+      await commitLocalUpdate(
+        {
+          noteId: NOTE_ID,
+          generation: GENERATION,
+          update: new Uint8Array([0x01, 0x02, 0x03]),
+          send: () => {
+            sends += 1;
+            return true;
+          },
+        },
+        { openDatabase: async () => ({ driver: db.driver }), titleWriter: fakeTitleWriter() },
       );
-      expect((socket as FakeWebSocket).sentFrames).toHaveLength(sentBefore + 1);
+
+      // Локальная правка durable, но v2-клиент не публикует её SYNC-кадром:
+      // единственный путь записи — save-пакет S4.
+      expect(sends).toBe(0);
+      const rows = await readTail(db.driver, { noteId: NOTE_ID, generation: GENERATION });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ acked: false, quarantined: false });
     } finally {
-      harness.destroy();
+      await db.close();
     }
   });
 

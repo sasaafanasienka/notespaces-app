@@ -1,0 +1,60 @@
+[E11-S7] gates — 2026-12-16 (Europe/Minsk)
+Working tree: C:\DIY\notespaces\notespaces-app (no commit created)
+
+Commands run (all exit 0):
+- npx tsc --noEmit
+- npx oxlint
+- npx steiger ./src
+- npx vitest run
+- npm run ci
+
+Results:
+- oxlint: 0 warnings, 0 errors (708 files)
+- steiger: No problems found
+- vitest: 276 test files passed / 3836 tests passed
+- npm run ci: typecheck + lint + steiger + vitest all passed
+
+New/updated tests (S7):
+- src/shared/lib/content/draft/__tests__/draftRepository.test.ts
+  (explicit draft claims tail; normal save excludes draft; one draft package;
+  accept clears draft mark; later edits become regular tail; local update decode)
+- src/shared/lib/sync/__tests__/draftCopy.test.ts
+  (ordinary copy snapshot + CREATE_NOTE in same workspace; original draft detached;
+  revision unchanged; idempotent retry NO_DRAFT; failed copy keeps draft and creates nothing)
+- src/shared/lib/storage/migrations/__tests__/legacyMigration.test.ts
+  (1.1.0 seed: unacked tail -> explicit draft with base -1; acked/quarantined preserved;
+  all six note-scoped outbox types -> LEGACY_UNSENT with payload intact; history preserved;
+  snapshots untouched; repeat migration no duplicates; failed transaction rolls back to v9;
+  no fetch/WebSocket/retired v1 paths in migration source)
+- src/entities/note/model/__tests__/noteSession.test.ts
+  (offline Edit enters draft without acquire/outbox; durable edits and no save packets;
+  draft apply only after grant + matching base, one save batch, then Saved;
+  base mismatch -> copy notice + version conflict + original server document;
+  LEASE_BUSY during reconciliation -> lease-lost copy notice; save conflict during
+  online editing -> copy, original reloaded, no retry)
+- src/entities/note/model/__tests__/editSessionState.test.ts
+  (offline draft warning/save status; lease-lost/version-conflict copy notices and Open copy;
+  copy notice survives new explicit Edit until Open copy/leave)
+- src/pages/note-view/model/__tests__/noteViewState.test.ts
+  (notices/open copy pass-through; editor not mounted for copy-notice view)
+- Existing guards updated for schema v10 / note_drafts / 0010 migration / one Open copy navigation.
+
+Rewritten expectations (with reason):
+- legacy persistence test now expects note-scoped outbox PENDING -> LEGACY_UNSENT and unacked
+  tail draft=1 (intentional data migration of 1.1.0, not data loss).
+- degraded Edit test now expects explicit offline draft instead of typed refusal (S7 AC1).
+- schema/migration/table lists expectations updated v9 -> v10 and +note_drafts/0010.
+- deletion-set guard tests now also assert draft flag/migration 0010 add no delete-set flag/proof.
+- notePageComposition now expects two explicit pushes: schedule (unchanged) + Open copy (new).
+
+Probes:
+- sync product code: no retired /v1 note paths or notespaces-yjs-v1; legacy hits are only
+  LEGACY_UNSENT state/continuation/migration comments.
+- content: SAVED_REVISION_CONFLICT / baseSavedRevision / openCopy present.
+- no content, note text, payload or base64 in this evidence.
+
+External / not performed (honest leftovers):
+- Manual device/emulator acceptance for S7 (offline edit + restart, conflict/copy/Open copy,
+  migration of an old local database) was NOT performed.
+- Backend/contract 2.0.0 publication commit remains pending upstream; client pin unchanged.
+- Story commit `feat(E11-S7): ...` not created (developer action).

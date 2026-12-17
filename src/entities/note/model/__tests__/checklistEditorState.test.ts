@@ -259,54 +259,16 @@ describe('resolveChecklistEditorState: «сохранено, но не пере�
   });
 });
 
-describe('resolveChecklistEditorState: политика варианта A (E10-S3, AC2, AC6)', () => {
-  it('при одном чужом клиенте перестановка запрещена у всех строк', () => {
-    const state = resolveChecklistEditorState(input({ peerCount: 1 }));
-
-    expect(state.rows.map((row) => row.canMoveUp)).toEqual([false, false, false]);
-    expect(state.rows.map((row) => row.canMoveDown)).toEqual([false, false, false]);
-    expect(state.canReorder).toBe(false);
-  });
-
-  it('совместная правка не выключает остальные действия', () => {
-    const alone = resolveChecklistEditorState(input({ peerCount: 0 }));
-    const withPeer = resolveChecklistEditorState(input({ peerCount: 1 }));
-
-    expect(withPeer.canAdd).toBe(alone.canAdd);
-    expect(withPeer.canEditText).toBe(alone.canEditText);
-    expect(withPeer.canRemove).toBe(alone.canRemove);
-    expect(withPeer.canToggle).toBe(alone.canToggle);
-    expect(withPeer.editable).toBe(true);
-    expect(withPeer.refusalCode).toBeNull();
-  });
-
-  it('без клиентов доступность снова по позиции, а `canReorder` истинен', () => {
-    const state = resolveChecklistEditorState(input({ peerCount: 0 }));
+describe('resolveChecklistEditorState: перестановка по позиции/режиму, не по числу клиентов (E11-S8)', () => {
+  it('доступность перестановки — по позиции, а `canReorder` истинен в редактируемой модели', () => {
+    const state = resolveChecklistEditorState(input());
 
     expect(state.rows.map((row) => row.canMoveUp)).toEqual([false, true, true]);
     expect(state.rows.map((row) => row.canMoveDown)).toEqual([true, true, false]);
     expect(state.canReorder).toBe(true);
   });
 
-  it('поле `peerCount` необязательно: без него поведение E9', () => {
-    const state = resolveChecklistEditorState(input());
-
-    expect(state.canReorder).toBe(true);
-    expect(state.rows[1]?.canMoveUp).toBe(true);
-  });
-
-  it('сигнал снялся — действие вернулось без ручного сброса (AC6)', () => {
-    const blocked = resolveChecklistEditorState(input({ peerCount: 2 }));
-    const released = resolveChecklistEditorState(input({ peerCount: 0 }));
-
-    expect(blocked.canReorder).toBe(false);
-    // Одна и та же модель, разные входы: состояние — следствие сигнала, а не
-    // сохранённый флаг, который надо «разблокировать».
-    expect(released.canReorder).toBe(true);
-    expect(released.rows[1]?.canMoveUp).toBe(true);
-  });
-
-  it('read-only и отказ чтения перестановку не включают и без клиентов', () => {
+  it('read-only и отказ чтения перестановку не включают', () => {
     expect(resolveChecklistEditorState(input({ schemaVersion: 2 })).canReorder).toBe(false);
     expect(
       resolveChecklistEditorState(input({ read: { ok: false, code: 'CHECKLIST_DUPLICATE_ITEM_ID' } }))
@@ -315,8 +277,8 @@ describe('resolveChecklistEditorState: политика варианта A (E10-
     expect(resolveChecklistEditorState(input({ read: null })).canReorder).toBe(false);
   });
 
-  it('peerCount не читает документ: строки прежние, `checked` не меняется', () => {
-    const state = resolveChecklistEditorState(input({ peerCount: 3 }));
+  it('строки и отметки от режима не зависят', () => {
+    const state = resolveChecklistEditorState(input());
 
     expect(state.rows.map((row) => row.id)).toEqual([ITEM_A.id, ITEM_B.id, ITEM_C.id]);
     expect(state.rows.map((row) => row.checked)).toEqual([false, true, false]);

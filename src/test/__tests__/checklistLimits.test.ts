@@ -215,6 +215,20 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
     recordDurableStateVector: () => undefined,
     commitLocalUpdate: async () => ({ seq: 1, sent: false }),
     commitChecklistMutation: (input) => commitChecklistMutation(input, { openDatabase }),
+    // E11-S5: пункты пишутся только в подтверждённой редакции.
+    acquireEditLease: async () => ({
+      ok: true,
+      lease: {
+        editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+        fence: 1,
+        expiresAt: '2026-12-16T00:00:30.000Z',
+        holderUserId: 'u1',
+        noteGeneration: GENERATION,
+        workspaceAuthorizationEpoch: 1,
+        acquiredAt: '2026-12-16T00:00:00.000Z',
+      },
+    }),
+    releaseEditLease: async () => undefined,
     realtime: {
       open: (input) => {
         ports.push(input);
@@ -227,10 +241,8 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
           getStatus: () => ({ status: 'offline', attempt: 0, nextDelayMs: null, lastError: null }),
           subscribeStatus: () => () => undefined,
           statusListenerCount: 0,
-          getAwareness: () => new Map(),
           // E10-S2: новый метод интерфейса RealtimeHandle; заглушка обязана его
           // реализовать — иначе TypeScript не примет handle.
-          subscribeAwareness: () => () => undefined,
           sendUpdate: (update: Uint8Array) => {
             sends.push(update);
 
@@ -258,6 +270,7 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
     epoch,
     sessionState: 'AUTHENTICATED',
   });
+  await controller.requestEdit();
 
   return {
     controller,
@@ -352,10 +365,10 @@ describe('E9-S5: предел документа на пути пунктов (A
         insertItem(items, { id: itemId(40_000), text: 'ok' });
       });
 
-      expect(result).toMatchObject({ ok: true, sent: true });
+      expect(result).toMatchObject({ ok: true, sent: false });
       expect((harness.doc.getArray('items') as Y.Array<unknown>).length).toBe(itemsBefore + 1);
       expect(await harness.rows()).toHaveLength(1);
-      expect(harness.sends).toHaveLength(1);
+      expect(harness.sends).toHaveLength(0);
       // Предел не сработал — и полоски нет.
       expect(harness.controller.getView().documentLimit).toBeNull();
     } finally {

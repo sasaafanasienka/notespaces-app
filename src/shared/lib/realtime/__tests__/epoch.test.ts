@@ -15,7 +15,6 @@ import {
   TEST_NOTE_ID,
   TEST_USER_ID,
   createHarness,
-  remoteAwarenessUpdate,
   type Harness,
 } from './harness';
 
@@ -38,10 +37,6 @@ afterEach(() => {
 
 function updateFrame(update: Uint8Array): Uint8Array {
   return encodeServerFrame({ frameType: 'SYNC', payload: encodeSyncUpdate(update) });
-}
-
-function awarenessFrame(update: Uint8Array): Uint8Array {
-  return encodeServerFrame({ frameType: 'AWARENESS', payload: update });
 }
 
 interface OpenedA {
@@ -114,7 +109,7 @@ describe('realtime epoch scope (AC9)', () => {
     expect(h.updates).toHaveLength(updatesBefore);
 
     expect(handleA.statusListenerCount).toBe(0);
-    expect(handleA.sendUpdate(new Uint8Array([1]))).toBe(false);
+    expect((handleA as unknown as { sendUpdate?: unknown }).sendUpdate).toBeUndefined();
 
     // Реестр чист: тикет B запрошен, A — нет.
     expect(tickets.calls).toBe(2);
@@ -155,7 +150,7 @@ describe('realtime epoch scope (AC9)', () => {
     expect(h.sockets).toHaveLength(socketsAfterB);
     expect(realtimeSocketsCount()).toBe(1);
     expect(stale.getStatus().status).toBe('offline');
-    expect(stale.sendUpdate(new Uint8Array([1]))).toBe(false);
+    expect((stale as unknown as { sendUpdate?: unknown }).sendUpdate).toBeUndefined();
     expect(handleA.statusListenerCount).toBe(0);
   });
 
@@ -180,12 +175,8 @@ describe('realtime epoch scope (AC9)', () => {
     expect(handle.getStatus().status).toBe('offline');
   });
 
-  it('resets awareness and timers when the epoch changes', async () => {
-    const { h, handle } = await openUserOne();
-    const socket = h.sockets[0];
-    socket?.receive(awarenessFrame(remoteAwarenessUpdate(99, { name: 'old-session' })));
-    await h.flush();
-    expect(handle.getAwareness().size).toBe(1);
+  it('resets timers and the old handle when the epoch changes', async () => {
+    const { h } = await openUserOne();
     // Пинг уже расписан — таймер принадлежит сокету A.
     expect(h.timers.size).toBeGreaterThan(0);
 
@@ -195,9 +186,7 @@ describe('realtime epoch scope (AC9)', () => {
     h.connectLast();
     await h.flush();
 
-    // Awareness старого handle уничтожен вместе с handle.
-    expect(handle.getAwareness().size).toBe(0);
-    // Остались только таймеры сокета B (его интервал PING).
+    // Остались только таймеры сокета B (его PING).
     expect(h.timers.delays).toEqual([25_000]);
     expect(realtimeSocketsCount()).toBe(1);
   });

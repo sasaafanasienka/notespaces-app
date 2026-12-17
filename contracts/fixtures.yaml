@@ -217,3 +217,115 @@ noteContentBootstrap:
   limits:
     maxEncodedDocumentBytes: 524288
     maxBase64Characters: 699052
+exclusiveEditing:
+  contractVersion: "2.0.0"
+  lease:
+    ttlSeconds: 30
+    heartbeatSeconds: 10
+    serverTimeOnly: true
+    monotonicFence: true
+    acquireIsIdempotentForCurrentHolder: true
+    busyResponseIncludesHolderAndExpiry: true
+    fenceOnHandover: true
+    occurrencePatchOutsideLease: true
+    deleteRequiresNoActiveLease: true
+  creationBarrier:
+    initialState: CREATING
+    hiddenUntilCreatorFirstSavedVersion: true
+    firstSavedVersionOperation: saveFirstNoteVersion
+    promotionAtomicallyGrantsCreatorLease: true
+    onlineAndOfflineShareBarrier: true
+  savedVersion:
+    owner: note actor
+    revisionField: savedRevision
+    scopedBy: noteGeneration
+    baseRule: equality
+    conflictCode: SAVED_REVISION_CONFLICT
+    noMerge: true
+    noServerDraftOrHistory: true
+    viewersSeeOnlySavedVersions: true
+  outcomes:
+    - code: LEASE_BUSY
+      class: busy
+      mutation: none
+      autoRetry: false
+    - code: LEASE_NOT_HELD
+      class: lost
+      mutation: none
+      autoRetry: false
+    - code: LEASE_EXPIRED
+      class: lost
+      mutation: none
+      autoRetry: false
+    - code: LEASE_RELEASED
+      class: lost
+      mutation: none
+      autoRetry: false
+    - code: LEASE_STALE_FENCE
+      class: lost
+      mutation: none
+      autoRetry: false
+    - code: SAVED_REVISION_CONFLICT
+      class: saved-version-conflict
+      mutation: none
+      autoRetry: false
+      clientAction: preserve-local-version-as-new-note-copy
+    - code: NOTE_BUSY
+      class: delete-busy
+      mutation: none
+      autoRetry: false
+      clientAction: keep-note-and-surface-refusal
+    - code: NOTE_DELETED
+      class: lifecycle
+      mutation: none
+      autoRetry: false
+    - code: NOTE_GENERATION_STALE
+      class: lifecycle
+      mutation: none
+      autoRetry: false
+    - code: ACCESS_REVOKED
+      class: auth
+      mutation: none
+      autoRetry: false
+    - code: SESSION_REVOKED
+      class: auth
+      mutation: none
+      autoRetry: false
+    - code: UPGRADE_REQUIRED
+      class: retired-v1-or-unsupported
+      mutation: none
+      autoRetry: false
+  retiredV1:
+    notePathsStatus: 426
+    notePathsCode: UPGRADE_REQUIRED
+    realtimeSubprotocol: notespaces-yjs-v1
+    realtimeStatus: 426
+    realtimeCode: UPGRADE_REQUIRED
+    retainedApiPrefix: /v1
+    retainedApis: [auth, workspaces, members, invitations, /me]
+  realtimeV2Frames:
+    encoding: lib0 unsigned varUint; frame type + varUint8Array UTF-8 JSON payload
+    vectors:
+      - name: lease state free
+        direction: server-to-client
+        frameType: 0x06
+        json: '{"noteId":"01K8E9J6DGNQ4X2ZH4T7W3C5YM","state":"FREE","lease":null,"savedRevision":1,"noteGeneration":1}'
+        hex: "06 68 7b 22 6e 6f 74 65 49 64 22 3a 22 30 31 4b 38 45 39 4a 36 44 47 4e 51 34 58 32 5a 48 34 54 37 57 33 43 35 59 4d 22 2c 22 73 74 61 74 65 22 3a 22 46 52 45 45 22 2c 22 6c 65 61 73 65 22 3a 6e 75 6c 6c 2c 22 73 61 76 65 64 52 65 76 69 73 69 6f 6e 22 3a 31 2c 22 6e 6f 74 65 47 65 6e 65 72 61 74 69 6f 6e 22 3a 31 7d"
+      - name: save result rejected lease not held
+        direction: server-to-client
+        frameType: 0x05
+        json: '{"requestId":"01K8E9J6DGNQ4X2ZH4T7W3C5YM","status":"REJECTED","error":{"code":"LEASE_NOT_HELD","fatal":false}}'
+        hex: "05 6e 7b 22 72 65 71 75 65 73 74 49 64 22 3a 22 30 31 4b 38 45 39 4a 36 44 47 4e 51 34 58 32 5a 48 34 54 37 57 33 43 35 59 4d 22 2c 22 73 74 61 74 75 73 22 3a 22 52 45 4a 45 43 54 45 44 22 2c 22 65 72 72 6f 72 22 3a 7b 22 63 6f 64 65 22 3a 22 4c 45 41 53 45 5f 4e 4f 54 5f 48 45 4c 44 22 2c 22 66 61 74 61 6c 22 3a 66 61 6c 73 65 7d 7d"
+      - name: client save batch
+        direction: client-to-server
+        frameType: 0x04
+        json: '{"editSessionId":"01K8E9J6DGNQ4X2ZH4T7W3C5Y1","fence":1,"baseSavedRevision":1,"requestId":"01K8E9J6DGNQ4X2ZH4T7W3C5Y2","update":"AQEC"}'
+        meaning: JSON payload is encoded as varUint8Array after frame type 0x04.
+      - name: synced viewer update
+        direction: server-to-client
+        frameType: 0x07
+        json: '{"noteId":"01K8E9J6DGNQ4X2ZH4T7W3C5YM","savedRevision":2,"update":"AQEC"}'
+        meaning: Broadcast only after the accepted save is durable and savedRevision advanced.
+  logging:
+    neverLogFields: [noteText, update, payload, requestBody, bearerToken, refreshToken, invitationToken, verificationToken, realtimeTicket]
+    allowedFields: [traceId, requestId, actorId, userId, workspaceId, noteId, code, outcome, durationMs, bytes]

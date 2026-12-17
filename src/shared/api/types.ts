@@ -646,3 +646,57 @@ export type NoteContentResponse =
       readonly etag: string;
       readonly body: NoteContentBody;
     };
+
+/*
+ * Контракт 2.0.0: edit lease, сохранённая версия и барьер первой версии
+ * (S1 закрепляет типы; сетевые вызовы добавляют S2–S4/S6).
+ */
+
+/** `EditLease` — выданное сервером право записи (AD-56). */
+export type EditLease = components['schemas']['EditLease'];
+
+/** Тело `POST /v2/notes/{noteId}/lease/acquire`. */
+export type LeaseRequest = components['schemas']['LeaseRequest'];
+
+/** Тело `POST /v2/notes/{noteId}/lease/renew`. */
+export type RenewLeaseRequest = components['schemas']['RenewLeaseRequest'];
+
+/** Тело `POST /v2/notes/{noteId}/lease/release`. */
+export type ReleaseLeaseRequest = components['schemas']['ReleaseLeaseRequest'];
+
+/** Ответ acquire: выданное право плюс признак идемпотентного повтора. */
+export type LeaseGrantResult = components['schemas']['LeaseGrantResult'];
+
+/** Ответ `GET /v2/notes/{noteId}/lease` — наблюдение (advisory, не право). */
+export type LeaseObservation = components['schemas']['LeaseObservation'];
+
+/** Тело `POST /v2/notes/{noteId}/first-saved-version` (барьер CREATING→READY). */
+export type FirstSavedVersionRequest = components['schemas']['FirstSavedVersionRequest'];
+
+/** Ответ `first-saved-version`: READY + атомарно выданное право создателя. */
+export type FirstSavedVersionResult = components['schemas']['FirstSavedVersionResult'];
+
+/** Вход `POST /v2/notes/{noteId}/first-saved-version` (барьер CREATING→READY). */
+export interface SaveFirstNoteVersionInput {
+  readonly noteId: string;
+  readonly editSessionId: string;
+  readonly requestId: string;
+  /** Канонический base64 Yjs-апдейта текущего локального документа. */
+  readonly update: string;
+  readonly signal?: AbortSignal;
+}
+
+/** Тело `POST /v2/notes/{noteId}/content/save` (REST-путь контрактен, но приложение его не вызывает). */
+export type SaveNoteContentRequest = components['schemas']['SaveNoteContentRequest'];
+
+/** Ответ REST-сохранения контента. */
+export type SaveContentResult = components['schemas']['SaveContentResult'];
+
+/** Контекст права для schedule-команд в `POST /v2/sync/push` (вне тела команд). */
+export type EditContext = components['schemas']['EditContext'];
+
+/** Тело `POST /v2/workspaces/{workspaceId}/notes`. */
+export type CreateNoteRequest = components['schemas']['CreateNoteRequest'];
+
+/** Тело ответа `200`/`201` с note-scoped операциями. */
+export type NoteBody = components['schemas']['Note'];

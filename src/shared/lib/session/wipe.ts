@@ -53,6 +53,10 @@ export const SESSION_SCOPED_TABLES = [
   'schedules',
   'occurrences',
   'workspaces',
+  // E11-S4: savedRevision — пользовательские метаданные сохранённой версии.
+  'note_saved_revisions',
+  // E11-S7: метаданные явного офлайн-черновика (байты — в yjs_*).
+  'note_drafts',
 ] as const;
 
 /**

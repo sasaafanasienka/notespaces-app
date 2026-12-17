@@ -43,7 +43,7 @@ import {
   validateScheduleForm,
   type ScheduleForm,
 } from '@/entities/schedule';
-import { useNoteSyncStates, useNoteSyncStatus } from '@/entities/note';
+import { useNoteEditContext, useNoteSyncStates, useNoteSyncStatus } from '@/entities/note';
 import {
   describeScheduleFormIssues,
   EditScheduleButton,
@@ -168,6 +168,10 @@ function ErrorLine({ text }: { readonly text: string | null }) {
 export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
   const syncStatus = useNoteSyncStatus();
   const schedule = useNoteSchedule({ noteId, problemCodes: syncStatus.problemCodes });
+  // E11-S5: расписание пишется только в активной сессии с подтверждённым
+  // grant/fence. Контекст регистрирует noteSession; без него экран read-only.
+  const activeEditContext = useNoteEditContext(noteId);
+  const sessionEditable = activeEditContext !== undefined;
 
   /**
    * Версия локальной проекции: после команды строки и пункты перечитываются.
@@ -188,6 +192,13 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<ScheduleForm>(emptyScheduleForm);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!sessionEditable && editing) {
+      setEditing(false);
+      setActionError(null);
+    }
+  }, [sessionEditable, editing]);
 
   const confirmed = schedule.snapshot.confirmed;
 
@@ -268,6 +279,7 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
     state: schedule.state,
     availability: schedule.availability,
     editing,
+    sessionEditable,
     formValid: validation.ok,
     // Подсказку формы собирает срез действия: код и путь поля → текст (AD-38).
     formError: describeScheduleFormIssues(issues),
@@ -444,7 +456,7 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
                 <ScheduleSaveButton
                   noteId={noteId}
                   value={value}
-                  canEdit={schedule.availability.canEdit}
+                  canEdit={sessionEditable && schedule.availability.canEdit}
                   onSaved={onChanged}
                   onFailed={onFailed}
                 />
@@ -461,7 +473,7 @@ export function NoteSchedulePage({ noteId }: NoteSchedulePageProps) {
               <ScheduleDeleteButton
                 noteId={noteId}
                 canRemove={view.canRemove}
-                canEdit={schedule.availability.canEdit}
+                canEdit={sessionEditable && schedule.availability.canEdit}
                 onRemoved={onChanged}
                 onFailed={onFailed}
               />

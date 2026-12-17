@@ -334,3 +334,48 @@ describe('scheduleScreenState: неготовая заметка (AC3)', () => {
     }
   });
 });
+
+describe('E11-S5: расписание без активной редакции', () => {
+  it('hides create/edit/remove/form/save/resolve controls without sessionEditable', () => {
+    const ready = scheduleScreenState(input({ sessionEditable: false }));
+    expect(ready.showCreate).toBe(false);
+    expect(ready.showEdit).toBe(false);
+    expect(ready.showRemove).toBe(false);
+    expect(ready.showForm).toBe(false);
+    expect(ready.showSave).toBe(false);
+    expect(ready.showResolve).toBe(false);
+    expect(ready.canSave).toBe(false);
+    expect(ready.canRemove).toBe(false);
+
+    const empty = scheduleScreenState(input({ sessionEditable: false, state: EMPTY }));
+    expect(empty.showCreate).toBe(false);
+    expect(empty.showForm).toBe(false);
+    expect(empty.showSave).toBe(false);
+
+    const pending = scheduleScreenState(
+      input({
+        sessionEditable: false,
+        state: {
+          kind: 'intent-pending',
+          confirmed: SCHEDULE,
+          intent: {
+            commandId: '01K8E9J6DGNQ4X2ZH4T7W3C5YM',
+            type: 'PUT_SCHEDULE',
+            state: 'PENDING',
+            schedule: SCHEDULE,
+          },
+        },
+      }),
+    );
+    expect(pending.showEdit).toBe(false);
+    expect(pending.showRemove).toBe(false);
+    expect(pending.showForm).toBe(false);
+  });
+
+  it('keeps schedule controls when the active session grants edit', () => {
+    const view = scheduleScreenState(input({ sessionEditable: true }));
+    expect(view.showEdit).toBe(true);
+    expect(view.showRemove).toBe(true);
+    expect(view.canRemove).toBe(true);
+  });
+});

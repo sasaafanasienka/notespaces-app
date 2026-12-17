@@ -25,16 +25,27 @@
  */
 
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
+import * as Y from 'yjs';
 
-import { createApiClient, createFetchTransport, type ApiClient, type HttpTransport } from '@/shared/api';
+import { ApiError, createApiClient, createFetchTransport, type ApiClient, type HttpTransport } from '@/shared/api';
 import {
+  acceptFirstNoteVersion,
+  acceptSaveBatch,
+  buildSaveBatch,
   commitChecklistMutation,
   commitLocalUpdate,
+  countDraftUpdates,
+  enterOfflineDraft,
   loadNoteContent,
   openNoteDocument,
   readContentUnavailableReason,
+  readLocalUnpublishedUpdate,
   readNoteContentState,
+  readNoteDraft,
+  readFirstVersionUnpublishedSeqs,
+  readNoteSaveState,
   receiveRemoteUpdate,
+  receiveSavedUpdate,
   resendPendingTail,
   setOpenNoteId,
   type NoteContentClient,
@@ -45,8 +56,20 @@ import {
   openRealtime,
   type AppStateLike,
 } from '@/shared/lib/realtime';
-import { notifyLocalCommit, readDraftNote } from '@/shared/lib/sync';
-import { listByIds, openAppDatabase, type Db } from '@/shared/lib/storage';
+import {
+  continueLegacyDraftNote,
+  createDraftCopy,
+  notifyLocalCommit,
+  readDraftNote,
+  toNoteInput,
+} from '@/shared/lib/sync';
+import {
+  listByIds,
+  openAppDatabase,
+  upsertMany,
+  writeSavedRevision,
+  type Db,
+} from '@/shared/lib/storage';
 
 import { deviceAppState } from './deviceAppState';
 import { readChecklistScheduleKind } from './checklistScheduleKind';
@@ -60,6 +83,11 @@ import {
   type NoteSessionState,
   type NoteSessionView,
 } from './noteSession';
+import type {
+  EditLeaseGrantOutcome,
+  EditLeaseObserveOutcome,
+} from './editLeaseController';
+import type { EditLeaseHolder, EditReason } from './editSessionState';
 import { withTicketDiagnostics } from './ticketDiagnostics';
 import { recordDurableStateVector } from './useNotesSync';
 
@@ -101,6 +129,8 @@ export interface UseOpenNoteOptions {
   readonly transport?: HttpTransport;
   /** База API; по умолчанию — закреплённая на сборке (AD-45). */
   readonly apiOrigin?: string;
+  /** Note-scoped `/v2` база; для тестового транспорта и подмены среды. */
+  readonly apiV2Origin?: string;
   /** Готовый клиент; по умолчанию создаётся из сессии. */
   readonly client?: ApiClient;
   /** Открытие базы; по умолчанию — синглтон приложения. */
@@ -130,6 +160,105 @@ export interface OpenNoteResult extends NoteSessionView {
    * рисует пункты read-only.
    */
   checklist: NoteSessionChecklistDocument | null;
+  /** Явный вход в редактирование (E11-S2): онлайн-acquire права. */
+  requestEdit: () => void;
+  /** Явное завершение редактирования: flush, release и возврат в просмотр. */
+  finishEdit: () => Promise<void>;
+}
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Серверный держатель из `LEASE_BUSY.details.currentHolder` (AD-56). */
+function currentHolderOf(error: ApiError): EditLeaseHolder | null {
+  const raw = error.raw;
+  if (raw === undefined) return null;
+
+  const details = raw['details'];
+  if (!isRecord(details)) return null;
+
+  const holder = details['currentHolder'];
+  if (!isRecord(holder)) return null;
+
+  const holderUserId = holder['holderUserId'];
+  const editSessionId = holder['editSessionId'];
+  const expiresAt = holder['expiresAt'];
+
+  if (
+    typeof holderUserId !== 'string' ||
+    typeof editSessionId !== 'string' ||
+    typeof expiresAt !== 'string'
+  ) {
+    return null;
+  }
+
+  return { holderUserId, editSessionId, expiresAt };
+}
+
+/** Код `Problem` → типизированная причина модели права; неизвестное — UNSUPPORTED. */
+function editReasonOf(error: ApiError): EditReason {
+  if (error.kind === 'network') return 'SERVICE_UNAVAILABLE';
+  if (error.kind === 'aborted') return 'UNSUPPORTED';
+
+  switch (error.code) {
+    case 'LEASE_BUSY':
+    case 'LEASE_NOT_HELD':
+    case 'LEASE_EXPIRED':
+    case 'LEASE_RELEASED':
+    case 'LEASE_STALE_FENCE':
+    case 'SAVED_REVISION_CONFLICT':
+    case 'NOTE_BUSY':
+    case 'NOTE_DELETED':
+    case 'NOTE_GENERATION_STALE':
+    case 'NOTE_NOT_READY':
+    case 'ACCESS_REVOKED':
+    case 'SESSION_REVOKED':
+    case 'UPGRADE_REQUIRED':
+    case 'UNSUPPORTED_PROTOCOL':
+    case 'DOCUMENT_SCHEMA_INVALID':
+    case 'MESSAGE_TOO_LARGE':
+    case 'SERVICE_UNAVAILABLE':
+      return error.code;
+    case 'RATE_LIMITED':
+      return 'SERVICE_UNAVAILABLE';
+    case 'FORBIDDEN':
+      return 'ACCESS_REVOKED';
+    case 'NOT_FOUND':
+    case 'GONE':
+      return 'NOTE_DELETED';
+    default:
+      return 'UNSUPPORTED';
+  }
+}
+
+function leaseFailureFromError(error: unknown): {
+  readonly code: EditReason;
+  readonly retryable: boolean;
+  readonly holder?: EditLeaseHolder | null;
+} {
+  if (!(error instanceof ApiError)) {
+    return { code: 'SERVICE_UNAVAILABLE', retryable: true };
+  }
+
+  const retryable =
+    error.kind === 'network' ||
+    error.code === 'RATE_LIMITED' ||
+    error.code === 'SERVICE_UNAVAILABLE';
+  const code = editReasonOf(error);
+
+  return code === 'LEASE_BUSY'
+    ? { code, retryable, holder: currentHolderOf(error) }
+    : { code, retryable };
+}
+
+function grantOutcomeFromError(error: unknown): EditLeaseGrantOutcome {
+  return { ok: false, ...leaseFailureFromError(error) };
+}
+
+function observeOutcomeFromError(error: unknown): EditLeaseObserveOutcome {
+  const failure = leaseFailureFromError(error);
+  return { ok: false, code: failure.code, retryable: failure.retryable };
 }
 
 /**
@@ -155,10 +284,11 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
       createApiClient({
         transport,
         apiOrigin: options.apiOrigin,
+        apiV2Origin: options.apiV2Origin,
         getAccessToken: () => auth.getAccessToken(),
         onUnauthorized: () => auth.refreshAccess(),
       }),
-    [options.client, transport, options.apiOrigin, auth],
+    [options.client, transport, options.apiOrigin, options.apiV2Origin, auth],
   );
 
   const controller = useMemo(
@@ -170,6 +300,14 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
           const row = rows[0];
 
           if (row !== undefined) {
+            // E11-S6: CREATING-строка скрыта от других и для создателя остаётся
+            // его локальным черновиком до первой сохранённой версии.
+            if (row.lifecycle === 'CREATING') {
+              const draft = await readDraftNote(db.driver, id);
+
+              if (draft !== null) return draft;
+            }
+
             return {
               noteId: row.id,
               noteType: row.type,
@@ -191,7 +329,16 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
           // Черновика нет в проекции: он живёт в outbox и локальном снапшоте
           // (E6-S8, AC2; AD-24, AD-28). `draft: true` — признак, по которому
           // контроллер не запрашивает тикет и не открывает сокет до `READY`.
-          return readDraftNote(db.driver, id);
+          const draft = await readDraftNote(db.driver, id);
+
+          // E11-S7, AC4: локальный черновик новой заметки из 1.1.0 при явном
+          // открытии продолжается новым обычным `CREATE_NOTE` (барьер S6):
+          // старая команда остаётся durable в `LEGACY_UNSENT`.
+          if (draft !== null) {
+            await continueLegacyDraftNote(db.driver, id);
+          }
+
+          return draft;
         },
 
         readAvailability: async (note): Promise<NoteSessionAvailability> => {
@@ -207,11 +354,18 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
         },
 
         openDocument: async (note) => {
-          const result = await openNoteDocument({
-            noteId: note.noteId,
-            generation: note.generation,
-            noteType: note.noteType,
-          });
+          const result = await openNoteDocument(
+            {
+              noteId: note.noteId,
+              generation: note.generation,
+              noteType: note.noteType,
+              // E11-S7: обычная заметка открывается сохранённой версией
+              // (view-first); черновик новой заметки — целиком, потому что
+              // сохранённой версии у неё ещё нет.
+              includeUnpublished: note.draft === true,
+            },
+            { openDatabase },
+          );
 
           return result.doc;
         },
@@ -266,6 +420,145 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
         // кодом, а правка без сети — «сохранённой и никуда не поехавшей».
         resendPendingTail: async (input) => resendPendingTail(input, { openDatabase }),
 
+        // E11-S7: явный офлайн-черновик, копия при конфликте и view-first.
+        readDraft: async (scope) => {
+          const db = await openDatabase();
+          return readNoteDraft(db.driver, scope);
+        },
+        enterOfflineDraft: async (input) => enterOfflineDraft(input, { openDatabase }),
+        applyLocalUnpublished: async ({ noteId, generation, doc }) => {
+          const local = await readLocalUnpublishedUpdate({ noteId, generation }, { openDatabase });
+          if (local === null) return false;
+          Y.applyUpdate(doc, local.update);
+          return true;
+        },
+        hasLocalUnpublished: async (scope) => {
+          const db = await openDatabase();
+          const saved = await readNoteSaveState(scope, { openDatabase });
+          if (saved.unpublishedCount > 0) return true;
+          return (await countDraftUpdates(db.driver, scope)) > 0;
+        },
+        createDraftCopy: async ({ noteId, generation }) => {
+          const db = await openDatabase();
+          return createDraftCopy(db.driver, { noteId, generation });
+        },
+        reloadDocument: async (note) => {
+          const result = await openNoteDocument(
+            {
+              noteId: note.noteId,
+              generation: note.generation,
+              noteType: note.noteType,
+              includeUnpublished: false,
+            },
+            { openDatabase },
+          );
+          return result.doc;
+        },
+
+        // Граница сохранённой версии (E11-S4): durable ревизия, save-пакет,
+        // подтверждение с публикацией/компакцией и приём SAVED_UPDATE.
+        readSaveState: async (input) => readNoteSaveState(input, { openDatabase }),
+        buildSaveBatch: async (input) => buildSaveBatch(input, { openDatabase }),
+        acceptSaveBatch: async (input) => acceptSaveBatch(input, { openDatabase }),
+        receiveSavedUpdate: async (input) => receiveSavedUpdate(input, { openDatabase }),
+        persistSavedRevision: async ({ noteId, generation, savedRevision }) => {
+          const db = await openDatabase();
+          await writeSavedRevision(db.driver, { noteId, generation, savedRevision });
+        },
+
+        // Барьер CREATING→READY (E11-S6, AC2): первая версия полного документа
+        // и атомарный переход в обычную сессию с выданным lease/fence.
+        readFirstVersionSeqs: async (scope) =>
+          readFirstVersionUnpublishedSeqs(scope, { openDatabase }),
+        completeFirstNoteVersion: async (input) => {
+          try {
+            const result = await client.saveFirstNoteVersion({
+              noteId: input.noteId,
+              editSessionId: input.editSessionId,
+              requestId: input.requestId,
+              update: input.update,
+            });
+
+            const db = await openDatabase();
+
+            // READY + сохранённая ревизия/публикация durable до применения grant.
+            await upsertMany(db.driver, [toNoteInput(result.note)]);
+            await acceptFirstNoteVersion(
+              {
+                noteId: input.noteId,
+                generation: result.note.noteGeneration,
+                savedRevision: result.savedRevision,
+                seqs: input.seqs,
+                stateVectorBase64: result.stateVector,
+                // Черновик 1.1.0 (E11-S7) гасится вместе с первой версией;
+                // для обычной новой заметки это no-op.
+                draft: true,
+              },
+              { openDatabase },
+            );
+
+            return {
+              ok: true,
+              lease: result.lease,
+              savedRevision: result.savedRevision,
+              duplicate: result.duplicate,
+            };
+          } catch (error) {
+            const failure = leaseFailureFromError(error);
+            return {
+              ok: false,
+              code: failure.code,
+              // CREATE_NOTE мог ещё не подтвердиться: это тот же барьер и тот же
+              // requestId, поэтому NOTE_NOT_READY повторяем ограниченно.
+              retryable: failure.retryable || failure.code === 'NOTE_NOT_READY',
+            };
+          }
+        },
+
+        // Онлайн-acquire/release права записи (E11-S2; AD-56): не outbox и не
+        // DEGRADED. Ошибка API разбирается по `code`, без текста `detail`.
+        acquireEditLease: async ({ noteId, editSessionId, requestId }) => {
+          try {
+            const result = await client.acquireNoteLease({
+              noteId,
+              editSessionId,
+              requestId,
+            });
+
+            return { ok: true, lease: result.lease };
+          } catch (error) {
+            return grantOutcomeFromError(error);
+          }
+        },
+
+        renewEditLease: async ({ noteId, editSessionId, fence, requestId }) => {
+          try {
+            const result = await client.renewNoteLease({
+              noteId,
+              editSessionId,
+              fence,
+              requestId,
+            });
+
+            return { ok: true, lease: result.lease };
+          } catch (error) {
+            return grantOutcomeFromError(error);
+          }
+        },
+
+        observeEditLease: async ({ noteId }) => {
+          try {
+            const observation = await client.observeNoteLease({ noteId });
+            return { ok: true, observation };
+          } catch (error) {
+            return observeOutcomeFromError(error);
+          }
+        },
+
+        releaseEditLease: async ({ noteId, editSessionId, fence }) => {
+          await client.releaseNoteLease({ noteId, editSessionId, fence });
+        },
+
         realtime: { open: openRealtime, close: closeRealtime },
         // Fence снаружи диагностики (E6-S5, AC3): заметка отозванного workspace
         // получает типизированный `ACCESS_REVOKED` из набора fence'а, и запрос
@@ -312,6 +605,12 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
     void controller.retry();
   }, [controller]);
 
+  const requestEdit = useCallback(() => {
+    void controller.requestEdit();
+  }, [controller]);
+
+  const finishEdit = useCallback(() => controller.finishEdit(), [controller]);
+
   /**
    * Порт моста пересоздаётся вместе с документом, а не на каждый кадр.
    *
@@ -322,7 +621,7 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
    */
   const editor = useMemo(
     () => createEditorBridge(view.hasDocument ? controller.readEditorDocument() : null),
-    [controller, view.hasDocument],
+    [controller, view.hasDocument, view.documentRevision],
   );
 
   /**
@@ -337,5 +636,5 @@ export function useOpenNote(options: UseOpenNoteOptions): OpenNoteResult {
     [controller, view.hasDocument, view.checklistRevision],
   );
 
-  return { ...view, retry, editor, checklist };
+  return { ...view, retry, editor, checklist, requestEdit, finishEdit };
 }

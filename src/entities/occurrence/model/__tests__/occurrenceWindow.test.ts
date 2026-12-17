@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Окно occurrence (E7-S6, AC2, AC3; AD-24, AD-30, AD-36, AD-51).
  *
  * Окно проверяется на настоящей SQLite и настоящей транзакционной функции
@@ -380,6 +380,7 @@ function apiClientFor(transport: HttpTransport) {
   return createApiClient({
     transport,
     apiOrigin: 'https://api.test/v1',
+    apiV2Origin: 'https://api.test/v2',
     getAccessToken: () => 'access-1',
   });
 }
@@ -406,7 +407,7 @@ describe('окно с настоящим клиентом (AC2, AC3)', () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]?.method).toBe('GET');
     expect(requests[0]?.url).toBe(
-      `https://api.test/v1/notes/${NOTE_ID}/occurrences?from=2026-10-01&to=2026-10-31`,
+      `https://api.test/v2/notes/${NOTE_ID}/occurrences?from=2026-10-01&to=2026-10-31`,
     );
     expect(await readDates(database)).toEqual(['2026-10-05']);
   });

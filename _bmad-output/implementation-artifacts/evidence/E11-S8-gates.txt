@@ -1,0 +1,59 @@
+[E11-S8] gates — 2026-12-16 (Europe/Minsk), local components only
+Working tree: C:\DIY\notespaces\notespaces-app (no commit, no push, no deploy)
+
+Commands run (all exit 0):
+- npx tsc --noEmit
+- npx oxlint
+- npx steiger ./src
+- npx vitest run
+- npm run ci
+
+Results:
+- oxlint: 0 warnings, 0 errors (707 files)
+- steiger: No problems found
+- vitest: 276 test files passed / 3800 tests passed
+- npm run ci: typecheck + lint + steiger + vitest all passed
+
+S8 local implementation evidence:
+- Peer/awareness policy removed from product code:
+  * deleted src/shared/lib/content/checklist/policy.ts (resolveReorderPolicy, REORDER_BLOCKED_PEER)
+  * deleted src/shared/lib/realtime/awareness.ts and its product publication/subscription
+    (getAwareness/subscribeAwareness); awareness remains only in protocol/codec and
+    engine frame parsing (no-op).
+  * checklistEditorState/useChecklistEditor/checklistActionState/noteSession/NoteViewPage
+    no longer read peerCount/checklistPeers/presence for edit/reorder availability.
+- Tests removed/rewritten (see final report for reasons):
+  * deleted src/shared/lib/content/checklist/__tests__/policy.test.ts
+  * deleted src/shared/lib/realtime/__tests__/awareness.test.ts
+  * rewritten src/test/__tests__/collaborationPolicy.test.ts as S8 absence guards
+  * updated src/test/__tests__/epic10Boundaries.test.ts, engine/epoch/local-edit tests,
+    noteSession/checklistEditorState/useChecklistEditor/checklistActionState/edit tests.
+- New E11 boundary guard: src/test/__tests__/epic11Boundaries.test.ts (5 tests).
+- New two-client/two-device local harness:
+  src/test/epic11/support.ts (real SQLite per client, real Y.Doc, own noteSession,
+  shared FakeV2Server implementing lease/fence/savedRevision/SAVE/first-saved-version/delete/revoke)
+  src/test/epic11/endToEnd.test.ts (8 tests):
+    view-first + explicit lease + busy + saved-only observer + Done release + busy delete;
+    acquire race + heartbeat fence stability + stale fence rejection;
+    offline draft apply only on matching base;
+    base mismatch -> ordinary copy + notification + server version kept (copy in same workspace);
+    new note CREATING barrier/first-saved-version/creator lease;
+    access revocation AD-32 barrier;
+    edit context for schedule only under grant;
+    reference to S7 1.1.0 migration seed test.
+  Harness run: `npx vitest run src/test/epic11` — 1 file, 8 tests passed (~4.1 s).
+
+Known local test coverage notes (honest):
+- Step 9 of AC4: checklist/schedule edit context under grant is covered in the harness;
+  occurrence PATCH outside the note lease is covered by existing S5/occurrence tests, not
+  re-executed as a separate end-to-end harness step.
+- Step 11 of AC4: 1.1.0 seed migration is covered by
+  src/shared/lib/storage/migrations/__tests__/legacyMigration.test.ts (S7).
+
+External acceptance NOT performed (blocking, not simulated):
+- No deployed staging backend 2.0.0, no release Android build/device pair, no manual
+  two-device/two-account acceptance, no staging evidence file.
+- Backend/contract 2.0.0 publication commit remains pending upstream.
+- Story commit `feat(E11-S8): ...` not created (developer action).
+
+No content, note text, payload, base64, tickets or tokens are included in this evidence.

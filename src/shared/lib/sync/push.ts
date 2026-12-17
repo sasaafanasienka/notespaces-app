@@ -37,6 +37,7 @@ import {
   isProblemCode,
   nextDelayMs,
   type ApiClient,
+  type EditContext,
   type ProblemCodeValue,
   type SyncCommandResult,
   type SyncPushResult,
@@ -49,6 +50,7 @@ import {
   markApplied,
   markInFlight,
   markParked,
+  markPending,
   markPendingBatch,
   nextBatch,
   rejectWithDependents,
@@ -168,6 +170,35 @@ export interface PushPorts {
   readonly baseDelayMs?: number;
   /** Наблюдаемость: только идентификаторы, статусы, коды и длины (AD-39). */
   readonly onCommand?: (event: PushCommandEvent) => void;
+  /**
+   * Активный контекст права для schedule-команды (E11-S5, AC3; AD-56).
+   *
+   * Без него `PUT_SCHEDULE`/`DELETE_SCHEDULE` не отправляются и остаются
+   * `PENDING`: команда не считается сохранённой. Occurrence-команды этот порт
+   * не используют.
+   */
+  readonly getEditContext?: (noteId: string) => EditContext | undefined;
+}
+
+/** Команды, которым нужен подтверждённый edit context. */
+function requiresEditContext(type: SupportedOutboxType): boolean {
+  return type === 'PUT_SCHEDULE' || type === 'DELETE_SCHEDULE';
+}
+
+/** Lease-отказы schedule-команды: команда остаётся PENDING для нового acquire. */
+const SCHEDULE_LEASE_REJECTION_CODES: readonly ProblemCodeValue[] = [
+  'LEASE_BUSY',
+  'LEASE_NOT_HELD',
+  'LEASE_EXPIRED',
+  'LEASE_RELEASED',
+  'LEASE_STALE_FENCE',
+];
+
+function isLeaseRejectionForSchedule(
+  type: SupportedOutboxType,
+  code: ProblemCodeValue,
+): boolean {
+  return requiresEditContext(type) && SCHEDULE_LEASE_REJECTION_CODES.includes(code);
 }
 
 /**
@@ -274,8 +305,25 @@ async function applyResult(
       };
     }
     case 'REJECTED': {
-      const cascade = await rejectWithDependents(driver, command.commandId);
       const code = result.problem.code;
+
+      if (isProblemCode(code) && isLeaseRejectionForSchedule(command.type, code)) {
+        // Lease/fence отказ не применяет команду и не тратит idempotency:
+        // вернуть её в PENDING, чтобы после нового явного acquire она ушла
+        // с новым editContext и теми же сохранёнными байтами.
+        await markPending(driver, command.commandId);
+
+        return {
+          commandId: command.commandId,
+          type: command.type,
+          status: 'REJECTED',
+          duplicate: result.duplicate,
+          code,
+          cascaded: 0,
+        };
+      }
+
+      const cascade = await rejectWithDependents(driver, command.commandId);
 
       return {
         commandId: command.commandId,
@@ -308,7 +356,21 @@ export async function runPush(ports: PushPorts): Promise<PushRunResult> {
   const baseDelayMs = ports.baseDelayMs ?? HTTP_BASE_DELAY_MS;
 
   const batch = await nextBatch(driver);
-  const selected = firstCommandPerBranch(batch.commands);
+  const contextByNote = new Map<string, EditContext>();
+  const selected = firstCommandPerBranch(batch.commands).filter((command) => {
+    if (!requiresEditContext(command.type)) return true;
+
+    const context = ports.getEditContext?.(command.entityId);
+
+    if (context === undefined) {
+      // Без подтверждённого права schedule-команда не уходит и не считается
+      // сохранённой (E11-S5, AC3). Она остаётся PENDING до нового acquire.
+      return false;
+    }
+
+    contextByNote.set(command.entityId, context);
+    return true;
+  });
 
   if (selected.length === 0) {
     return { outcome: 'empty' };
@@ -334,6 +396,7 @@ export async function runPush(ports: PushPorts): Promise<PushRunResult> {
   // ничего не сериализует и не разбирает обратно (AD-29).
   const payloads = commands.map((command) => command.payloadJson);
   const commandIds = commands.map((command) => command.commandId);
+  const editContexts = Array.from(contextByNote.values());
 
   const epochChanged = (): boolean =>
     ports.getEpoch !== undefined && ports.getEpoch() !== epoch;
@@ -351,7 +414,10 @@ export async function runPush(ports: PushPorts): Promise<PushRunResult> {
     attempts += 1;
 
     try {
-      response = await client.pushSyncCommands({ payloads });
+      response = await client.pushSyncCommands({
+        payloads,
+        ...(editContexts.length === 0 ? {} : { editContexts }),
+      });
     } catch (error) {
       // Не наш отказ — программная ошибка: не глотаем и не превращаем в «сеть».
       if (!(error instanceof ApiError)) {

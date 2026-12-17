@@ -1,0 +1,35 @@
+﻿E11-S3 gates evidence (no content, tokens or payloads)
+
+date: 2026-12-16
+story: E11-S3
+status: review (local implementation complete; device/emulator check and commit pending)
+
+commands:
+- npx tsc --noEmit => exit 0
+- npx oxlint => 0 warnings, 0 errors
+- npx steiger ./src => No problems found
+- npx vitest run => 271 test files passed, 3781 tests passed
+- npm run ci => exit 0
+
+implemented:
+- API observe GET /v2/notes/{id}/lease and renew POST /v2/notes/{id}/lease/renew with strict parsing.
+- new pure editLeaseController: acquire/race, heartbeat at EDIT_LEASE_HEARTBEAT_INTERVAL_MS (10s from config),
+  renew with same editSessionId/fence and new requestId per attempt, bounded retry with same requestId and
+  jitter backoff for network/429/503 only, typed LEASE_* loss stops input and heartbeat without retry,
+  release/finish idempotent, dispose best-effort release, network loss, auth revoke, technical read-only.
+- observation (GET lease on open, LEASE_STATE frame) updates model without re-entry; FREE clears busy reason,
+  BUSY shows holder reason; observation never grants input; savedRevision updated.
+- LEASE_STATE without own grant / foreign fence / FREE ends editing with typed reason, with stale-fence
+  distinguished; lost lease reasons allow a later explicit Edit (availability driven by observation).
+- noteSession integration: controller state mirrored into NoteSessionView.edit; onLeaseState wired;
+  connection loss and session downgrade stop online editing (SERVICE_UNAVAILABLE); NOTE_DELETED and
+  ACCESS_REVOKED stop rights; non-fatal typed lease ERROR frames handled without mapping to network error.
+- realtime harness records LEASE_STATE/SAVE_RESULT/SAVED_UPDATE; engine tests confirm delivery and that
+  non-fatal lease ERROR keeps the socket open.
+- no lease operation uses outbox/awareness; controller has no SQLite/network imports; DEGRADED performs no
+  acquire; no new copy keys/testIDs needed (S2 presentation reused, lost shown as typed refusal).
+
+notes:
+- After S3 the save batch (S4) is not implemented yet: local tail is still not published. Offline draft is S7.
+- Contract backend publication commit remains pending (external).
+- Final CI green; no commits/pushes/deploy; backend and forbidden artifacts unchanged.

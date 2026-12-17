@@ -93,6 +93,7 @@ import {
   deleteAbsorbedInTransaction,
   deleteAckedInTransaction,
   listPending,
+  listPublishedPending,
   markAckedInTransaction,
   writeDeleteSetRowInTransaction,
 } from '../tail/tailRepository';
@@ -233,6 +234,13 @@ export interface CompactWithDurableStateVectorInput {
   readonly generation: number;
   /** Payload кадра `DURABLE_STATE_VECTOR`: байты `Y.encodeStateVector(serverDoc)`. */
   readonly durableStateVector: Uint8Array;
+  /**
+   * `true` — покрытие считается только по опубликованным строкам
+   * (`published = 1`). Нужно `SAVE_RESULT`: durable state vector подтверждает
+   * сохранённый префикс, а более поздний локальный хвост в него не входит.
+   * По умолчанию `false` — прежнее поведение по всему pending tail.
+   */
+  readonly publishedOnly?: boolean;
   /** «Сейчас» для `last_used_at` и порога LRU; по умолчанию `Date.now()`. */
   readonly now?: number;
 }
@@ -455,8 +463,12 @@ export async function compactWithDurableStateVector(
   }
 
   // AC2: момент получения DV. Ниже покрытие определяется только этим снимком,
-  // поэтому всё, что вставится позже, останется непокрытым.
-  const coverage = computeCoverage(await listPending(db.driver, scope));
+  // поэтому всё, что вставится позже, останется непокрытым. Для SAVE_RESULT
+  // доказательство относится только к уже опубликованному префиксу.
+  const pendingRows = input.publishedOnly === true
+    ? await listPublishedPending(db.driver, scope)
+    : await listPending(db.driver, scope);
+  const coverage = computeCoverage(pendingRows);
 
   // Быстрый путь для повторного/устаревшего DV: граница уже не ниже покрытия.
   // Проверка до транзакции — не ради экономии чтения, а ради блокировки: каждый

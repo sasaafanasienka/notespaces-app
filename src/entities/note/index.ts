@@ -149,6 +149,7 @@ export type { NoteProjection } from './model/types';
  */
 export { useOpenNote } from './model/useOpenNote';
 export type { OpenNoteAuth, OpenNoteResult, UseOpenNoteOptions } from './model/useOpenNote';
+export { useNoteEditContext } from './model/useNoteEditContext';
 /*
  * Мост WebView (E4-S2). Публичный API отдаёт странице ровно две вещи: строку
  * ассета редактора и порт моста. Ни конверта, ни base64, ни `Y.Doc` наружу нет:
@@ -167,6 +168,63 @@ export type {
  * а полоска read-only решается по этой причине.
  */
 export type { NoteEditabilityReason } from '@/shared/lib/content';
+export {
+  EDIT_MODES,
+  EDIT_REASONS,
+  INITIAL_EDIT_SESSION_STATE,
+  SAVE_STATUSES,
+  SAVE_STATUS_TEST_IDS,
+  applyLeaseFree,
+  applyLeaseGrant,
+  applyLeaseObservation,
+  applySaveStatus,
+  applySavedRevision,
+  busyReason,
+  canEdit,
+  canInput,
+  canPublish,
+  createEditSessionState,
+  describeEditSessionPresentation,
+  describeSaveStatus,
+  editAction,
+  enterOfflineDraft,
+  finishEditing,
+  leaseLost,
+  markTechnicalReadOnly,
+  needsCopy,
+  refuseEdit,
+  requestEdit,
+  setOwnUserId,
+  setTechnicalReadOnly,
+} from './model/editSessionState';
+export type {
+  BusyReason,
+  EditAction,
+  EditActionCopyKey,
+  EditActionTestId,
+  EditGrant,
+  EditLeaseHolder,
+  EditMode,
+  EditReason,
+  EditSessionPresentation,
+  EditSessionState,
+  LeaseGrantInput,
+  LeaseObservationInput,
+  LeaseObservationView,
+  SaveStatus,
+  SaveStatusPresentation,
+} from './model/editSessionState';
+export {
+  createEditLeaseController,
+  DEFAULT_EDIT_LEASE_TIMERS,
+} from './model/editLeaseController';
+export type {
+  EditLeaseController,
+  EditLeaseControllerOptions,
+  EditLeaseGrantOutcome,
+  EditLeaseObserveOutcome,
+  EditLeaseTimers,
+} from './model/editLeaseController';
 export { createNoteSession, INITIAL_NOTE_SESSION_VIEW } from './model/noteSession';
 export type {
   NoteChecklistMutationResult,

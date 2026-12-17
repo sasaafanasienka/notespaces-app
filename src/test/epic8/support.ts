@@ -459,6 +459,12 @@ export async function openEpic8Scenario(): Promise<Epic8Scenario> {
     driver: db.driver,
     client: a.client,
     getEpoch: () => 1,
+    // E11-S5: schedule-команды в сценарии идут от активного редактора.
+    getEditContext: (noteId) => ({
+      noteId,
+      editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+      fence: 1,
+    }),
     random: () => 0.5,
     baseDelayMs: 500,
     sleep: async () => undefined,

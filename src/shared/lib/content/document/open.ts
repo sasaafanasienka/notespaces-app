@@ -30,7 +30,7 @@ import { openAppDatabase, type Db } from '../../storage';
 import { carriesOnlyDeleteSet } from '../compaction/durableStateVector';
 import { ensureNonReservedClientId } from '../bridge/clientId';
 import { readSnapshot } from '../snapshot/snapshotRepository';
-import { readTail } from '../tail/tailRepository';
+import { readSavedTail, readTail } from '../tail/tailRepository';
 import {
   DOCUMENT_SCHEMA_VERSION,
   META_ROOT,
@@ -44,6 +44,12 @@ export interface OpenNoteDocumentInput {
   readonly generation: number;
   /** `notes.type` — от него зависит материализуемый корень контента. */
   readonly noteType: string;
+  /**
+   * `false` — открыть только сохранённую версию (`published = 1`), без
+   * локального неопубликованного хвоста и черновика (E11-S7, view-first).
+   * По умолчанию `true` — прежнее открытие локального документа целиком.
+   */
+  readonly includeUnpublished?: boolean;
 }
 
 /** Зависимости открытия: тесту нужна только подмена базы. */
@@ -78,10 +84,12 @@ export async function openNoteDocument(
   const openDatabase = options.openDatabase ?? openAppDatabase;
   const db = await openDatabase();
   const snapshot = await readSnapshot(db.driver, input.noteId, input.generation);
-  const tail = (await readTail(db.driver, {
-    noteId: input.noteId,
-    generation: input.generation,
-  })).filter((row) => !row.quarantined);
+  const scope = { noteId: input.noteId, generation: input.generation };
+  const tail = (
+    await (input.includeUnpublished === false
+      ? readSavedTail(db.driver, scope)
+      : readTail(db.driver, scope))
+  ).filter((row) => !row.quarantined);
 
   const doc = new Y.Doc();
   let appliedSeq = snapshot?.appliedSeq ?? 0;

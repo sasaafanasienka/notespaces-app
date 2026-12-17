@@ -151,6 +151,10 @@ export class FakeSyncServer {
             this.send(socket, encodePong(decoded.payload));
           }
           break;
+        case 'SAVE':
+          // 2.0.0 write path: the test server accepts the frame and the test
+          // (or harness) supplies SAVE_RESULT/SAVED_UPDATE explicitly.
+          break;
         default:
           // DURABLE_STATE_VECTOR и ERROR клиент присылать не имеет права; кодек
           // отвергает их направлением, но switch обязан быть полным.

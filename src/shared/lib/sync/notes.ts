@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Жизненный цикл заметки на клиенте: создание, удаление, восстановление и
  * черновик из outbox (E6-S8; AD-19, AD-24, AD-28, AD-46, AD-54, AD-55).
  *
@@ -40,6 +40,7 @@ import {
   buildOutboxCommand,
   enqueueCommand,
   insertCommandInTransaction,
+  insertCommand,
   listByEntity,
   listByStates,
   OUTBOX_STATE,
@@ -69,6 +70,9 @@ const DRAFT_STATES: readonly OutboxState[] = [
   OUTBOX_STATE.applied,
   OUTBOX_STATE.parked,
   OUTBOX_STATE.rejected,
+  // E11-S7: старая офлайн-созданная заметка 1.1.0 остаётся локальным
+  // черновиком; продолжение идёт через новый `CREATE_NOTE` и барьер S6.
+  OUTBOX_STATE.legacyUnsent,
 ];
 
 /**
@@ -362,16 +366,25 @@ export async function listDrafts(
 
   // Черновик исчезает ровно тогда, когда `NOTE_UPSERT` создал строку проекции
   // (AC1, AC2): это и есть дедупликация по id, без второго источника истины.
-  const confirmed = await driver.getAll<{ id: string }>(
-    `SELECT id FROM notes WHERE id IN (${candidates.map(() => '?').join(', ')})`,
+  const confirmed = await driver.getAll<{ id: string; lifecycle: string }>(
+    `SELECT id, lifecycle FROM notes WHERE id IN (${candidates.map(() => '?').join(', ')})`,
     candidates.map(({ payload }) => payload.noteId),
   );
-  const confirmedIds = new Set(confirmed.map((row) => row.id));
+  // E11-S6: `CREATING` ещё скрыт от других и для создателя остаётся его
+  // черновиком до первой сохранённой версии; `READY`/`TOMBSTONED` уже не черновик.
+  const confirmedIds = new Set(
+    confirmed.filter((row) => row.lifecycle !== 'CREATING').map((row) => row.id),
+  );
 
   const drafts: NoteDraft[] = [];
+  const seenDrafts = new Set<string>();
 
   for (const { payload } of candidates) {
     if (confirmedIds.has(payload.noteId)) continue;
+    // Старая команда 1.1.0 и новый `CREATE_NOTE` продолжения живут рядом:
+    // черновик показывается один раз на заметку.
+    if (seenDrafts.has(payload.noteId)) continue;
+    seenDrafts.add(payload.noteId);
 
     const meta = await readNoteSnapshotMeta(
       driver,
@@ -499,9 +512,12 @@ export async function readDraftNote(
   driver: SqlDriver,
   noteId: string,
 ): Promise<DraftNoteView | null> {
-  const rows = await driver.getAll<{ id: string }>('SELECT id FROM notes WHERE id = ?', [noteId]);
+  const rows = await driver.getAll<{ id: string; lifecycle: string }>(
+    'SELECT id, lifecycle FROM notes WHERE id = ?',
+    [noteId],
+  );
 
-  if (rows.length > 0) {
+  if (rows.length > 0 && rows[0]?.lifecycle !== 'CREATING') {
     return null;
   }
 
@@ -523,6 +539,60 @@ export async function readDraftNote(
     generation: CREATED_NOTE_GENERATION,
     draft: true,
   };
+}
+
+/**
+ * Продолжение локального черновика новой заметки из 1.1.0 (E11-S7, AC4).
+ *
+ * Старая команда `CREATE_NOTE` остаётся durable в терминальном
+ * `LEGACY_UNSENT`. Явное продолжение пользователем создаёт новый обычный
+ * `CREATE_NOTE` с тем же id/workspace/типом: заметка проходит барьер первой
+ * версии S6, а старые данные не отправляются как v2-запись. Идемпотентно: если
+ * активная команда уже есть, вторая не создаётся.
+ */
+export async function continueLegacyDraftNote(
+  driver: SqlDriver,
+  noteId: string,
+): Promise<boolean> {
+  const commands = await listByEntity(driver, noteId);
+  const legacy = commands.find(
+    (command) =>
+      command.type === 'CREATE_NOTE' && command.state === OUTBOX_STATE.legacyUnsent,
+  );
+
+  if (legacy === undefined) return false;
+
+  const hasActive = commands.some(
+    (command) =>
+      command.type === 'CREATE_NOTE' &&
+      (command.state === OUTBOX_STATE.pending ||
+        command.state === OUTBOX_STATE.inFlight ||
+        command.state === OUTBOX_STATE.applied),
+  );
+
+  if (hasActive) return false;
+
+  const payload = parseCreatePayload(legacy.payloadJson);
+
+  if (payload === null) return false;
+
+  const row = buildOutboxCommand(
+    {
+      type: 'CREATE_NOTE',
+      workspaceId: payload.workspaceId,
+      note: {
+        id: payload.noteId,
+        type: payload.noteType === 'CHECKLIST' ? 'CHECKLIST' : 'TEXT',
+        contentSchemaVersion: 1,
+      },
+    },
+    createUlid(),
+  );
+
+  await insertCommand(driver, row);
+  notifyLocalCommit('outbox');
+
+  return true;
 }
 
 /**
@@ -552,7 +622,7 @@ export async function purgeNoteInTransaction(
 }
 
 /** Вид типизированного ответа на команду заметки (AC4). */
-export type NoteCommandFailureKind = 'conflict' | 'gone' | 'unsupported';
+export type NoteCommandFailureKind = 'conflict' | 'gone' | 'busy' | 'unsupported';
 
 /**
  * Читает `409`/`410` из кода проблемы (AC4; AD-38).
@@ -564,6 +634,9 @@ export type NoteCommandFailureKind = 'conflict' | 'gone' | 'unsupported';
 export function classifyNoteCommandFailure(code: string | null): NoteCommandFailureKind {
   if (code === 'CONFLICT' || code === 'METADATA_CONFLICT') return 'conflict';
   if (code === 'GONE') return 'gone';
+  // E11-S6: удаление заметки с активным lease — терминальный типизированный
+  // отказ, а не общая ошибка и не успех.
+  if (code === 'NOTE_BUSY') return 'busy';
 
   return 'unsupported';
 }

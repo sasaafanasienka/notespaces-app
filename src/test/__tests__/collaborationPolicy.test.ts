@@ -1,31 +1,30 @@
 /**
- * Страж политики перестановки и одного пути записи (E10-S3, AC5; AD-4, AD-38,
- * AD-43, AD-49, AD-50).
+ * Страж снятия peer/awareness-политики (E11-S8; AD-30, AD-33, AD-50, AD-57).
  *
- * Зачем статический страж. Правило «перестановка идёт одной дверью и гейтится
- * политикой» нарушается не исключением, а тихой привычкой: «переставлю прямо
- * здесь, кнопка же есть» или «проверю клиентов ещё раз в разметке, на всякий
- * случай». Рендерера в стеке нет, поэтому граница проверяется сканом исходников —
- * так же, как `checklistBoundary` (E9-S2) и `checklistAuthorityBoundary` (E9-S3).
+ * Заменяет E10-страж политики перестановки. После S8 число клиентов и awareness
+ * не являются ни правом, ни запретом: продуктовый код не содержит peer-guard и
+ * не читает присутствие; awareness остаётся только протоколом/кодеком.
  *
- * Что доказывается:
+ * Здесь доказывается статически (рендерера в стеке нет):
+ * - `moveItem` по-прежнему зовётся только из единственного построителя, а
+ *   `reorderChecklistItem` — единственная дверь перестановки; общего
+ *   `applyChecklistMutation`-обхода нет;
+ * - в продукте нет `resolveReorderPolicy`/`REORDER_BLOCKED_PEER`/`peerCount`/
+ *   `checklistPeers`/`getAwareness`/`subscribeAwareness`;
+ * - файла `content/checklist/policy.ts` и продуктового `realtime/awareness.ts` нет;
+ * - структурная проверка входящего документа и коллизия как защита данных остаются
+ *   (коллизия снимается чистым апдейтом/закрытием, не presence-сигналом);
+ * - UI присутствия нет; изменённые файлы не логируют контент.
  *
- * - `moveItem` вызывается только из единственного построителя перестановки,
- *   который передаётся в дверь записи; в `entities`/`features`/`pages` прямого
- *   вызова нет;
- * - `moveChecklistItemMutation` упоминается только в построителе и в порту
- *   перестановки — то есть второго места, откуда её можно позвать, нет;
- * - `applyChecklistMutation` перестановку не принимает: общий порт правок остался
- *   прежним, а политику нельзя обойти, передав мутацию «как обычную»;
- * - `REORDER_BLOCKED_PEER` рождается только в политике и в двери;
- * - выше `entities` нет снимка движка (`getAwareness`): число клиентов приходит
- *   пропсом; `checklistPeers` упоминается ровно в одном месте — на странице, как
- *   передача факта из снимка сессии;
- * - UI присутствия нет: ни `note-presence-*`, ни «кто здесь», ни аватаров;
- * - изменённые файлы не логируют контент (AD-39).
+ * Переписанные/удалённые ожидания E10 (причина — решение Epic 11):
+ * - проверки «код отказа рождается только в политике и двери» удалены вместе с
+ *   политикой; вместо них — запрет самих токенов;
+ * - проверки `peerCount`/`checklistPeers` как входов доступности заменены на их
+ *   отсутствие в продукте;
+ * - `policy.test.ts` удалён (проверял удалённую политику).
  */
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -44,6 +43,7 @@ const SRC = join(PROJECT_ROOT, 'src');
 const CHECKLIST = join(SRC, 'shared', 'lib', 'content', 'checklist');
 const POLICY = join(CHECKLIST, 'policy.ts');
 const EDIT = join(CHECKLIST, 'edit.ts');
+const REALTIME_AWARENESS = join(SRC, 'shared', 'lib', 'realtime', 'awareness.ts');
 const NOTE_MODEL = join(SRC, 'entities', 'note', 'model');
 const SESSION = join(NOTE_MODEL, 'noteSession.ts');
 const MUTATIONS = join(NOTE_MODEL, 'checklistMutations.ts');
@@ -87,13 +87,7 @@ function projectPath(file: string): string {
   return relative(PROJECT_ROOT, file).replaceAll('\\', '/');
 }
 
-/**
- * Код без комментариев.
- *
- * Объяснения в шапках прямо говорят «здесь нет `moveItem`» и «политика не
- * импортирует yjs» — и это правда. Страж обязан мерить код, а не прозу: иначе он
- * либо запрещает объяснять границу, либо зелёный на файле, который её нарушает.
- */
+/** Код без комментариев: страж обязан мерить код, а не прозу. */
 function codeOf(source: string): string {
   return source
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -108,13 +102,6 @@ function filesWith(files: readonly string[], needle: string): string[] {
     .sort();
 }
 
-/**
- * Файлы, в коде которых срабатывает регулярное выражение.
- *
- * Границы слова обязательны: `removeItem(` и `removeChecklistItemMutation`
- * содержат `moveItem(` и `moveChecklistItemMutation` как подстроки, и страж на
- * подстроке находил бы удаление пункта вместо перестановки.
- */
 function matching(files: readonly string[], pattern: RegExp): string[] {
   return files
     .filter((file) => pattern.test(codeOf(read(file))))
@@ -125,18 +112,15 @@ function matching(files: readonly string[], pattern: RegExp): string[] {
 const MOVE_WRITER_CALL = /\bmoveItem\(\s*items\b/;
 const MOVE_MUTATION_NAME = /\bmoveChecklistItemMutation\b/;
 
-describe('один путь перестановки (AC5; AD-4, AD-43)', () => {
-  it('`moveItem` зовётся только из построителя, который идёт в дверь записи', () => {
-    // `write.ts` — определение, `checklistMutations.ts` — единственный построитель.
-    // Мутация исполняется дверью на клоне документа, поэтому прямой вызов из
-    // `entities`/`features`/`pages` означал бы второй путь записи.
+describe('один путь перестановки (AD-4, AD-43; E11-S8)', () => {
+  it('`moveItem` зовётся только из построителя и определения писателя', () => {
     expect(matching(sources(SRC), MOVE_WRITER_CALL)).toEqual([
       'src/entities/note/model/checklistMutations.ts',
       'src/shared/lib/content/checklist/write.ts',
     ]);
   });
 
-  it('`moveChecklistItemMutation` упоминается только в построителе и в порту', () => {
+  it('`moveChecklistItemMutation` упоминается только в построителе и порту', () => {
     expect(matching(sources(SRC), MOVE_MUTATION_NAME)).toEqual([
       'src/entities/note/model/checklistMutations.ts',
       'src/entities/note/model/noteSession.ts',
@@ -146,13 +130,11 @@ describe('один путь перестановки (AC5; AD-4, AD-43)', () => 
   it('общий порт правок перестановку не принимает', () => {
     const session = codeOf(read(SESSION));
 
-    // Подпись порта прежняя: только мутация. Второго параметра (политики) нет.
     expect(session).toContain('applyChecklistMutation(mutation: ChecklistMutation)');
-    // Порт перестановки — отдельный метод с двумя аргументами.
     expect(session).toContain('reorderChecklistItem(itemId: string, toIndex: number)');
   });
 
-  it('срез и хук не зовут построитель перестановки напрямую', () => {
+  it('срез, хук и страница не зовут построитель перестановки напрямую', () => {
     for (const file of [USE_EDITOR, ACTION_STATE, PAGE]) {
       const code = codeOf(read(file));
 
@@ -162,106 +144,67 @@ describe('один путь перестановки (AC5; AD-4, AD-43)', () => 
   });
 });
 
-describe('политика варианта A — одна функция (AC1, AC3; AD-38, AD-43)', () => {
-  it('код отказа рождается только в политике и в двери', () => {
-    expect(filesWith(sources(SRC), 'REORDER_BLOCKED_PEER')).toEqual([
-      'src/shared/lib/content/checklist/edit.ts',
-      'src/shared/lib/content/checklist/policy.ts',
-    ]);
+describe('peer/awareness-политика снята из продукта (E11-S8, AC1/AC2)', () => {
+  const product = sources(SRC);
+
+  it('файлов политики перестановки и продуктового awareness больше нет', () => {
+    expect(existsSync(POLICY)).toBe(false);
+    expect(existsSync(REALTIME_AWARENESS)).toBe(false);
   });
 
-  it('политика не импортирует движок, realtime и сущности', () => {
-    const code = codeOf(read(POLICY));
-
-    for (const forbidden of ["from 'yjs'", 'realtime', '@/entities', 'Y.Doc', 'applyUpdate']) {
-      expect(code, forbidden).not.toContain(forbidden);
+  it('в продукте нет токенов peer/awareness-политики', () => {
+    for (const forbidden of [
+      'resolveReorderPolicy',
+      'REORDER_BLOCKED_PEER',
+      'peerCount',
+      'checklistPeers',
+      'getAwareness',
+      'subscribeAwareness',
+    ]) {
+      expect(filesWith(product, forbidden), forbidden).toEqual([]);
     }
   });
 
-  it('дверь проверяет политику до мутации', () => {
-    const code = codeOf(read(EDIT));
-    const policyAt = code.indexOf('resolveReorderPolicy(');
-    const applyAt = code.indexOf('Y.applyUpdate(input.doc');
+  it('дверь записи не принимает peer-политику и не зависит от числа клиентов', () => {
+    const edit = codeOf(read(EDIT));
 
-    expect(policyAt).toBeGreaterThan(-1);
-    expect(applyAt).toBeGreaterThan(-1);
-    // Политика стоит раньше применения апдейта: отказ не меняет документ.
-    expect(policyAt).toBeLessThan(applyAt);
-  });
-});
-
-describe('модель и экран: число клиентов — пропс, а не снимок движка (AC2; AD-50)', () => {
-  it('выше `entities` нет `getAwareness`', () => {
-    const above = [
-      ...sources(join(SRC, 'pages')),
-      ...sources(join(SRC, 'widgets')),
-      ...sources(join(SRC, 'features')),
-    ];
-
-    expect(filesWith(above, 'getAwareness')).toEqual([]);
+    expect(edit).not.toContain('reorder');
+    expect(edit).not.toContain('peerCount');
+    expect(edit).toContain('readDocumentShape');
   });
 
-  it('`checklistPeers` упоминается выше `entities` ровно один раз — передачей пропса', () => {
-    const above = [
-      ...sources(join(SRC, 'pages')),
-      ...sources(join(SRC, 'widgets')),
-      ...sources(join(SRC, 'features')),
-    ];
-    const mentions = above.filter((file) => codeOf(read(file)).includes('checklistPeers'));
+  it('модель перестановки решает режим/схема/коллизия, а не presence', () => {
+    const state = codeOf(read(EDITOR_STATE));
 
-    expect(mentions.map(projectPath)).toEqual(['src/pages/note-view/ui/NoteViewPage.tsx']);
-    expect(codeOf(read(PAGE))).toContain('peerCount: note.checklistPeers');
-  });
-
-  it('модель решает доступность перестановки, а не разметка', () => {
-    expect(codeOf(read(EDITOR_STATE))).toContain('canReorder');
-    // E10-S4: доступность строки теперь умножается и на отсутствие коллизии,
-    // поэтому выражение читает локальное `editable` (схема ∧ нет коллизии), а не
-    // `editability.editable` напрямую. Ожидание переписано вместе с кодом.
-    expect(codeOf(read(EDITOR_STATE))).toContain('canMoveUp: editable && noPeers');
+    expect(state).toContain('canReorder');
+    expect(state).toContain('canMoveUp: editable && position > 0');
+    expect(state).not.toContain('noPeers');
     expect(codeOf(read(ACTION_STATE))).toContain('editor.canReorder');
-  });
-
-  it('страница не содержит литерала причины', () => {
-    const code = codeOf(read(PAGE));
-
-    expect(code).toContain('checklistReorderReason');
-    expect(code).not.toContain('другой участник');
+    // Страница не содержит литерала причины присутствия/политики.
+    expect(codeOf(read(PAGE))).not.toContain('checklistReorderReason');
   });
 });
 
-/*
- * Коллизия входящего апдейта (E10-S4, AC4, AC5; AD-39, AD-43, AD-44).
- *
- * Страж тот же по природе: правило «причина показывается существующей полосой,
- * `testID` объявлен в словаре, поле эфемерно» нарушается не исключением, а тихой
- * привычкой — «впишу строку прямо в разметку» или «сохраню код в базу, чтобы не
- * терять». Рендерера нет, поэтому проверяется разметка, а хранилище — сканом.
- */
-describe('коллизия входящего апдейта: словарь, поле и границы (E10-S4, AC4, AC5)', () => {
-  it('`testID` полосы объявлен в словаре страницы, а не литералом в разметке', () => {
+describe('структурная проверка и коллизия как защита данных (AD-43; E11-S8)', () => {
+  it('`testID` полосы коллизии объявлен в словаре, а не литералом в разметке', () => {
     const code = codeOf(read(PAGE));
 
-    // Ровно одно объявление — в словаре `CHECKLIST_ACTION_TEST_IDS`.
     expect(code.split("'note-view-checklist-collision'").length - 1).toBe(1);
     expect(code).toContain('collision: ');
-    // Разметка получает значение из словаря и текст из решения, а не литерал.
     expect(code).toContain('CHECKLIST_ACTION_TEST_IDS.collision');
     expect(code).toContain('view.checklistCollisionText');
-    expect(code).not.toContain('документе повторяется идентификатор');
   });
 
   it('поле коллизии эфемерно: в хранилище и миграциях его нет', () => {
-    expect(filesWith(sources(join(SRC, 'shared', 'lib', 'storage')), 'checklistCollision')).toEqual([]);
+    expect(
+      filesWith(sources(join(SRC, 'shared', 'lib', 'storage')), 'checklistCollision'),
+    ).toEqual([]);
     expect(
       filesWith(sources(join(SRC, 'shared', 'lib', 'storage')), 'checklistCollisionCode'),
     ).toEqual([]);
   });
 
   it('код причины на экране совпадает со словарём читателя (AD-38)', () => {
-    // Экран не импортирует `shared/lib` (AD-50), поэтому код продублирован
-    // литералом. Этот тест и есть связка: переименование кода в контентном слое
-    // обязано сломать его, а не тихо отправить пользователя в общий текст.
     expect(describeChecklistCollision(CHECKLIST_ERROR_CODES.duplicateItemId)).toBe(
       CHECKLIST_COLLISION_TEXTS.duplicate,
     );
@@ -278,7 +221,6 @@ describe('коллизия входящего апдейта: словарь, п
     const code = codeOf(read(INCOMING));
 
     expect(code).toContain('readChecklistItems');
-    // Отказ по форме стоит до первого `appendUpdate` и до `Y.applyUpdate`.
     const form = code.indexOf('readDocumentSchemaRefusal(');
     const append = code.indexOf('appendUpdate(db.driver');
     const apply = code.indexOf('Y.applyUpdate(input.doc');
@@ -288,12 +230,11 @@ describe('коллизия входящего апдейта: словарь, п
     expect(apply).toBeGreaterThan(-1);
     expect(form).toBeLessThan(append);
     expect(form).toBeLessThan(apply);
-    // Входящий путь не логирует контент (AD-39).
     expect(code).not.toContain('console.');
   });
 });
 
-describe('присутствие не появилось (R7: сходимость, а не присутствие)', () => {
+describe('присутствие не появилось и контент не логируется (AD-39, AD-57)', () => {
   it('в `src` нет `testID` и текстов присутствия', () => {
     const all = sources(SRC).map((file) => codeOf(read(file))).join('\n');
 
@@ -302,9 +243,8 @@ describe('присутствие не появилось (R7: сходимост
     }
   });
 
-  it('изменённые файлы не логируют контент и состояние (AD-39)', () => {
-    const changed = [
-      POLICY,
+  it('продуктовые файлы не логируют контент и состояние', () => {
+    for (const file of [
       EDIT,
       SESSION,
       MUTATIONS,
@@ -312,9 +252,7 @@ describe('присутствие не появилось (R7: сходимост
       USE_EDITOR,
       ACTION_STATE,
       PAGE,
-    ];
-
-    for (const file of changed) {
+    ]) {
       expect(codeOf(read(file)), projectPath(file)).not.toContain('console.');
     }
   });

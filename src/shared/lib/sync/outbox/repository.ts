@@ -98,8 +98,12 @@ ORDER BY rowid ASC
  * Терминальные состояния передаются параметрами, а не литералами в тексте: одно
  * место, где перечислены состояния, — `types.ts` (NFR5: второй литерал запрещён).
  */
+const terminalStatePlaceholders = TERMINAL_OUTBOX_STATES.map(() => '?').join(', ');
+
 const SELECT_UNFINISHED_SQL = `
-SELECT ${OUTBOX_COLUMNS} FROM outbox WHERE state NOT IN (?, ?, ?) ORDER BY rowid ASC
+SELECT ${OUTBOX_COLUMNS} FROM outbox
+WHERE state NOT IN (${terminalStatePlaceholders})
+ORDER BY rowid ASC
 `;
 
 const SELECT_IN_FLIGHT_SQL = `
@@ -165,7 +169,8 @@ SELECT entity_id, type, state, rowid FROM outbox WHERE command_id = ?
 function selectDependentsSql(typeCount: number): string {
   return `
 SELECT command_id FROM outbox
-WHERE entity_id = ? AND type IN (${placeholders(typeCount)}) AND state NOT IN (?, ?, ?) AND rowid > ?
+WHERE entity_id = ? AND type IN (${placeholders(typeCount)})
+  AND state NOT IN (${terminalStatePlaceholders}) AND rowid > ?
 ORDER BY rowid ASC
 `;
 }
@@ -174,7 +179,8 @@ ORDER BY rowid ASC
 function rejectDependentsSql(typeCount: number): string {
   return `
 UPDATE outbox SET state = ?
-WHERE entity_id = ? AND type IN (${placeholders(typeCount)}) AND state NOT IN (?, ?, ?) AND rowid > ?
+WHERE entity_id = ? AND type IN (${placeholders(typeCount)})
+  AND state NOT IN (${terminalStatePlaceholders}) AND rowid > ?
 `;
 }
 

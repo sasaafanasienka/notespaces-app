@@ -67,9 +67,21 @@ export type ChecklistEditorProps = {
   readonly renderRow: (row: ChecklistEditorRow, testID: string) => ReactNode;
   /** Действие «Добавить пункт»: рисуется и в пустом состоянии, и под списком. */
   readonly footer?: ReactNode;
+  /**
+   * Явный режим 2.0.0 (E11-S2): в просмотре контролов нет.
+   *
+   * Необязателен и по умолчанию `true` — поведение E9 для старых вызовов.
+   * `false` гарантирует отсутствие footer даже если композиция ошиблась.
+   */
+  readonly interactive?: boolean;
 };
 
-export function ChecklistEditor({ state, renderRow, footer }: ChecklistEditorProps) {
+export function ChecklistEditor({
+  state,
+  renderRow,
+  footer,
+  interactive = true,
+}: ChecklistEditorProps) {
   return (
     <Box gap="md" testID={CHECKLIST_EDITOR_TEST_IDS.editor}>
       {state.kind === 'refused' ? (
@@ -120,7 +132,7 @@ export function ChecklistEditor({ state, renderRow, footer }: ChecklistEditorPro
         чтения документ вне схемы, и кнопка, которая ничего не сделает, была бы
         ложью (AD-38, AD-43).
       */}
-      {state.kind === 'items' ? footer : null}
+      {state.kind === 'items' && interactive ? footer : null}
     </Box>
   );
 }

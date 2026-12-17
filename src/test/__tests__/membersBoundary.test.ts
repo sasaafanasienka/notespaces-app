@@ -283,7 +283,7 @@ describe('онлайн-контур и второй источник (AC7; AD-48
   });
 
   it('схема остаётся v8, и справочник имён добавлен в таблицы сессии', () => {
-    expect(LATEST_SCHEMA_VERSION).toBe(8);
+    expect(LATEST_SCHEMA_VERSION).toBe(10);
     expect(SESSION_SCOPED_TABLES).toEqual([
       'notes',
       'yjs_snapshot',
@@ -294,6 +294,8 @@ describe('онлайн-контур и второй источник (AC7; AD-48
       'schedules',
       'occurrences',
       'workspaces',
+      'note_saved_revisions',
+      'note_drafts',
     ]);
   });
 });

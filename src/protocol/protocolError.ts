@@ -26,16 +26,29 @@
 
 import { decodeUtf8 as decodeUint8Utf8, encodeUtf8 } from 'lib0/string';
 
-/** Десять кодов `components.schemas.ProtocolError.code` контракта 1.1.0. */
+/**
+ * Двадцать кодов `components.schemas.ProtocolError.code` контракта 2.0.0
+ * (`asyncapi.yaml`), в порядке контракта.
+ */
 export const PROTOCOL_ERROR_CODES = [
   'BAD_FRAME',
   'UNSUPPORTED_PROTOCOL',
+  'UPGRADE_REQUIRED',
   'SCHEMA_VERSION_UNSUPPORTED',
   'DOCUMENT_SCHEMA_INVALID',
   'UNAUTHORIZED',
   'ACCESS_REVOKED',
   'NOTE_DELETED',
   'NOTE_GENERATION_STALE',
+  'NOTE_NOT_READY',
+  'LEASE_BUSY',
+  'LEASE_NOT_HELD',
+  'LEASE_EXPIRED',
+  'LEASE_RELEASED',
+  'LEASE_STALE_FENCE',
+  'SAVED_REVISION_CONFLICT',
+  'IDEMPOTENCY_KEY_REUSED',
+  'WRITE_REQUIRES_SAVE',
   'MESSAGE_TOO_LARGE',
   'INTERNAL_ERROR',
 ] as const;

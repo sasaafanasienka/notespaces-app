@@ -30,6 +30,7 @@
 export {
   applyRejectedNoteCommands,
   classifyNoteCommandFailure,
+  continueLegacyDraftNote,
   createNote,
   CREATED_NOTE_GENERATION,
   CREATED_NOTE_TYPE,
@@ -48,6 +49,15 @@ export {
   type NoteDraft,
   type RestoreNoteInput,
 } from './notes';
+
+/*
+ * Копия локальной версии при конфликте (E11-S7, AD-58).
+ */
+export {
+  createDraftCopy,
+  type CreateDraftCopyInput,
+  type CreateDraftCopyResult,
+} from './draftCopy';
 
 /*
  * Команды расписания (E7-S3; AD-21, AD-29, AD-49). Наружу — постановка,
@@ -154,6 +164,14 @@ export {
   type WorkspaceErrorCode,
   type WorkspaceSource,
 } from './projection';
+
+export {
+  clearActiveEditContext,
+  getActiveEditContext,
+  resetActiveEditContexts,
+  setActiveEditContext,
+  subscribeActiveEditContexts,
+} from './editContexts';
 
 export {
   createPushRunner,

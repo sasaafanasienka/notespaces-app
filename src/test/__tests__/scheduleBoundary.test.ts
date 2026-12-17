@@ -352,3 +352,16 @@ describe('Steiger: исключение точечное (AC5)', () => {
     expect(config).toContain("'local/pages-no-shared-lib': 'error'");
   });
 });
+
+describe('E11-S5: расписание под правом и без завершения сессии', () => {
+  it('reads the active edit context and has no own Edit/session-finish action', () => {
+    const page = read(join(PAGE, 'ui', 'NoteSchedulePage.tsx'));
+    const viewModel = read(join(PAGE, 'model', 'scheduleScreenState.ts'));
+
+    expect(page).toContain('useNoteEditContext');
+    expect(page).toContain('sessionEditable');
+    expect(page).not.toContain('note-view-edit');
+    expect(page).not.toContain('finishEdit(');
+    expect(viewModel).toContain('sessionEditable');
+  });
+});

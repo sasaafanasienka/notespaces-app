@@ -17,6 +17,22 @@ export { PROTOCOL_LIMITS, type ProtocolLimitName } from '../../protocol/limits';
 export { REALTIME_SUBPROTOCOL, SUB_PROTOCOL } from '../../protocol/frames';
 
 /**
+ * Параметры edit lease из `sync-core.json` 2.0.0 (AD-56, NFR5).
+ *
+ * TTL начального grant — 30 с, cadence heartbeat/renew — 10 с. Это
+ * единственное место в `src`, где записаны эти числа; обработчик heartbeat
+ * импортирует константу, а не повторяет литерал. Авторитет времени — сервер:
+ * клиент не вычисляет истечение из собственных часов.
+ */
+export const EDIT_LEASE_TTL_SECONDS = 30;
+
+/** Период heartbeat/renew активной сессии редактирования, секунды. */
+export const EDIT_LEASE_HEARTBEAT_SECONDS = 10;
+
+/** Тот же период в миллисекундах для планировщика heartbeat. */
+export const EDIT_LEASE_HEARTBEAT_INTERVAL_MS = EDIT_LEASE_HEARTBEAT_SECONDS * 1000;
+
+/**
  * Длина одноразового тикета в символах (AD-6, `RealtimeTicket.ticket`).
  *
  * `minLength`/`maxLength` контракта — 43 и 43; тикет — не «примерно токен», а

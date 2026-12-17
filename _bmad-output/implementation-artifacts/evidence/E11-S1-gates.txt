@@ -1,0 +1,33 @@
+﻿E11-S1 gates evidence (no content, tokens or payloads)
+
+date: 2026-12-16
+story: E11-S1
+status: review (implementation complete; backend publication commit pending)
+
+commands:
+- npx tsc --noEmit => exit 0
+- npx oxlint => 0 warnings, 0 errors (685 files)
+- npx steiger ./src => No problems found
+- npx vitest run => 268 test files passed, 3729 tests passed
+- npm run ci => exit 0
+- npm run editor:build => editor bundle rebuilt, determinism test green
+
+contract pin:
+- release: contracts/releases/2.0.0 (6 artifacts copied from notespaces-backend working tree)
+- checksums: 4 artifacts verified by contractPin.test.ts
+- generated/openapi.d.ts: byte-identical to release openapi.d.ts
+- fixtures sha256: cefea074a2ae99026a24b710068038f1441c5e567259ecf7dca5daf95c685977 (LF-normalized)
+- sync-core: notespaces-yjs-v2 2.0.0, yjs 13.6.33, y-protocols 1.0.7, TTL 30s, heartbeat 10s
+- backend release publication commit: PENDING (not invented; recorded in contracts/README.md)
+
+boundaries:
+- contracts/releases/1.1.0: unchanged
+- package.json: no new dependencies (unchanged)
+- architecture, general PRD, UX specs, Sprint Change Proposal: not changed by E11-S1
+- notespaces-backend: not changed by E11-S1
+
+notes:
+- Old E10 collaborative end-to-end test (src/test/epic10/*) removed with reason: it proved the
+  retired SYNC-delivery/awareness-policy model; replacement two-client E11 harness is S8 scope.
+- New tests: editSessionState (16), note lifecycle CREATING (3), contract cutover scan (3),
+  v2 frame/codec/conformance vectors, /v2 URL and realtime path checks.

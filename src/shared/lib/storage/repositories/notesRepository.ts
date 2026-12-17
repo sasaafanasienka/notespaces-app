@@ -452,6 +452,7 @@ const PURGED_RAW_JSON = JSON.stringify({ lifecycle: 'PURGED' });
 /** Очистка контента заметки: снапшот и tail всех generation (AD-46). */
 const PURGE_SNAPSHOT_SQL = 'DELETE FROM yjs_snapshot WHERE note_id = ?';
 const PURGE_TAIL_SQL = 'DELETE FROM yjs_updates WHERE note_id = ?';
+const PURGE_SAVED_REVISIONS_SQL = 'DELETE FROM note_saved_revisions WHERE note_id = ?';
 
 /**
  * Оставляет от заметки идентификатор и флаг (E6-S8, AC5; AD-46).
@@ -482,6 +483,7 @@ export async function applyPurgeInTransaction(
 
   await tx.run(PURGE_SNAPSHOT_SQL, [noteId]);
   await tx.run(PURGE_TAIL_SQL, [noteId]);
+  await tx.run(PURGE_SAVED_REVISIONS_SQL, [noteId]);
   await tx.run('UPDATE notes SET lifecycle = ?, title = NULL, raw_json = ?, updated_at = ? WHERE id = ?', [
     'PURGED',
     PURGED_RAW_JSON,

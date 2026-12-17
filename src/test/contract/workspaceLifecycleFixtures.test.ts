@@ -675,6 +675,8 @@ describe('AD-32: ни одна локальная строка не меняет
         'schedules',
         'occurrences',
         'workspaces',
+        'note_saved_revisions',
+        'note_drafts',
       ]);
 
       expect(after).toEqual(before);

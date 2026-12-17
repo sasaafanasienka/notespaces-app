@@ -7,19 +7,19 @@
  * способами: сканом исходников (там, где правило нарушается тихой привычкой) и
  * поведением (там, где скан вакуумен).
  *
- * - **Awareness не персистится.** Ни таблицы, ни колонки, ни миграции, ни строки:
- *   в `src/shared/lib/storage` и в SQL нет слова `awareness`, а слово в продовом
- *   `src` живёт ровно в девяти файлах (протокол, realtime, сессия) — второго
- *   источника нет. Поведенчески: настоящий движок с настоящими awareness-кадрами
- *   не меняет счётчики всех восьми таблиц и не создаёт таблицу awareness.
- * - **Нет UI присутствия.** R7 — про сходимость, не про присутствие (спина
- *   `:515`): ни `note-presence-*`, ни аватаров, ни списка «кто здесь»; `cursor`
- *   встречается только как курсор пагинации, а не как курсор соавтора.
+ * - **Awareness не персистится и не является политикой (E11-S8).** Ни таблицы,
+ *   ни колонки, ни миграции, ни строки: в `src/shared/lib/storage` и в SQL нет
+ *   слова `awareness`. В продовом коде оно осталось только в протокольном кодеке
+ *   и в разборе кадра движка (AWARENESS — часть контракта, не право/UI).
+ *   Поведенчески: настоящий движок не пишет ничего в SQLite и не создаёт таблицу
+ *   awareness; кадр AWARENESS игнорируется продуктом.
+ * - **Нет UI присутствия и peer-политики.** Ни `note-presence-*`, ни аватаров,
+ *   ни списка «кто здесь»; `cursor` встречается только как курсор пагинации, а не
+ *   как курсор соавтора; `getAwareness`/`subscribeAwareness`/`checklistPeers`/
+ *   `resolveReorderPolicy`/`REORDER_BLOCKED_PEER`/`peerCount` в продукте нет.
  * - **Слои и стиль.** `pages`/`widgets` не импортируют `shared/lib`;
- *   `getAwareness` не поднимается выше `entities`; число клиентов — поле снимка
- *   (`checklistPeers`) и один пропс на странице; политика перестановки объявлена
- *   один раз; `heroui-native` и `StyleSheet.create` — только `shared/ui`, hex —
- *   только там же (AD-50, AD-52, AD-53).
+ *   `heroui-native` и `StyleSheet.create` — только `shared/ui`, hex — только там
+ *   же (AD-50, AD-52, AD-53).
  * - **Steiger не ослаблен.** `local/pages-no-shared-lib` объявлен ошибкой;
  *   `fsd/insignificant-slice` выключается только точечно, файлами.
  * - **Тесты эпика без сети и без рендерера.** `fetch`/`WebSocket` бросают (проверено
@@ -41,7 +41,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { encodeFrame } from '@/protocol/frames';
-import { createHarness, remoteAwarenessUpdate } from '@/shared/lib/realtime/__tests__/harness';
+import { createHarness } from '@/shared/lib/realtime/__tests__/harness';
 import { SESSION_SCOPED_TABLES } from '@/shared/lib/session/wipe';
 import { insertMany, type Db } from '@/shared/lib/storage';
 import { openTestDatabase } from '@/test/database';
@@ -137,23 +137,18 @@ function importsOf(source: string): string[] {
 }
 
 /**
- * Девять продовых файлов, где слово `awareness` законно.
+ * Пять продовых файлов, где слово `awareness` законно после E11-S8.
  *
- * Это протокол (`src/protocol/`), сигнал (`shared/lib/realtime`) и поле снимка
- * сессии (`entities/note/model/noteSession.ts`). Список закрыт намеренно: новый
- * файл со словом `awareness` означал бы второй источник присутствия — кэш,
- * колонку, «историю» — и обязан появиться в диффе стража, а не в тишине.
+ * Только протокол/кодек (`src/protocol/`) и разбор кадра движком. Список закрыт
+ * намеренно: новый файл со словом `awareness` означал бы возврат присутствия как
+ * политики/UI — и обязан появиться в диффе стража, а не в тишине.
  */
 const AWARENESS_FILES = [
-  'src/entities/note/model/noteSession.ts',
   'src/protocol/awareness.ts',
   'src/protocol/frames.ts',
-  'src/protocol/golden/vectors.ts',
   'src/protocol/index.ts',
   'src/protocol/limits.ts',
-  'src/shared/lib/realtime/awareness.ts',
   'src/shared/lib/realtime/engine.ts',
-  'src/shared/lib/realtime/index.ts',
 ];
 
 /** Продуктовый `src` без тестов — база почти каждого скана ниже. */
@@ -181,7 +176,7 @@ describe('E10: awareness не персистится (AC2; AD-33, AD-41)', () =>
     expect(matchingFiles(PRODUCT, sqlWithAwareness)).toEqual([]);
   });
 
-  it('живёт ровно в девяти продовых файлах — второго источника нет', () => {
+  it('живёт только в протокольном кодеке и разборе кадра движка — политики/UI нет', () => {
     // Анти-вакуум: обход обязан найти продуктовые файлы, иначе скан ничего не значит.
     expect(PRODUCT.length).toBeGreaterThan(150);
 
@@ -207,7 +202,7 @@ describe('E10: awareness не персистится (AC2; AD-33, AD-41)', () =>
         },
       ]);
 
-      expect(database.schemaVersion).toBe(8);
+      expect(database.schemaVersion).toBe(10);
 
       const before = await tableCounts(database);
 
@@ -217,20 +212,19 @@ describe('E10: awareness не персистится (AC2; AD-33, AD-41)', () =>
       const socket = harness.sockets[0];
       if (socket === undefined) throw new Error('harness: no socket has been created');
 
-      // Входящее присутствие чужого клиента и продление собственного: оба кадра
-      // проходят через настоящий движок, но не через контентный путь.
+      // Входящий AWARENESS-кадр проходит через настоящий движок/кодек, но продукт
+      // его не хранит и не использует; клиент больше не публикует присутствие.
       socket.receive(
         encodeFrame(
-          { frameType: 'AWARENESS', payload: remoteAwarenessUpdate(4242, {}) },
+          { frameType: 'AWARENESS', payload: new Uint8Array([1, 2, 3]) },
           { direction: 'server-to-client' },
         ),
       );
       await harness.flush();
-      expect(handle.getAwareness().size).toBe(1);
 
       harness.timers.runDelay(25_000);
       await harness.flush();
-      expect(harness.server.receivedAwareness.length).toBeGreaterThanOrEqual(2);
+      expect(harness.server.receivedAwareness).toHaveLength(0);
 
       const after = await tableCounts(database);
 
@@ -255,7 +249,7 @@ describe('E10: awareness не персистится (AC2; AD-33, AD-41)', () =>
     }
   });
 
-  it('держит схему v8 и те же девять таблиц положительно, а не отсутствием падений', () => {
+  it('держит актуальную схему и тот же набор таблиц положительно, а не отсутствием падений', () => {
     const migrations = productFiles(join(SOURCE_ROOT, 'shared', 'lib', 'storage', 'migrations'));
 
     // Десять файлов: `0001…0008` + `index.ts` + `migrate.ts`. Девятая таблица
@@ -269,6 +263,8 @@ describe('E10: awareness не персистится (AC2; AD-33, AD-41)', () =>
       'src/shared/lib/storage/migrations/0006_schedules.ts',
       'src/shared/lib/storage/migrations/0007_occurrences.ts',
       'src/shared/lib/storage/migrations/0008_workspaces.ts',
+      'src/shared/lib/storage/migrations/0009_saved_revisions.ts',
+      'src/shared/lib/storage/migrations/0010_offline_drafts.ts',
       'src/shared/lib/storage/migrations/index.ts',
       'src/shared/lib/storage/migrations/migrate.ts',
     ]);
@@ -283,13 +279,15 @@ describe('E10: awareness не персистится (AC2; AD-33, AD-41)', () =>
       'schedules',
       'occurrences',
       'workspaces',
+      'note_saved_revisions',
+      'note_drafts',
     ]);
 
     // Положительные проверки, на которые AC ссылается, стоят на месте и
     // действительно утверждают v8 и список таблиц (а не «не упало»).
     const infrastructure = read(join(SOURCE_ROOT, 'test', '__tests__', 'testInfrastructure.test.ts'));
 
-    expect(infrastructure).toContain('expect(db.schemaVersion).toBe(8)');
+    expect(infrastructure).toContain('expect(db.schemaVersion).toBe(10)');
     expect(infrastructure).toContain("SELECT name FROM sqlite_master WHERE type = 'table'");
     expect(read(join(SOURCE_ROOT, 'shared', 'lib', 'storage', 'migrations', '__tests__', 'migrations.test.ts')))
       .toContain('LATEST_SCHEMA_VERSION');
@@ -395,36 +393,19 @@ describe('E10: слои и один источник числа клиентов
     expect(matchingFiles(epicPath, /console\./)).toEqual([]);
   });
 
-  it('не пускает `getAwareness` выше `entities`', () => {
-    // Снимок движка читается ровно в двух файлах: сигнал публикует число клиентов
-    // (`engine.ts`), сессия кладёт его в снимок (`noteSession.ts`). Выше приходит
-    // число, а не карта состояний.
-    expect(matchingFiles(PRODUCT, /\bgetAwareness\b/)).toEqual([
-      'src/entities/note/model/noteSession.ts',
-      'src/shared/lib/realtime/engine.ts',
-    ]);
-
+  it('E11-S8: `getAwareness`/`subscribeAwareness`/`AwarenessSnapshot` удалены из продукта', () => {
     expect(
-      matchingFiles(
-        [
-          ...productFiles(join(SOURCE_ROOT, 'pages')),
-          ...productFiles(join(SOURCE_ROOT, 'widgets')),
-          ...productFiles(join(SOURCE_ROOT, 'features')),
-        ],
-        /\bgetAwareness\b|\bAwarenessSnapshot\b|\bsubscribeAwareness\b/,
-      ),
+      matchingFiles(PRODUCT, /\bgetAwareness\b|\bsubscribeAwareness\b|\bAwarenessSnapshot\b/),
     ).toEqual([]);
   });
 
-  it('объявляет `checklistPeers` в `entities` и передаёт одним пропсом', () => {
-    expect(matchingFiles(PRODUCT, /\bchecklistPeers\b/)).toEqual([
-      'src/entities/note/model/noteSession.ts',
-      'src/pages/note-view/ui/NoteViewPage.tsx',
-    ]);
+  it('E11-S8: `checklistPeers` и `peerCount` не являются входом доступности', () => {
+    expect(matchingFiles(PRODUCT, /\bchecklistPeers\b|\bpeerCount\b/)).toEqual([]);
 
     const page = codeOf(read(join(SOURCE_ROOT, 'pages', 'note-view', 'ui', 'NoteViewPage.tsx')));
 
-    expect(page).toContain('peerCount: note.checklistPeers');
+    expect(page).not.toContain('checklistPeers');
+    expect(page).not.toContain('peerCount');
   });
 
   it('объявляет `testID` полосы коллизии словарём, а не литералом в разметке', () => {
@@ -437,15 +418,9 @@ describe('E10: слои и один источник числа клиентов
     expect(page).toContain('view.checklistCollisionText');
   });
 
-  it('объявляет политику перестановки ровно один раз', () => {
-    expect(matchingFiles(PRODUCT, /function\s+resolveReorderPolicy\s*\(/)).toEqual([
-      'src/shared/lib/content/checklist/policy.ts',
-    ]);
-    // Код отказа рождается только в политике и в двери записи: третьего места нет.
-    expect(matchingFiles(PRODUCT, /REORDER_BLOCKED_PEER/)).toEqual([
-      'src/shared/lib/content/checklist/edit.ts',
-      'src/shared/lib/content/checklist/policy.ts',
-    ]);
+  it('E11-S8: политики перестановки по числу клиентов больше нет', () => {
+    expect(matchingFiles(PRODUCT, /resolveReorderPolicy/)).toEqual([]);
+    expect(matchingFiles(PRODUCT, /REORDER_BLOCKED_PEER/)).toEqual([]);
   });
 });
 

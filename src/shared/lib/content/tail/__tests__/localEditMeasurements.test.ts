@@ -261,10 +261,9 @@ describe('E4-S3 — стоимость правки: база, кадр и base6
     // Инварианты AC1/AC2/AC3, а не числа из головы.
     expect(rows).toHaveLength(EDITS);
     expect(rows.every((row) => !row.acked)).toBe(true);
-    expect(sendsBefore).toBe(EDITS);
-    // Каждый апдейт ушёл в сокет ровно один раз и целиком.
-    expect(sendBytes).toHaveLength(EDITS);
-    expect(sendBytes.every((bytes, index) => bytes === updateBytes[index])).toBe(true);
+    // Контракт 2.0.0: локальные правки durable и не публикуются SYNC-кадрами.
+    expect(sendsBefore).toBe(0);
+    expect(sendBytes).toHaveLength(0);
     // Мост не батчит: одна последовательность на транзакцию, конец — отдельным
     // сообщением, поэтому сообщений всегда «чанки + end».
     expect(bridgeMessages.every((count) => count >= 2)).toBe(true);
@@ -275,7 +274,7 @@ describe('E4-S3 — стоимость правки: база, кадр и base6
     // Отказ типизирован и ничего не записал.
     expect(rejectedCode).toBe('MESSAGE_TOO_LARGE');
     expect(rowsAfter).toHaveLength(EDITS);
-    expect(sends).toBe(EDITS);
+    expect(sends).toBe(0);
     expect(rejectedMs).toBeGreaterThanOrEqual(0);
     expect(median(commitMs)).toBeGreaterThanOrEqual(0);
     expect(fullEncode[0]).toBeGreaterThanOrEqual(0);

@@ -580,6 +580,7 @@ const ENTITY_SYNC_STATES: readonly OutboxState[] = [
   OUTBOX_STATE.inFlight,
   OUTBOX_STATE.parked,
   OUTBOX_STATE.rejected,
+  OUTBOX_STATE.legacyUnsent,
 ];
 
 /** Разбирает конфликт строки, не бросая: испорченный виден как причина отказа. */
@@ -633,7 +634,7 @@ export async function readEntitySyncStates(
     const bucket =
       row.state === OUTBOX_STATE.parked
         ? parked
-        : row.state === OUTBOX_STATE.rejected
+        : row.state === OUTBOX_STATE.rejected || row.state === OUTBOX_STATE.legacyUnsent
           ? rejected
           : pending;
 

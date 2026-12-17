@@ -175,6 +175,8 @@ export const COPY = {
     rowMenuA11y: 'Note actions',
     deletingNote: 'Deleting…',
     deleteFailed: 'Could not delete the note',
+    deleteBlockedByEditing:
+      'This note is being edited. It can be deleted after editing ends.',
     restoreNote: 'Restore',
     restoreFailed: 'Could not restore the note',
     purgeNote: 'Delete forever',
@@ -250,6 +252,20 @@ export const COPY = {
     loading: 'Opening the note…',
     openScheduleA11y: 'Open note schedule',
     emptyNote: 'Note is empty',
+    edit: 'Edit',
+    done: 'Done',
+    requestingEdit: 'Requesting edit access…',
+    busyBy: (who: string): string => `Edited by ${who}`,
+    busyAnotherDevice: 'Open on another device',
+    editUnavailableA11y: (reason: string): string => `Edit unavailable. ${reason}`,
+    raceLost: 'Someone else started editing this note. You are still viewing it.',
+    offlineDraft:
+      'No connection. Edits are saved on this device and sent later; another participant may start editing first.',
+    leaseLost:
+      'Someone else is editing this note. Your changes were saved in a separate copy.',
+    versionConflict:
+      'The note changed while you were away. Your changes were saved in a separate copy.',
+    openCopy: 'Open copy',
     unavailableTitle: 'Content not loaded',
     errorTitle: 'Could not load the note',
     loadContentFailed: 'Could not load note content',
@@ -278,6 +294,13 @@ export const COPY = {
       'Edit not applied: the document failed validation — read-only for now',
     documentLimit: (bytes: string, kib: number): string =>
       `Edit not applied: the document would exceed the ${bytes} byte limit (${kib} KiB)`,
+    save: {
+      saving: 'Saving…',
+      saved: 'Saved',
+      unsaved: 'Not saved',
+      draft: 'Draft on this device',
+      failed: 'Not saved — your changes are still on this device',
+    },
   },
 
   checklist: {
@@ -297,7 +320,6 @@ export const COPY = {
     notDone: 'Not done',
     overlay: 'This list is checked by day — open the note schedule',
     unsupported: 'The check mode is outside the contract — checking is unavailable',
-    peer: 'Another participant is in this note — reordering is unavailable',
     noSchedule: 'This note has no schedule — checks are stored in the document.',
     document: 'Note checks live in the document — they cannot be changed here.',
     unknownItem: 'The item was not found in the document — the check was not saved.',

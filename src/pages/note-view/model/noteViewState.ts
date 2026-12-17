@@ -31,6 +31,7 @@
  */
 
 import type {
+  EditAction,
   NoteEditabilityReason,
   NoteSessionDocumentLimit,
   NoteSessionPhase,
@@ -39,6 +40,49 @@ import type {
 } from '@/entities/note';
 import type { SessionState } from '@/entities/session';
 import { COPY } from '@/shared/config';
+
+/**
+ * Презентация режима, уже посчитанная чистой моделью entities/note
+ * (`describeEditSessionPresentation`). Страница не пересчитывает её сама.
+ */
+export interface NoteEditViewInput {
+  readonly action: EditAction | null;
+  readonly pendingText: string | null;
+  readonly busyText: string | null;
+  readonly raceLostText: string | null;
+  readonly refusalText: string | null;
+  /** Предупреждение явного офлайн-черновика (E11-S7, AC1). */
+  readonly offlineDraftText?: string | null;
+  /** Уведомление о копии при занятости/потере права (AC3). */
+  readonly leaseLostText?: string | null;
+  /** Уведомление о копии при расхождении версии (AC3). */
+  readonly versionConflictText?: string | null;
+  /** Действие «Open copy» для уведомления о копии. */
+  readonly openCopy?: {
+    readonly label: string;
+    readonly testId: string;
+  } | null;
+  readonly saveStatus?: {
+    readonly text: string;
+    readonly testId: string;
+    readonly tone: 'muted' | 'danger';
+  } | null;
+  readonly interactive: boolean;
+}
+
+const EMPTY_EDIT_VIEW: NoteEditViewInput = {
+  action: null,
+  pendingText: null,
+  busyText: null,
+  raceLostText: null,
+  refusalText: null,
+  offlineDraftText: null,
+  leaseLostText: null,
+  versionConflictText: null,
+  openCopy: null,
+  saveStatus: null,
+  interactive: false,
+};
 
 /**
  * Минимум скелетонов на первой загрузке (AC2).
@@ -167,6 +211,12 @@ export interface NoteViewInput {
    * литерал и не выдумывает второй текст. Читается только у вида `checklist`.
    */
   readonly checklistCollisionCode: string | null;
+  /**
+   * Презентация режима 2.0.0 (E11-S2; AD-56–AD-58).
+   *
+   * Необязательна для старых тестов: отсутствие — исходный просмотр.
+   */
+  readonly edit?: NoteEditViewInput;
 }
 
 /** Решение экрана: что рисовать и что из этого следует (AC2, AC3, AC5). */
@@ -220,6 +270,40 @@ export interface NoteView {
    * пустого экрана (E4-S3, AC5).
    */
   readonly showEmptyNote: boolean;
+  /**
+   * Действие режима в шапке: `Edit`/`Done`/pending или `null` в техническом
+   * read-only и вне открытого документа (E11-S2; UX-DR2).
+   */
+  readonly editAction: EditAction | null;
+  /** Статус ожидания права под шапкой; `null` — ожидания нет. */
+  readonly editPendingText: string | null;
+  /** Статус занятости под шапкой; `null` — занятости нет или показана гонка. */
+  readonly editBusyText: string | null;
+  /** Уведомление проигравшего гонку; `null` — гонки не было. */
+  readonly editRaceLostText: string | null;
+  /** Типизированный отказ acquire/иной причины, не маскируемый под busy. */
+  readonly editRefusalText: string | null;
+  /** Предупреждение явного офлайн-черновика (E11-S7, AC1). */
+  readonly offlineDraftText: string | null;
+  /** Уведомление о копии при занятости/потере права (E11-S7, AC3). */
+  readonly leaseLostText: string | null;
+  /** Уведомление о копии при расхождении версии (E11-S7, AC3). */
+  readonly versionConflictText: string | null;
+  /** Действие «Open copy»; `null` — уведомления о копии нет. */
+  readonly openCopy: {
+    readonly label: string;
+    readonly testId: string;
+  } | null;
+  /** Честный статус сохранения (S4); `null` — в просмотре не показывается. */
+  readonly editSaveStatus: {
+    readonly text: string;
+    readonly testId: string;
+    readonly tone: 'muted' | 'danger';
+  } | null;
+  /** Монтировать ли редактор `TEXT` (только режим `editing`). */
+  readonly showEditor: boolean;
+  /** Рендерить ли редакторские контролы чек-листа (только режим `editing`). */
+  readonly showChecklistControls: boolean;
 }
 
 /** Подписи причин «контент не загружен» (AC2, UX-DR2). */
@@ -310,6 +394,22 @@ export function resolveNoteView(input: NoteViewInput): NoteView {
   const connectionTestID =
     NOTE_CONNECTION_TEST_IDS[input.connection] ?? NOTE_CONNECTION_TEST_IDS.offline;
 
+  const editView = input.edit ?? EMPTY_EDIT_VIEW;
+  const editDerived = {
+    editAction: editView.action,
+    editPendingText: editView.pendingText,
+    editBusyText: editView.busyText,
+    editRaceLostText: editView.raceLostText,
+    editRefusalText: editView.refusalText,
+    offlineDraftText: editView.offlineDraftText ?? null,
+    leaseLostText: editView.leaseLostText ?? null,
+    versionConflictText: editView.versionConflictText ?? null,
+    openCopy: editView.openCopy ?? null,
+    editSaveStatus: editView.saveStatus ?? null,
+    showEditor: input.noteType !== 'CHECKLIST' && editView.interactive,
+    showChecklistControls: input.noteType === 'CHECKLIST' && editView.interactive,
+  } as const;
+
   const base = {
     connectionLabel,
     connectionTestID,
@@ -322,6 +422,18 @@ export function resolveNoteView(input: NoteViewInput): NoteView {
     readOnlyText: null,
     checklistCollisionText: null,
     showEmptyNote: false,
+    editAction: null,
+    editPendingText: null,
+    editBusyText: null,
+    editRaceLostText: null,
+    editRefusalText: null,
+    offlineDraftText: null,
+    leaseLostText: null,
+    versionConflictText: null,
+    openCopy: null,
+    editSaveStatus: null,
+    showEditor: false,
+    showChecklistControls: false,
   } as const;
 
   if (input.restoring) {
@@ -362,6 +474,7 @@ export function resolveNoteView(input: NoteViewInput): NoteView {
     if (input.noteType === 'CHECKLIST') {
       return {
         ...base,
+        ...editDerived,
         kind: 'checklist',
         // Заголовок показывает то же, что и раньше: пустой скрывается (AC3).
         // Правило заголовка чек-листа и его единственный писатель — S4.
@@ -389,6 +502,7 @@ export function resolveNoteView(input: NoteViewInput): NoteView {
 
     return {
       ...base,
+      ...editDerived,
       kind: 'content',
       showTitle: input.hasTitle,
       // Предел — полоска внутри уже открытого контента (E3H-S3, AC2): вид,
@@ -404,8 +518,8 @@ export function resolveNoteView(input: NoteViewInput): NoteView {
           ? describeUnavailableReason('SCHEMA_UNSUPPORTED')
           : null,
       // Пустое тело объясняется по-разному: в правке — пустым параграфом с
-      // курсором, в read-only — надписью (UX-DR4, UX-DR5; E4-S3, AC5).
-      showEmptyNote: !input.hasTitle && !input.hasBlocks && !input.editable,
+      // курсором, в просмотре/read-only — надписью (UX-DR4, UX-DR5; E4-S3, AC5).
+      showEmptyNote: !input.hasTitle && !input.hasBlocks && !editDerived.showEditor,
     };
   }
 

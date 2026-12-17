@@ -559,3 +559,18 @@ describe('resolveNoteTypeChipTone (CAP-3, «Чипы»)', () => {
     expect(resolveNoteTypeChipTone('UNSUPPORTED')).toBe('neutral');
   });
 });
+
+describe('E11-S6: NOTE_BUSY в строке списка', () => {
+  it('shows the delete-blocked copy with the note-delete-blocked testID', () => {
+    const notice = formatNoteSyncNotice({
+      kind: 'unsaved',
+      code: 'NOTE_BUSY',
+    } as NoteSyncState);
+
+    expect(notice).toEqual({
+      testID: 'note-delete-blocked',
+      text: COPY.notes.deleteBlockedByEditing,
+      tone: 'danger',
+    });
+  });
+});

@@ -68,6 +68,7 @@ const CONTENT_BODY = {
   schemaVersion: 1,
   stateVector: 'AQEC',
   update: 'AQIBAA==',
+  savedRevision: 1,
 };
 
 function contentStep(): FakeStep {

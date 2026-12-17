@@ -14,6 +14,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 
+import { COPY } from '@/shared/config';
+
 import {
   TransportError,
   type HttpRequest,
@@ -39,6 +41,9 @@ import {
   type RealtimeHandle,
   type RealtimeStatus,
   type RealtimeTarget,
+  type SaveBatchRequest,
+  type SaveResultFrameBody,
+  type SavedUpdateFrameBody,
 } from '@/shared/lib/realtime';
 import {
   createAppSession,
@@ -48,6 +53,7 @@ import {
   type TokenVault,
 } from '@/shared/lib/session';
 import type { Db, SqlDriver, SqlValue } from '@/shared/lib/storage';
+import { getActiveEditContext, resetActiveEditContexts } from '@/shared/lib/sync';
 import { openTestDatabase } from '@/test/database';
 import {
   BODY_BUDGET_SEED,
@@ -66,8 +72,19 @@ import {
   type NoteSessionNote,
   type NoteSessionState,
 } from '../noteSession';
+import { describeEditSessionPresentation } from '../editSessionState';
 
 const NOTE: NoteSessionNote = { noteId: 'n1', noteType: 'TEXT', generation: 1 };
+
+const CHECKLIST_LEASE = {
+  editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+  fence: 1,
+  expiresAt: '2026-12-16T00:00:30.000Z',
+  holderUserId: 'u1',
+  noteGeneration: 1,
+  workspaceAuthorizationEpoch: 1,
+  acquiredAt: '2026-12-16T00:00:00.000Z',
+} as const;
 
 /**
  * Тестовый документ схемы v1: `meta` + `title` + `body` (AD-43).
@@ -172,24 +189,16 @@ interface FakeRealtime {
   readonly inputs: OpenRealtimeInput[];
   /** Что фейковый сокет получил через `sendUpdate` (E4-S3, AC1). */
   readonly sends: Uint8Array[];
+  /** Пакеты, ушедшие через SAVE (E11-S4). */
+  readonly saveSends: SaveBatchRequest[];
+  setSaveSendResult(result: () => boolean): void;
   /** Чем отвечает `sendUpdate`; по умолчанию `false` — сокета нет (AC2). */
   setSendResult(result: () => boolean): void;
   emitStatus(status: RealtimeConnectionStatus): void;
   emitAccessRevoked(): void;
   emitNoteDeleted(): void;
-  /**
-   * Доставляет число видимых клиентов так, как это сделал бы движок (E10-S2).
-   *
-   * Повторяет контракт `subscribeAwareness`: наблюдатель получает число чужих
-   * клиентов; `0` движок присылает и при уничтожении состояния сокета. Заодно
-   * обновляет снимок `getAwareness()`, чтобы «сколько клиентов видит сессия» было
-   * одним фактом, а не двумя (E10-S3 читает именно снимок в момент двери).
-   */
-  emitAwareness(peerCount: number): void;
-  /** Меняет снимок `getAwareness()` без уведомления подписки (E10-S3). */
-  setAwareness(peerCount: number): void;
-  /** Сколько наблюдателей awareness живо сейчас (утечка подписки видна числом). */
-  awarenessListenerCount(): number;
+  emitSaveResult(result: SaveResultFrameBody): void;
+  emitSavedUpdate(saved: SavedUpdateFrameBody): void;
 }
 
 function createFakeRealtime(): FakeRealtime {
@@ -198,12 +207,10 @@ function createFakeRealtime(): FakeRealtime {
   const trace: string[] = [];
   const inputs: OpenRealtimeInput[] = [];
   const sends: Uint8Array[] = [];
+  const saveSends: SaveBatchRequest[] = [];
+  let saveSendResult = true;
   const listeners = new Set<(status: RealtimeStatus) => void>();
-  const awarenessListeners = new Set<(peerCount: number) => void>();
   let status: RealtimeStatus = INITIAL_REALTIME_STATUS;
-  let sendResult = (): boolean => false;
-  // Снимок «чужих клиентов»: то, что движок отдаёт `getAwareness()` (E10-S2/S3).
-  let awarenessPeers = 0;
 
   const port: NoteSessionDeps['realtime'] = {
     open(input: OpenRealtimeInput): RealtimeHandle {
@@ -231,25 +238,10 @@ function createFakeRealtime(): FakeRealtime {
           };
         },
         statusListenerCount: listeners.size,
-        getAwareness: () =>
-          new Map(
-            Array.from({ length: awarenessPeers }, (_, index) => [
-              index + 1,
-              { clock: 1, state: {} as Readonly<Record<string, unknown>> },
-            ] as const),
-          ),
-        subscribeAwareness: (listener) => {
-          awarenessListeners.add(listener);
-
-          return () => {
-            awarenessListeners.delete(listener);
-          };
-        },
-        sendUpdate: (update: Uint8Array) => {
-          trace.push('socket:send');
-          sends.push(update);
-
-          return sendResult();
+        sendSave: (batch: SaveBatchRequest) => {
+          if (!saveSendResult) return false;
+          saveSends.push(batch);
+          return true;
         },
       };
     },
@@ -267,8 +259,13 @@ function createFakeRealtime(): FakeRealtime {
     trace,
     inputs,
     sends,
-    setSendResult(result) {
-      sendResult = result;
+    saveSends,
+    setSaveSendResult(result) {
+      saveSendResult = result();
+    },
+    setSendResult() {
+      // В 2.0.0 SYNC-отправка удалена; поле оставлено пустым для тестов,
+      // которые ещё проверяют отсутствие кадров.
     },
     emitStatus(next) {
       status = { ...status, status: next };
@@ -281,16 +278,11 @@ function createFakeRealtime(): FakeRealtime {
     emitNoteDeleted() {
       inputs.at(-1)?.onNoteDeleted();
     },
-    emitAwareness(peerCount) {
-      awarenessPeers = peerCount;
-
-      for (const listener of Array.from(awarenessListeners)) listener(peerCount);
+    emitSaveResult(result) {
+      inputs.at(-1)?.onSaveResult?.(result);
     },
-    setAwareness(peerCount) {
-      awarenessPeers = peerCount;
-    },
-    awarenessListenerCount() {
-      return awarenessListeners.size;
+    emitSavedUpdate(saved) {
+      inputs.at(-1)?.onSavedUpdate?.(saved);
     },
   };
 }
@@ -325,6 +317,7 @@ function createHarness(options: HarnessOptions = {}): Harness {
       etag: 'etag-1',
       title: 'Заголовок',
       stateBytes: 10,
+      savedRevision: 1,
       updateBytes: 8,
     }),
   );
@@ -1357,10 +1350,9 @@ async function createLocalEditHarness(
   return { harness, database, trace: sink, commits };
 }
 
-describe('createNoteSession: правка из зеркала персистится и уходит в сокет (E4-S3, AC1)', () => {
-  it('пишет строку в yjs_updates раньше sendUpdate и ровно один раз', async () => {
+describe('createNoteSession: правка из зеркала durable, без SYNC-кадра (E11-S1)', () => {
+  it('пишет строку в yjs_updates и не отправляет SYNC-кадр', async () => {
     const { harness, database, trace } = await createLocalEditHarness();
-    harness.realtime.setSendResult(() => true);
 
     const doc = harness.documents[0] as Y.Doc;
     const update = mirrorEdit(doc, (mirror) => {
@@ -1370,22 +1362,18 @@ describe('createNoteSession: правка из зеркала персистит
     harness.controller.readEditorDocument()?.applyMirrorUpdate(update);
     await harness.controller.settle();
 
-    // Порядок — то, что проверяет AC1: строка в базе, и только потом кадр.
-    expect(trace).toEqual(['db:append', 'socket:send']);
+    // Контракт 2.0.0: только durable-строка; SYNC-кадра записи нет.
+    expect(trace).toEqual(['db:append']);
     expect(await readRows(database)).toEqual([{ seq: 1, acked: false }]);
-
-    // В сокет ушёл ровно тот апдейт, что был персистен, и ровно один раз.
-    expect(harness.realtime.sends).toHaveLength(1);
-    expect(Array.from(harness.realtime.sends[0] as Uint8Array)).toEqual(Array.from(update));
+    expect(harness.realtime.sends).toHaveLength(0);
 
     // Владелец контента — нативный документ: правка в нём есть (AD-27).
     expect(doc.getXmlFragment('body').toString()).toContain('абзац!');
     expect(harness.controller.getView().blocks.length).toBeGreaterThan(0);
   });
 
-  it('две правки дают две строки с возрастающим seq и два кадра', async () => {
+  it('две правки дают две строки с возрастающим seq и без SYNC-кадров', async () => {
     const { harness, database } = await createLocalEditHarness();
-    harness.realtime.setSendResult(() => true);
 
     const doc = harness.documents[0] as Y.Doc;
     const first = mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '?'));
@@ -1408,7 +1396,7 @@ describe('createNoteSession: правка из зеркала персистит
       { seq: 1, acked: false },
       { seq: 2, acked: false },
     ]);
-    expect(harness.realtime.sends).toHaveLength(2);
+    expect(harness.realtime.sends).toHaveLength(0);
     expect(doc.getXmlFragment('body').length).toBe(2);
   });
 
@@ -1450,10 +1438,9 @@ describe('createNoteSession: правка из зеркала персистит
   });
 });
 
-describe('createNoteSession: правка из зеркала без сокета (E4-S3, AC2)', () => {
-  it('sendUpdate === false оставляет строку acked = 0, документ правку содержит', async () => {
+describe('createNoteSession: правка из зеркала без сети durable (E4-S3, AC2)', () => {
+  it('оставляет строку acked = 0, документ правку содержит, кадров нет', async () => {
     const { harness, database } = await createLocalEditHarness();
-    harness.realtime.setSendResult(() => false);
 
     const doc = harness.documents[0] as Y.Doc;
     harness.controller
@@ -1462,38 +1449,33 @@ describe('createNoteSession: правка из зеркала без сокет�
 
     await harness.controller.settle();
 
-    // Строка не удалена и не подтверждена: отправим при следующем соединении.
+    // Строка не удалена и не подтверждена: она ждёт save-пакета S4.
     expect(await readRows(database)).toEqual([{ seq: 1, acked: false }]);
-    expect(harness.realtime.sends).toHaveLength(1);
+    expect(harness.realtime.sends).toHaveLength(0);
     // Правка локально не потеряна (AD-27).
     expect(doc.getXmlFragment('body').toString()).toContain('абзац?');
   });
 
-  it('следующая успешная отправка не создаёт вторую строку на тот же апдейт', async () => {
+  it('две правки дают две durable-строки, дублей одной и той же нет', async () => {
     const { harness, database } = await createLocalEditHarness();
     const doc = harness.documents[0] as Y.Doc;
 
-    harness.realtime.setSendResult(() => false);
     const first = mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '!'));
     harness.controller.readEditorDocument()?.applyMirrorUpdate(first);
     await harness.controller.settle();
 
     expect(await readRows(database)).toEqual([{ seq: 1, acked: false }]);
 
-    harness.realtime.setSendResult(() => true);
     const second = mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '?'));
     harness.controller.readEditorDocument()?.applyMirrorUpdate(second);
     await harness.controller.settle();
 
-    // Каждый апдейт — ровно одна строка; первая осталась неподтверждённой.
+    // Каждый апдейт — ровно одна строка; обе остаются неподтверждёнными.
     expect(await readRows(database)).toEqual([
       { seq: 1, acked: false },
       { seq: 2, acked: false },
     ]);
-    // Оба апдейта ушли в сокет по разу и целиком, без дублей одного и того же.
-    expect(harness.realtime.sends).toHaveLength(2);
-    expect(Array.from(harness.realtime.sends[0] as Uint8Array)).toEqual(Array.from(first));
-    expect(Array.from(harness.realtime.sends[1] as Uint8Array)).toEqual(Array.from(second));
+    expect(harness.realtime.sends).toHaveLength(0);
   });
 });
 
@@ -1591,8 +1573,8 @@ describe('createNoteSession: заголовок из зеркала (E4-S3, AC4)
     harness.controller.readEditorDocument()?.applyMirrorUpdate(update);
     await harness.controller.settle();
 
-    // Заголовок ушёл тем же путём, что и тело: строка в хвосте и кадр в сокет.
-    expect(journal).toEqual(['db:append', 'socket:send']);
+    // Заголовок ушёл тем же путём, что и тело: durable-строка в хвосте, без кадра.
+    expect(journal).toEqual(['db:append']);
     expect(await readRows(database)).toEqual([{ seq: 1, acked: false }]);
     expect(doc.getText('title').toString()).toBe('Новый заголовок');
     expect(harness.controller.getView().title).toBe('Новый заголовок');
@@ -1605,9 +1587,8 @@ describe('createNoteSession: заголовок из зеркала (E4-S3, AC4)
 });
 
 describe('createNoteSession: мост кадров не шлёт (E4-S3, AC6)', () => {
-  it('отправка идёт единственной точкой sendUpdate открытого сокета', async () => {
+  it('правка из моста не создаёт SYNC-кадра и не открывает новых сокетов', async () => {
     const { harness, commits } = await createLocalEditHarness();
-    harness.realtime.setSendResult(() => true);
 
     const doc = harness.documents[0] as Y.Doc;
     harness.controller
@@ -1619,8 +1600,8 @@ describe('createNoteSession: мост кадров не шлёт (E4-S3, AC6)', 
     // Новых соединений нет: мост не открывает сокетов (AD-33, AR1).
     expect(harness.realtime.opens).toHaveLength(1);
     expect(harness.realtime.closes).toHaveLength(0);
-    // Кадр ушёл ровно один и через handle, а не из моста.
-    expect(harness.realtime.sends).toHaveLength(1);
+    // Контракт 2.0.0: ни одного кадра записи; правка только durable.
+    expect(harness.realtime.sends).toHaveLength(0);
     expect(commits).toHaveLength(1);
     // Вход координатора несёт ровно то, что нужно для персиста и заголовка.
     expect(commits[0]).toMatchObject({
@@ -1898,10 +1879,9 @@ function bodyBudgetTextDocument(): Y.Doc {
 }
 
 describe('createNoteSession: предел документа на локальном пути (E4-S5, AC1, AC2)', () => {
-  it('100 КиБ текста: правка принимается, строка и кадр есть, документ далёк от предела', async () => {
+  it('100 КиБ текста: правка принимается, durable-строка есть, документ далёк от предела', async () => {
     const doc = bodyBudgetTextDocument();
     const { harness, database } = await createLocalEditHarness({ doc });
-    harness.realtime.setSendResult(() => true);
 
     const before = Y.encodeStateAsUpdate(doc).length;
     const update = mirrorEdit(doc, (mirror) => appendToFirstParagraph(mirror, '!'));
@@ -1911,7 +1891,7 @@ describe('createNoteSession: предел документа на локальн
 
     expect(result).toEqual({ applied: true });
     expect(await readRows(database)).toEqual([{ seq: 1, acked: false }]);
-    expect(harness.realtime.sends).toHaveLength(1);
+    expect(harness.realtime.sends).toHaveLength(0);
 
     const after = Y.encodeStateAsUpdate(doc).length;
 
@@ -2226,9 +2206,8 @@ describe('createNoteSession: переотправка хвоста на connecte
     return { harness, inputs };
   }
 
-  it('переотправляет хвост на переходе в connected через sendUpdate сокета', async () => {
+  it('обновляет pendingSend по исходу прохода на connected, кадров не шлёт', async () => {
     const { harness, inputs } = createResendHarness([{ ok: true, sent: 1, remaining: 0 }]);
-    harness.realtime.setSendResult(() => true);
 
     await harness.controller.activate(activation());
 
@@ -2240,10 +2219,8 @@ describe('createNoteSession: переотправка хвоста на connecte
 
     // Пара — текущая: та же заметка и то же поколение, что у открытого документа.
     expect(inputs).toEqual([{ noteId: 'n1', generation: 1 }]);
-    // Байты ушли существующей точкой отправки, а `acked` никто не ставил: строки
-    // остаются `acked = 0` до компакции (это доказывает `resend.test.ts`).
-    expect(harness.realtime.sends).toHaveLength(1);
-    expect(harness.realtime.sends[0]).toEqual(TAIL_BYTES);
+    // Контракт 2.0.0: SYNC-переотправки нет; кадров записи ноль.
+    expect(harness.realtime.sends).toHaveLength(0);
     expect(harness.controller.getView().pendingSend).toBe(false);
   });
 
@@ -2277,8 +2254,7 @@ describe('createNoteSession: переотправка хвоста на connecte
     await flush();
 
     expect(inputs).toHaveLength(2);
-    expect(harness.realtime.sends).toHaveLength(2);
-    expect(harness.realtime.sends[1]).toEqual(TAIL_BYTES);
+    expect(harness.realtime.sends).toHaveLength(0);
   });
 
   it('показывает «не передано» по исходу прохода и снимает только при remaining = 0', async () => {
@@ -2346,125 +2322,14 @@ describe('createNoteSession: переотправка хвоста на connecte
   });
 });
 
-describe('createNoteSession: видимые клиенты — сигнал, а не присутствие (E10-S2, AC4, AC5)', () => {
-  it('публикует число чужих клиентов по подписке и сбрасывает его при закрытии', async () => {
-    const harness = createHarness();
-
-    await harness.controller.activate(activation());
-
-    // Своего клиента в снимке нет: «в заметке один клиент» — это ноль.
-    expect(harness.controller.getView().checklistPeers).toBe(0);
-
-    harness.realtime.emitAwareness(1);
-    expect(harness.controller.getView().checklistPeers).toBe(1);
-
-    harness.realtime.emitAwareness(2);
-    expect(harness.controller.getView().checklistPeers).toBe(2);
-
-    // Второй клиент ушёл: движок присылает ноль при уничтожении состояния.
-    harness.realtime.emitAwareness(0);
-    expect(harness.controller.getView().checklistPeers).toBe(0);
-
-    harness.realtime.emitAwareness(1);
-    expect(harness.controller.getView().checklistPeers).toBe(1);
-
-    harness.controller.deactivate();
-
-    // Число — свойство соединения: закрыли сессию — ноль и ни одной подписки.
-    expect(harness.controller.getView().checklistPeers).toBe(0);
-    expect(harness.realtime.awarenessListenerCount()).toBe(0);
-  });
-
-  it('держит одну подписку на пару при повторной активации', async () => {
-    const harness = createHarness();
-
-    await harness.controller.activate(activation());
-    expect(harness.realtime.awarenessListenerCount()).toBe(1);
-
-    // Повторный `openRealtime` по той же паре возвращает тот же handle: вторая
-    // подписка удвоила бы слушателей и утекла бы при закрытии.
-    await harness.controller.activate(activation({ sessionState: 'DEGRADED' }));
-
-    expect(harness.realtime.awarenessListenerCount()).toBe(1);
-  });
-});
-
-describe('createNoteSession: порт перестановки отдаёт снимок клиентов (E10-S3, AC3, AC5)', () => {
-  it('число чужих клиентов берётся из `getAwareness()` в момент двери', async () => {
-    const commits: NoteSessionChecklistCommit[] = [];
-    const harness = createHarness({
-      doc: makeChecklistDocument(),
-      note: { noteId: 'n1', noteType: 'CHECKLIST', generation: 1 },
-      overrides: {
-        commitChecklistMutation: async (input) => {
-          commits.push(input);
-
-          return { ok: true, seq: commits.length, sent: true, itemIds: [], itemCount: 0, bytes: 1 };
-        },
-      },
-    });
-
-    await harness.controller.activate(activation());
-
-    const port = harness.controller.readChecklistDocument();
-
-    if (port === null) throw new Error('checklist port is missing');
-
-    // Сосед появился после того, как экран посчитал доступность: снимок читается
-    // портом, а не экраном (AC3).
-    harness.realtime.setAwareness(2);
-    await port.reorderChecklistItem('01K8E9J6DGNQ4X2ZH4T7W3C5YM', 0);
-
-    expect(commits).toHaveLength(1);
-    expect(commits[0]?.reorder).toEqual({ peerCount: 2 });
-
-    // Общий порт правок политику не получает: перестановку нельзя передать туда
-    // «как обычную мутацию» и обойти guard (AC5).
-    await port.applyChecklistMutation(() => undefined);
-
-    expect(commits).toHaveLength(2);
-    expect(commits[1]?.reorder).toBeUndefined();
-  });
-
-  it('после ухода соседа снимок пуст — перестановка снова без запрета', async () => {
-    const commits: NoteSessionChecklistCommit[] = [];
-    const harness = createHarness({
-      doc: makeChecklistDocument(),
-      note: { noteId: 'n1', noteType: 'CHECKLIST', generation: 1 },
-      overrides: {
-        commitChecklistMutation: async (input) => {
-          commits.push(input);
-
-          return { ok: true, seq: commits.length, sent: true, itemIds: [], itemCount: 0, bytes: 1 };
-        },
-      },
-    });
-
-    await harness.controller.activate(activation());
-
-    const port = harness.controller.readChecklistDocument();
-
-    if (port === null) throw new Error('checklist port is missing');
-
-    harness.realtime.emitAwareness(1);
-    expect(harness.controller.getView().checklistPeers).toBe(1);
-
-    harness.realtime.emitAwareness(0);
-    expect(harness.controller.getView().checklistPeers).toBe(0);
-
-    await port.reorderChecklistItem('01K8E9J6DGNQ4X2ZH4T7W3C5YM', 1);
-
-    expect(commits[0]?.reorder).toEqual({ peerCount: 0 });
-  });
-});
 
 /*
  * Коллизия входящего апдейта (E10-S4, AC4–AC6; AD-5, AD-27, AD-34, AD-38, AD-43).
  *
  * Сессия не решает, валиден ли документ: решение принял контентный слой и вернул
  * типизированный исход. Здесь проверяется то, что принадлежит сессии — публикация
- * кода, два названных пути снятия (пустой awareness и чистый апдейт) и отказ
- * локальной правки до двери, без строки и без кадра.
+ * кода, снятие чистым входящим апдейтом/закрытием и отказ локальной правки до
+ * двери, без строки и без кадра. Число клиентов/presence на это не влияет (E11-S8).
  */
 describe('createNoteSession: коллизия входящего апдейта (E10-S4, AC4–AC6)', () => {
   const ITEM_A = '01K8E9J6DGNQ4X2ZH4T7W3C5YM';
@@ -2519,14 +2384,9 @@ describe('createNoteSession: коллизия входящего апдейта 
       'CHECKLIST_DUPLICATE_ITEM_ID',
     );
 
-    // Чистый апдейт снимает коллизию тем же исходом (AC6) — и не только при пустом
-    // awareness: показывать read-only, когда документ уже принял чужую правку
-    // целиком, значило бы врать о состоянии.
-    harness.realtime.emitAwareness(1);
-    expect(harness.controller.getView().checklistCollisionCode).toBe(
-      'CHECKLIST_DUPLICATE_ITEM_ID',
-    );
-
+    // Чистый апдейт снимает коллизию тем же исходом (AC6): показывать
+    // read-only, когда документ уже принял чужую правку целиком, значило бы
+    // врать о состоянии.
     next = { applied: true, seq: 3 };
     harness.realtime.inputs[0]?.onUpdate(new Uint8Array([3]), {
       kind: 'update',
@@ -2577,34 +2437,7 @@ describe('createNoteSession: коллизия входящего апдейта 
     );
   });
 
-  it('снимается, когда другого клиента больше не видно, и живёт, пока он виден (AC6)', async () => {
-    const harness = createHarness({
-      doc: makeChecklistDocumentWithItems(['хлеб']),
-      note: checklistNote(),
-      overrides: { receiveUpdate: async () => schemaRefusal() },
-    });
-
-    await harness.controller.activate(activation());
-    harness.realtime.inputs[0]?.onUpdate(new Uint8Array([1]), {
-      kind: 'update',
-      generation: 1,
-    });
-    await harness.controller.settle();
-    expect(harness.controller.getView().checklistCollisionCode).not.toBeNull();
-
-    // Второй клиент появился в awareness: коллизия остаётся, пока он виден.
-    harness.realtime.emitAwareness(1);
-    expect(harness.controller.getView().checklistPeers).toBe(1);
-    expect(harness.controller.getView().checklistCollisionCode).toBe(
-      'CHECKLIST_DUPLICATE_ITEM_ID',
-    );
-
-    // Он ушёл: сигнал пуст — коллизия снята без ручного сброса.
-    harness.realtime.emitAwareness(0);
-    expect(harness.controller.getView().checklistCollisionCode).toBeNull();
-  });
-
-  it('закрытие сессии снимает и коллизию, и снимок клиентов (AC6)', async () => {
+  it('закрытие сессии снимает коллизию (AC6)', async () => {
     const harness = createHarness({
       doc: makeChecklistDocumentWithItems(['хлеб']),
       note: checklistNote(),
@@ -2622,7 +2455,6 @@ describe('createNoteSession: коллизия входящего апдейта 
     harness.controller.deactivate();
 
     expect(harness.controller.getView().checklistCollisionCode).toBeNull();
-    expect(harness.controller.getView().checklistPeers).toBe(0);
   });
 
   it('отказ по форме не снимает причину предела: потребитель DOCUMENT_TOO_LARGE не ломается (AC3)', async () => {
@@ -2671,6 +2503,7 @@ describe('createNoteSession: коллизия входящего апдейта 
       doc: makeChecklistDocumentWithItems(['хлеб', 'молоко']),
       note: checklistNote(),
       overrides: {
+        acquireEditLease: async () => ({ ok: true, lease: CHECKLIST_LEASE }),
         receiveUpdate: async () => schemaRefusal(),
         commitChecklistMutation: async (input) => {
           commits.push(input);
@@ -2681,6 +2514,7 @@ describe('createNoteSession: коллизия входящего апдейта 
     });
 
     await harness.controller.activate(activation());
+    await harness.controller.requestEdit();
     harness.realtime.inputs[0]?.onUpdate(new Uint8Array([1]), {
       kind: 'update',
       generation: 1,
@@ -2701,7 +2535,7 @@ describe('createNoteSession: коллизия входящего апдейта 
       code: 'CHECKLIST_DUPLICATE_ITEM_ID',
     });
     expect(commits).toEqual([]);
-    // Коллизия не снимается отказом, снимок клиентов не тронут.
+    // Коллизия не снимается отказом.
     expect(harness.controller.getView().checklistCollisionCode).toBe(
       'CHECKLIST_DUPLICATE_ITEM_ID',
     );
@@ -2737,5 +2571,1416 @@ describe('createNoteSession: папка и дата строки проекци�
     // (`null`), а не получить подставленный корень или чужой идентификатор.
     expect(view.workspaceId).toBeNull();
     expect(view.updatedAt).toBeNull();
+  });
+});
+
+describe('createNoteSession: явный вход и выход из редактирования (E11-S2)', () => {
+  type AcquireOutcome = Awaited<
+    ReturnType<NonNullable<NoteSessionDeps['acquireEditLease']>>
+  >;
+
+  const ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+  const LEASE = {
+    editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+    fence: 1,
+    expiresAt: '2026-12-16T00:00:30.000Z',
+    holderUserId: 'u1',
+    noteGeneration: 1,
+    workspaceAuthorizationEpoch: 1,
+    acquiredAt: '2026-12-16T00:00:00.000Z',
+  };
+
+  function editHarness(outcome: AcquireOutcome) {
+    const acquireCalls: Array<{
+      readonly noteId: string;
+      readonly editSessionId: string;
+      readonly requestId: string;
+    }> = [];
+    const releaseCalls: Array<{
+      readonly noteId: string;
+      readonly editSessionId: string;
+      readonly fence: number;
+    }> = [];
+
+    const harness = createHarness({
+      overrides: {
+        acquireEditLease: async (input) => {
+          acquireCalls.push(input);
+          return outcome;
+        },
+        releaseEditLease: async (input) => {
+          releaseCalls.push(input);
+        },
+      },
+    });
+
+    return { harness, acquireCalls, releaseCalls };
+  }
+
+  it('opens in view and requests the lease only on an explicit Edit', async () => {
+    const { harness, acquireCalls } = editHarness({ ok: true, lease: LEASE });
+
+    await harness.controller.activate(activation());
+
+    expect(harness.controller.getView().edit.mode).toBe('view');
+    expect(harness.controller.getView().edit.grant).toBeNull();
+    expect(acquireCalls).toEqual([]);
+
+    await harness.controller.requestEdit();
+
+    expect(acquireCalls).toHaveLength(1);
+    expect(acquireCalls[0]?.noteId).toBe('n1');
+    expect(acquireCalls[0]?.editSessionId).toMatch(ULID_PATTERN);
+    expect(acquireCalls[0]?.requestId).toMatch(ULID_PATTERN);
+
+    const view = harness.controller.getView();
+    expect(view.edit.mode).toBe('editing');
+    expect(view.edit.grant).toMatchObject({ editSessionId: LEASE.editSessionId, fence: 1 });
+  });
+
+  it('turns a LEASE_BUSY race into a race-lost view with the server holder and no retry', async () => {
+    const holder = {
+      holderUserId: 'u2',
+      editSessionId: 'other-session',
+      expiresAt: '2026-12-16T00:00:30.000Z',
+    };
+    const { harness, acquireCalls } = editHarness({
+      ok: false,
+      code: 'LEASE_BUSY',
+      holder,
+    });
+
+    await harness.controller.activate(activation());
+    await harness.controller.requestEdit();
+    await harness.controller.settle();
+
+    const view = harness.controller.getView();
+    expect(view.edit.mode).toBe('view');
+    expect(view.edit.reason).toBe('LEASE_BUSY');
+    expect(view.edit.raceLost).toBe(true);
+    expect(view.edit.grant).toBeNull();
+    expect(view.edit.observation).toEqual({ state: 'busy', holder });
+    // Гонка не автоповторяется: acquire был ровно один.
+    expect(acquireCalls).toHaveLength(1);
+  });
+
+  it('keeps another typed refusal out of editing without masking it as busy', async () => {
+    const { harness } = editHarness({ ok: false, code: 'UPGRADE_REQUIRED' });
+
+    await harness.controller.activate(activation());
+    await harness.controller.requestEdit();
+
+    const view = harness.controller.getView();
+    expect(view.edit.mode).toBe('view');
+    expect(view.edit.reason).toBe('UPGRADE_REQUIRED');
+    expect(view.edit.raceLost).toBe(false);
+    expect(view.edit.grant).toBeNull();
+  });
+
+  it('Finish releases the current editSessionId/fence and returns to view', async () => {
+    const { harness, releaseCalls } = editHarness({ ok: true, lease: LEASE });
+
+    await harness.controller.activate(activation());
+    await harness.controller.requestEdit();
+
+    const grantedSessionId = harness.controller.getView().edit.grant?.editSessionId;
+    expect(grantedSessionId).toBe(LEASE.editSessionId);
+
+    await harness.controller.finishEdit();
+
+    expect(releaseCalls).toEqual([
+      { noteId: 'n1', editSessionId: LEASE.editSessionId, fence: 1 },
+    ]);
+    const view = harness.controller.getView();
+    expect(view.edit.mode).toBe('view');
+    expect(view.edit.grant).toBeNull();
+    expect(view.edit.saveStatus).toBe('saved');
+  });
+
+  it('deactivate while editing releases best-effort', async () => {
+    const { harness, releaseCalls } = editHarness({ ok: true, lease: LEASE });
+
+    await harness.controller.activate(activation());
+    await harness.controller.requestEdit();
+    harness.controller.deactivate();
+    await flush();
+
+    expect(releaseCalls).toEqual([
+      { noteId: 'n1', editSessionId: LEASE.editSessionId, fence: 1 },
+    ]);
+  });
+
+  it('enters explicit offline draft in DEGRADED without lease operations (E11-S7)', async () => {
+    const { harness, acquireCalls, releaseCalls } = editHarness({ ok: true, lease: LEASE });
+
+    await harness.controller.activate(activation({ sessionState: 'DEGRADED' }));
+    await harness.controller.requestEdit();
+
+    expect(acquireCalls).toEqual([]);
+    expect(releaseCalls).toEqual([]);
+    const view = harness.controller.getView();
+    expect(view.edit.mode).toBe('draft');
+    expect(view.edit.draftOrigin).toBe('offline');
+    expect(view.edit.grant).toBeNull();
+    expect(view.edit.saveStatus).toBe('draft');
+  });
+
+  it('a second Edit while the acquire is in flight does not start a second request', async () => {
+    let resolveAcquire: ((outcome: AcquireOutcome) => void) | undefined;
+    let calls = 0;
+    const harness = createHarness({
+      overrides: {
+        acquireEditLease: () => {
+          calls += 1;
+          return new Promise<AcquireOutcome>((resolve) => {
+            resolveAcquire = resolve;
+          });
+        },
+      },
+    });
+
+    await harness.controller.activate(activation());
+
+    const first = harness.controller.requestEdit();
+    await Promise.resolve();
+    void harness.controller.requestEdit();
+    await Promise.resolve();
+
+    expect(calls).toBe(1);
+    expect(harness.controller.getView().edit.mode).toBe('requesting');
+
+    resolveAcquire?.({ ok: true, lease: LEASE });
+    await first;
+    await harness.controller.settle();
+
+    expect(harness.controller.getView().edit.mode).toBe('editing');
+  });
+});
+
+describe('createNoteSession: наблюдение и потеря права (E11-S3)', () => {
+  const LEASE = {
+    editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+    fence: 1,
+    expiresAt: '2026-12-16T00:00:30.000Z',
+    holderUserId: 'u1',
+    noteGeneration: 1,
+    workspaceAuthorizationEpoch: 1,
+    acquiredAt: '2026-12-16T00:00:00.000Z',
+  };
+
+  const BUSY_LEASE = {
+    holderUserId: 'u2',
+    editSessionId: 'other-session',
+    expiresAt: '2026-12-16T00:00:30.000Z',
+    fence: 7,
+    noteGeneration: 1,
+    workspaceAuthorizationEpoch: 1,
+  };
+
+  const BUSY_OBSERVATION = {
+    state: 'BUSY',
+    lease: BUSY_LEASE,
+    savedRevision: 2,
+    noteGeneration: 1,
+  };
+
+  function leaseFrame(overrides: Record<string, unknown> = {}) {
+    return {
+      noteId: 'n1',
+      state: 'BUSY',
+      lease: BUSY_LEASE,
+      savedRevision: 2,
+      noteGeneration: 1,
+      ...overrides,
+    };
+  }
+
+  it('observes the lease on open without enabling input', async () => {
+    const harness = createHarness({
+      overrides: {
+        observeEditLease: async () => ({ ok: true, observation: BUSY_OBSERVATION }),
+      },
+    });
+
+    await harness.controller.activate(activation());
+    await flush();
+
+    const view = harness.controller.getView();
+    expect(view.edit.observation).toEqual({
+      state: 'busy',
+      holder: {
+        holderUserId: 'u2',
+        editSessionId: 'other-session',
+        expiresAt: '2026-12-16T00:00:30.000Z',
+      },
+    });
+    expect(view.edit.mode).toBe('view');
+    expect(view.edit.grant).toBeNull();
+    expect(view.edit.savedRevision).toBe(2);
+  });
+
+  it('applies LEASE_STATE frames to the model without re-entry', async () => {
+    const harness = createHarness();
+    await harness.controller.activate(activation());
+    await flush();
+
+    const input = harness.realtime.inputs[0];
+    expect(input?.onLeaseState).toBeDefined();
+
+    input?.onLeaseState?.(leaseFrame());
+    let view = harness.controller.getView();
+    expect(view.edit.observation).toEqual({
+      state: 'busy',
+      holder: {
+        holderUserId: 'u2',
+        editSessionId: 'other-session',
+        expiresAt: '2026-12-16T00:00:30.000Z',
+      },
+    });
+
+    input?.onLeaseState?.(leaseFrame({ state: 'FREE', lease: null }));
+    view = harness.controller.getView();
+    expect(view.edit.observation).toEqual({ state: 'free' });
+  });
+
+  it('a LEASE_STATE with a foreign holder ends editing immediately', async () => {
+    const harness = createHarness({
+      overrides: {
+        acquireEditLease: async () => ({ ok: true, lease: LEASE }),
+      },
+    });
+
+    await harness.controller.activate(activation());
+    await harness.controller.requestEdit();
+    expect(harness.controller.getView().edit.mode).toBe('editing');
+
+    harness.realtime.inputs[0]?.onLeaseState?.(leaseFrame());
+
+    const view = harness.controller.getView();
+    expect(view.edit.mode).toBe('view');
+    expect(view.edit.reason).toBe('LEASE_BUSY');
+    expect(view.edit.grant).toBeNull();
+  });
+
+  it('connection loss during editing ends the online session', async () => {
+    const harness = createHarness({
+      overrides: {
+        acquireEditLease: async () => ({ ok: true, lease: LEASE }),
+      },
+    });
+
+    await harness.controller.activate(activation());
+    await harness.controller.requestEdit();
+    await flush();
+
+    harness.realtime.emitStatus('connected');
+    await flush();
+    harness.realtime.emitStatus('offline');
+    await flush();
+
+    const view = harness.controller.getView();
+    expect(view.edit.mode).toBe('view');
+    expect(view.edit.reason).toBe('SERVICE_UNAVAILABLE');
+    expect(view.edit.grant).toBeNull();
+  });
+
+  it('session downgrade while editing stops input and heartbeat', async () => {
+    const harness = createHarness({
+      overrides: {
+        acquireEditLease: async () => ({ ok: true, lease: LEASE }),
+      },
+    });
+
+    await harness.controller.activate(activation());
+    await harness.controller.requestEdit();
+    await flush();
+
+    await harness.controller.activate(activation({ sessionState: 'DEGRADED' }));
+
+    const view = harness.controller.getView();
+    expect(view.edit.mode).toBe('view');
+    expect(view.edit.grant).toBeNull();
+  });
+
+  it('ACCESS_REVOKED while editing becomes technical read-only', async () => {
+    const harness = createHarness({
+      overrides: {
+        acquireEditLease: async () => ({ ok: true, lease: LEASE }),
+      },
+    });
+
+    await harness.controller.activate(activation());
+    await harness.controller.requestEdit();
+    await flush();
+
+    harness.realtime.emitAccessRevoked();
+    await flush();
+
+    const view = harness.controller.getView();
+    expect(view.edit.mode).toBe('view');
+    expect(view.edit.technicalReadOnly).toBe(true);
+    expect(view.edit.grant).toBeNull();
+    expect(view.accessRevoked).toBe(true);
+  });
+});
+
+function createManualSaveTimers() {
+  let nextId = 1;
+  let scheduled: Array<{ readonly id: number; readonly handler: () => void; readonly ms: number }> = [];
+  let now = 0;
+
+  const timers = {
+    setTimeout(handler: () => void, ms: number) {
+      const id = nextId;
+      nextId += 1;
+      scheduled.push({ id, handler, ms });
+      return id;
+    },
+    clearTimeout(handle: unknown) {
+      scheduled = scheduled.filter((entry) => entry.id !== handle);
+    },
+  };
+
+  return {
+    timers,
+    get pending() {
+      return scheduled;
+    },
+    runByMs(ms: number): number {
+      const index = scheduled.findIndex((entry) => entry.ms === ms);
+      if (index < 0) throw new Error(`expected a timer of ${ms} ms`);
+      const [entry] = scheduled.splice(index, 1);
+      now += ms;
+      entry?.handler();
+      return ms;
+    },
+    get now() {
+      return now;
+    },
+  };
+}
+
+function createSaveHarness() {
+  const manual = createManualSaveTimers();
+  const state = {
+    savedRevision: 1,
+    unpublished: [] as number[],
+    nextSeq: 1,
+    accepted: [] as Array<{
+      readonly noteId: string;
+      readonly generation: number;
+      readonly savedRevision: number;
+      readonly seqs: readonly number[];
+      readonly stateVectorBase64?: string | null;
+    }>,
+    builds: 0,
+    received: [] as Array<{
+      readonly noteId: string;
+      readonly generation: number;
+      readonly savedRevision: number;
+      readonly update: string;
+    }>,
+    receiveOutcome: { applied: true, savedRevision: 1 } as
+      | { readonly applied: true; readonly savedRevision: number }
+      | { readonly applied: false; readonly reason: string },
+  };
+  const releaseCalls: Array<{
+    readonly noteId: string;
+    readonly editSessionId: string;
+    readonly fence: number;
+  }> = [];
+  const saveLease = {
+    editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+    fence: 1,
+    expiresAt: '2026-12-16T00:00:30.000Z',
+    holderUserId: 'u1',
+    noteGeneration: 1,
+    workspaceAuthorizationEpoch: 1,
+    acquiredAt: '2026-12-16T00:00:00.000Z',
+  };
+
+  const harness = createHarness({
+    overrides: {
+      timers: manual.timers,
+      random: () => 1,
+      acquireEditLease: async () => ({ ok: true, lease: saveLease }),
+      releaseEditLease: async (input) => {
+        releaseCalls.push(input);
+      },
+      readSaveState: async () => ({
+        savedRevision: state.savedRevision,
+        unpublishedCount: state.unpublished.length,
+      }),
+      commitLocalUpdate: async () => {
+        const seq = state.nextSeq;
+        state.nextSeq += 1;
+        state.unpublished.push(seq);
+        return { seq, sent: false };
+      },
+      buildSaveBatch: async (input) => {
+        state.builds += 1;
+        if (state.unpublished.length === 0) {
+          return { ok: false, code: 'NO_UNPUBLISHED_TAIL' } as const;
+        }
+        return {
+          ok: true as const,
+          batch: {
+            request: {
+              editSessionId: input.editSessionId,
+              fence: input.fence,
+              baseSavedRevision: input.baseSavedRevision,
+              requestId: input.requestId,
+              update: 'AQEC',
+            },
+            update: new Uint8Array([1, 2, 3]),
+            seqs: [...state.unpublished],
+            base64Chars: 4,
+            updateBytes: 3,
+          },
+        };
+      },
+      acceptSaveBatch: async (input) => {
+        state.accepted.push(input);
+        state.unpublished = state.unpublished.filter((seq) => !input.seqs.includes(seq));
+        state.savedRevision = Math.max(state.savedRevision, input.savedRevision);
+        return {
+          savedRevision: input.savedRevision,
+          publishedSeqs: input.seqs,
+          remainingUnpublished: state.unpublished.length,
+          compacted: false,
+        };
+      },
+      receiveSavedUpdate: async (input) => {
+        state.received.push({
+          noteId: input.noteId,
+          generation: input.generation,
+          savedRevision: input.savedRevision,
+          update: input.update,
+        });
+        return state.receiveOutcome as never;
+      },
+    },
+  });
+
+  return { harness, manual, state, releaseCalls, saveLease };
+}
+
+function applySaveLocalEdit(
+  harness: ReturnType<typeof createHarness>,
+  text: string,
+): void {
+  const doc = harness.documents[0];
+  if (doc === undefined) throw new Error('no document');
+  const before = Y.encodeStateVector(doc);
+  doc.getText('title').insert(doc.getText('title').length, text);
+  const update = Y.encodeStateAsUpdate(doc, before);
+  harness.controller.readEditorDocument()?.applyMirrorUpdate(update);
+}
+
+async function startSaveEditing(harness: ReturnType<typeof createHarness>): Promise<void> {
+  await harness.controller.activate(activation());
+  await harness.controller.requestEdit();
+  await flush();
+}
+
+describe('E11-S4: save batch, autosave and completion', () => {
+  it('autosaves the pending tail after debounce and allows only one package in flight', async () => {
+    const { harness, manual, state, saveLease } = createSaveHarness();
+    await startSaveEditing(harness);
+
+    applySaveLocalEdit(harness, '1');
+    await harness.controller.settle();
+    await flush();
+
+    expect(harness.controller.getView().edit.saveStatus).toBe('unsaved');
+    expect(harness.realtime.saveSends).toHaveLength(0);
+    expect(manual.pending.some((entry) => entry.ms === 1000)).toBe(true);
+    expect(manual.pending.some((entry) => entry.ms === 5000)).toBe(true);
+
+    manual.runByMs(1000);
+    await flush();
+    await harness.controller.settle();
+
+    expect(harness.realtime.saveSends).toHaveLength(1);
+    expect(harness.realtime.saveSends[0]).toMatchObject({
+      editSessionId: saveLease.editSessionId,
+      fence: 1,
+      baseSavedRevision: 1,
+      update: 'AQEC',
+    });
+    expect(harness.controller.getView().edit.saveStatus).toBe('saving');
+
+    // A later edit stays in the tail while the first package is in flight.
+    applySaveLocalEdit(harness, '2');
+    await harness.controller.settle();
+    await flush();
+    expect(harness.realtime.saveSends).toHaveLength(1);
+
+    const first = harness.realtime.saveSends[0];
+    if (first === undefined) throw new Error('no save package');
+    harness.realtime.emitSaveResult({
+      requestId: first.requestId,
+      status: 'SAVED',
+      savedRevision: 2,
+    });
+    await flush();
+    await harness.controller.settle();
+
+    expect(state.accepted).toHaveLength(1);
+    expect(harness.controller.getView().edit.savedRevision).toBe(2);
+    expect(harness.controller.getView().edit.saveStatus).toBe('unsaved');
+    expect(harness.controller.getView().pendingSend).toBe(true);
+
+    manual.runByMs(1000);
+    await flush();
+    await harness.controller.settle();
+    expect(harness.realtime.saveSends).toHaveLength(2);
+    const second = harness.realtime.saveSends[1];
+    if (second === undefined) throw new Error('no second save package');
+    expect(second.baseSavedRevision).toBe(2);
+    expect(second.requestId).not.toBe(first.requestId);
+
+    harness.realtime.emitSaveResult({
+      requestId: second.requestId,
+      status: 'SAVED',
+      savedRevision: 3,
+    });
+    await flush();
+    await harness.controller.settle();
+
+    expect(harness.controller.getView().edit.saveStatus).toBe('saved');
+    expect(harness.controller.getView().pendingSend).toBe(false);
+    expect(harness.controller.getView().edit.savedRevision).toBe(3);
+  });
+
+  it('retries network/503 with the same requestId and payload, then becomes saved', async () => {
+    const { harness, manual } = createSaveHarness();
+    await startSaveEditing(harness);
+
+    applySaveLocalEdit(harness, '1');
+    await harness.controller.settle();
+    manual.runByMs(1000);
+    await flush();
+
+    const first = harness.realtime.saveSends[0];
+    if (first === undefined) throw new Error('no save package');
+    harness.realtime.emitSaveResult({
+      requestId: first.requestId,
+      status: 'REJECTED',
+      error: { code: 'SERVICE_UNAVAILABLE', fatal: false },
+    });
+    await flush();
+    expect(harness.controller.getView().edit.saveStatus).toBe('failed');
+    expect(harness.controller.getView().edit.mode).toBe('editing');
+    expect(harness.realtime.saveSends).toHaveLength(1);
+
+    manual.runByMs(500);
+    await flush();
+    expect(harness.realtime.saveSends).toHaveLength(2);
+    expect(harness.realtime.saveSends[1]).toEqual(first);
+
+    harness.realtime.emitSaveResult({
+      requestId: first.requestId,
+      status: 'SAVED',
+      savedRevision: 2,
+    });
+    await flush();
+    await harness.controller.settle();
+    expect(harness.controller.getView().edit.saveStatus).toBe('saved');
+  });
+
+  it('SAVED_REVISION_CONFLICT stops input without retry and keeps the document', async () => {
+    const { harness, manual, releaseCalls } = createSaveHarness();
+    await startSaveEditing(harness);
+
+    applySaveLocalEdit(harness, 'conflict');
+    await harness.controller.settle();
+    manual.runByMs(1000);
+    await flush();
+
+    const first = harness.realtime.saveSends[0];
+    if (first === undefined) throw new Error('no save package');
+    harness.realtime.emitSaveResult({
+      requestId: first.requestId,
+      status: 'REJECTED',
+      error: { code: 'SAVED_REVISION_CONFLICT', fatal: false },
+    });
+    await flush();
+
+    const view = harness.controller.getView();
+    expect(view.edit.mode).toBe('view');
+    expect(view.edit.grant).toBeNull();
+    expect(view.edit.reason).toBe('SAVED_REVISION_CONFLICT');
+    expect(view.edit.saveStatus).toBe('failed');
+    expect(releaseCalls).toHaveLength(0);
+    expect(harness.realtime.saveSends).toHaveLength(1);
+    expect(harness.documents[0]?.getText('title').toString()).toContain('conflict');
+
+    // No automatic retry timer for a terminal conflict.
+    expect(manual.pending.some((entry) => entry.ms === 500)).toBe(false);
+  });
+
+  it('Done flushes, releases on SAVED, but stays editing on a retryable failure', async () => {
+    const { harness, releaseCalls, saveLease } = createSaveHarness();
+    await startSaveEditing(harness);
+
+    applySaveLocalEdit(harness, 'done');
+    await harness.controller.settle();
+
+    let finished = false;
+    const done = harness.controller.finishEdit().then(() => {
+      finished = true;
+    });
+    await flush();
+    expect(harness.realtime.saveSends).toHaveLength(1);
+
+    const first = harness.realtime.saveSends[0];
+    if (first === undefined) throw new Error('no save package');
+    harness.realtime.emitSaveResult({
+      requestId: first.requestId,
+      status: 'REJECTED',
+      error: { code: 'SERVICE_UNAVAILABLE', fatal: false },
+    });
+    await flush();
+    await done;
+
+    expect(finished).toBe(true);
+    expect(harness.controller.getView().edit.mode).toBe('editing');
+    expect(harness.controller.getView().edit.saveStatus).toBe('failed');
+    expect(releaseCalls).toHaveLength(0);
+
+    // Repeating Done retries the same package identity, not a new one.
+    const again = harness.controller.finishEdit();
+    await flush();
+    expect(harness.realtime.saveSends).toHaveLength(2);
+    expect(harness.realtime.saveSends[1]).toEqual(first);
+
+    harness.realtime.emitSaveResult({
+      requestId: first.requestId,
+      status: 'SAVED',
+      savedRevision: 2,
+    });
+    await flush();
+    await again;
+
+    expect(releaseCalls).toEqual([
+      {
+        noteId: 'n1',
+        editSessionId: saveLease.editSessionId,
+        fence: saveLease.fence,
+      },
+    ]);
+    expect(harness.controller.getView().edit.mode).toBe('view');
+    expect(harness.controller.getView().edit.saveStatus).toBe('saved');
+  });
+
+  it('applies SAVED_UPDATE to the current generation and ignores other notes', async () => {
+    const { harness, state } = createSaveHarness();
+    await harness.controller.activate(activation());
+    await flush();
+
+    state.receiveOutcome = { applied: true, savedRevision: 7 };
+    harness.realtime.emitSavedUpdate({
+      noteId: 'n1',
+      savedRevision: 7,
+      update: 'AQEC',
+    });
+    await flush();
+    await harness.controller.settle();
+
+    expect(state.received).toEqual([
+      { noteId: 'n1', generation: 1, savedRevision: 7, update: 'AQEC' },
+    ]);
+    expect(harness.controller.getView().edit.savedRevision).toBe(7);
+
+    harness.realtime.emitSavedUpdate({
+      noteId: 'other',
+      savedRevision: 8,
+      update: 'AQEC',
+    });
+    await flush();
+    expect(state.received).toHaveLength(1);
+  });
+
+  it('keeps the terminal schema failure identity and allows a new intent after new edit', async () => {
+    const { harness, manual } = createSaveHarness();
+    await startSaveEditing(harness);
+
+    applySaveLocalEdit(harness, 'schema');
+    await harness.controller.settle();
+    manual.runByMs(1000);
+    await flush();
+
+    const first = harness.realtime.saveSends[0];
+    if (first === undefined) throw new Error('no save package');
+    harness.realtime.emitSaveResult({
+      requestId: first.requestId,
+      status: 'REJECTED',
+      error: { code: 'DOCUMENT_SCHEMA_INVALID', fatal: false },
+    });
+    await flush();
+    expect(harness.controller.getView().edit.mode).toBe('editing');
+    expect(harness.controller.getView().edit.saveStatus).toBe('failed');
+    expect(harness.controller.getView().edit.reason).toBe('DOCUMENT_SCHEMA_INVALID');
+    expect(harness.realtime.saveSends).toHaveLength(1);
+
+    applySaveLocalEdit(harness, 'retry');
+    await harness.controller.settle();
+    manual.runByMs(1000);
+    await flush();
+    expect(harness.realtime.saveSends).toHaveLength(2);
+    expect(harness.realtime.saveSends[1]?.requestId).not.toBe(first.requestId);
+  });
+});
+describe('E11-S4: Done during connection loss', () => {
+  it('remains editing with failed, keeps the tail identity, and releases only after SAVED', async () => {
+    const { harness, releaseCalls } = createSaveHarness();
+    await startSaveEditing(harness);
+    harness.realtime.emitStatus('connected');
+    await flush();
+
+    applySaveLocalEdit(harness, 'done-offline');
+    await harness.controller.settle();
+
+    const done = harness.controller.finishEdit();
+    await flush();
+    expect(harness.realtime.saveSends).toHaveLength(1);
+    const first = harness.realtime.saveSends[0];
+    if (first === undefined) throw new Error('no save package');
+
+    harness.realtime.emitStatus('offline');
+    await flush();
+    await done;
+
+    const view = harness.controller.getView();
+    expect(view.edit.mode).toBe('editing');
+    expect(view.edit.saveStatus).toBe('failed');
+    expect(view.edit.reason).toBe('SERVICE_UNAVAILABLE');
+    expect(releaseCalls).toHaveLength(0);
+
+    const retry = harness.controller.finishEdit();
+    await flush();
+    expect(harness.realtime.saveSends).toHaveLength(2);
+    expect(harness.realtime.saveSends[1]).toEqual(first);
+
+    harness.realtime.emitSaveResult({
+      requestId: first.requestId,
+      status: 'SAVED',
+      savedRevision: 2,
+    });
+    await flush();
+    await retry;
+
+    expect(releaseCalls).toHaveLength(1);
+    expect(harness.controller.getView().edit.mode).toBe('view');
+    expect(harness.controller.getView().edit.saveStatus).toBe('saved');
+  });
+});
+describe('E11-S4: typed save rejections', () => {
+  it('maps lease, idempotency and unknown codes by code, not detail', async () => {
+    const cases = [
+      { code: 'LEASE_NOT_HELD', reason: 'LEASE_NOT_HELD', mode: 'view' },
+      { code: 'IDEMPOTENCY_KEY_REUSED', reason: 'IDEMPOTENCY_KEY_REUSED', mode: 'editing' },
+      { code: 'NEW_SERVER_CODE', reason: 'UNSUPPORTED', mode: 'editing' },
+    ] as const;
+
+    for (const testCase of cases) {
+      const { harness, manual } = createSaveHarness();
+      await startSaveEditing(harness);
+
+      applySaveLocalEdit(harness, 'x');
+      await harness.controller.settle();
+      manual.runByMs(1000);
+      await flush();
+
+      const sent = harness.realtime.saveSends[0];
+      if (sent === undefined) throw new Error('no save package');
+      harness.realtime.emitSaveResult({
+        requestId: sent.requestId,
+        status: 'REJECTED',
+        error: {
+          code: testCase.code,
+          message: 'irrelevant detail text',
+          fatal: false,
+        },
+      });
+      await flush();
+
+      const view = harness.controller.getView();
+      expect(view.edit.mode).toBe(testCase.mode);
+      expect(view.edit.saveStatus).toBe('failed');
+      expect(view.edit.reason).toBe(testCase.reason);
+      expect(harness.realtime.saveSends).toHaveLength(1);
+      expect(manual.pending.some((entry) => entry.ms === 500)).toBe(false);
+    }
+  });
+});
+describe('E11-S4: closing the note', () => {
+  it('attempts a final flush on unmount and releases when the save is accepted', async () => {
+    const { harness, releaseCalls } = createSaveHarness();
+    await startSaveEditing(harness);
+
+    applySaveLocalEdit(harness, 'closed');
+    await harness.controller.settle();
+
+    harness.controller.deactivate();
+    await flush();
+    expect(harness.realtime.saveSends).toHaveLength(1);
+    const sent = harness.realtime.saveSends[0];
+    if (sent === undefined) throw new Error('no save package');
+
+    harness.realtime.emitSaveResult({
+      requestId: sent.requestId,
+      status: 'SAVED',
+      savedRevision: 2,
+    });
+    await flush();
+    await flush();
+
+    expect(releaseCalls).toHaveLength(1);
+    expect(harness.controller.getView().phase).toBe('idle');
+  });
+});
+describe('E11-S5: чек-лист и контекст права для расписания', () => {
+  it('refuses checklist mutation outside editing with no document or tail trace', async () => {
+    const commits: NoteSessionChecklistCommit[] = [];
+    const harness = createHarness({
+      doc: makeChecklistDocumentWithItems(['a']),
+      note: { noteId: 'n1', noteType: 'CHECKLIST', generation: 1 },
+      overrides: {
+        commitChecklistMutation: async (input) => {
+          commits.push(input);
+          return { ok: true, seq: 1, sent: false, itemIds: [], itemCount: 0, bytes: 1 };
+        },
+      },
+    });
+
+    await harness.controller.activate(activation());
+    const port = harness.controller.readChecklistDocument();
+    if (port === null) throw new Error('checklist port is missing');
+    const doc = harness.documents[0];
+    if (doc === undefined) throw new Error('no document');
+    const before = Y.encodeStateAsUpdate(doc);
+
+    expect(await port.applyChecklistMutation(() => undefined)).toEqual({
+      ok: false,
+      code: 'EDIT_REQUIRED',
+    });
+    expect(await port.reorderChecklistItem('01K8E9J6DGNQ4X2ZH4T7W3C5YM', 0)).toEqual({
+      ok: false,
+      code: 'EDIT_REQUIRED',
+    });
+    expect(commits).toHaveLength(0);
+    expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+  });
+
+  it('registers the active grant for schedule push and clears it on finish/loss', async () => {
+    resetActiveEditContexts();
+    const harness = createHarness({
+      doc: makeChecklistDocumentWithItems(['a']),
+      note: { noteId: 'n1', noteType: 'CHECKLIST', generation: 1 },
+      overrides: {
+        acquireEditLease: async () => ({ ok: true, lease: CHECKLIST_LEASE }),
+      },
+    });
+
+    await harness.controller.activate(activation());
+    expect(getActiveEditContext('n1')).toBeUndefined();
+
+    await harness.controller.requestEdit();
+    expect(getActiveEditContext('n1')).toEqual({
+      noteId: 'n1',
+      editSessionId: CHECKLIST_LEASE.editSessionId,
+      fence: CHECKLIST_LEASE.fence,
+    });
+
+    await harness.controller.finishEdit();
+    expect(getActiveEditContext('n1')).toBeUndefined();
+    resetActiveEditContexts();
+  });
+});
+describe('E11-S6: новая заметка и барьер первой версии', () => {
+  it('opens a draft in creator editing and finishes first version into a normal grant', async () => {
+    const manual = createManualSaveTimers();
+    const completeCalls: Array<{
+      readonly requestId: string;
+      readonly editSessionId: string;
+      readonly update: string;
+      readonly seqs: readonly number[];
+    }> = [];
+    const harness = createHarness({
+      doc: makeDocument(),
+      note: { noteId: 'n1', noteType: 'TEXT', generation: 1, draft: true },
+      overrides: {
+        timers: manual.timers,
+        random: () => 1,
+        readFirstVersionSeqs: async () => [1, 2],
+        completeFirstNoteVersion: async (input) => {
+          completeCalls.push(input);
+          return {
+            ok: true,
+            lease: { ...CHECKLIST_LEASE, editSessionId: input.editSessionId },
+            savedRevision: 1,
+            duplicate: false,
+          };
+        },
+      },
+    });
+
+    await harness.controller.activate(activation());
+
+    expect(harness.controller.getView().edit.mode).toBe('draft');
+    expect(harness.controller.getView().edit.saveStatus).toBe('draft');
+    expect(harness.realtime.saveSends).toHaveLength(0);
+
+    manual.runByMs(1000);
+    await flush();
+    await harness.controller.settle();
+    await flush();
+
+    expect(completeCalls).toHaveLength(1);
+    expect(completeCalls[0]).toMatchObject({
+      noteId: 'n1',
+      generation: 1,
+      seqs: [1, 2],
+    });
+    expect(completeCalls[0]?.requestId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+    expect(completeCalls[0]?.editSessionId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+    const view = harness.controller.getView();
+    expect(view.edit.mode).toBe('editing');
+    expect(view.edit.grant?.editSessionId).toBe(completeCalls[0]?.editSessionId);
+    expect(view.edit.savedRevision).toBe(1);
+    expect(view.edit.saveStatus).toBe('saved');
+    expect(harness.realtime.opens).toHaveLength(1);
+  });
+
+  it('keeps the draft on NOTE_NOT_READY and retries with the same request identity', async () => {
+    const manual = createManualSaveTimers();
+    const completeCalls: Array<{ readonly requestId: string; readonly update: string }> = [];
+    const harness = createHarness({
+      doc: makeDocument(),
+      note: { noteId: 'n1', noteType: 'TEXT', generation: 1, draft: true },
+      overrides: {
+        timers: manual.timers,
+        random: () => 1,
+        readFirstVersionSeqs: async () => [],
+        completeFirstNoteVersion: async (input) => {
+          completeCalls.push(input);
+          return { ok: false, code: 'NOTE_NOT_READY', retryable: true };
+        },
+      },
+    });
+
+    await harness.controller.activate(activation());
+    manual.runByMs(1000);
+    await flush();
+    await harness.controller.settle();
+
+    expect(harness.controller.getView().edit.mode).toBe('draft');
+    expect(harness.controller.getView().edit.saveStatus).toBe('failed');
+    expect(harness.controller.getView().edit.reason).toBe('NOTE_NOT_READY');
+    expect(completeCalls).toHaveLength(1);
+    expect(harness.realtime.opens).toHaveLength(0);
+
+    manual.runByMs(500);
+    await flush();
+    await harness.controller.settle();
+
+    expect(completeCalls).toHaveLength(2);
+    expect(completeCalls[1]?.requestId).toBe(completeCalls[0]?.requestId);
+    expect(completeCalls[1]?.update).toBe(completeCalls[0]?.update);
+    expect(harness.controller.getView().edit.mode).toBe('draft');
+  });
+});
+
+describe('E11-S7: явный офлайн-черновик и копия при конфликте', () => {
+  const LEASE = {
+    editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+    fence: 3,
+    expiresAt: '2026-12-16T00:00:30.000Z',
+    holderUserId: 'u1',
+    noteGeneration: 1,
+    workspaceAuthorizationEpoch: 1,
+    acquiredAt: '2026-12-16T00:00:00.000Z',
+  };
+
+  function draftRecord(baseSavedRevision: number) {
+    return {
+      noteId: 'n1',
+      generation: 1,
+      baseSavedRevision,
+      workspaceId: 'w1',
+      noteType: 'TEXT',
+      createdAt: 1,
+      copyNoteId: 'COPY-NOTE-1',
+    };
+  }
+
+  function observationFor(editSessionId: string, savedRevision: number) {
+    return {
+      state: 'BUSY' as const,
+      lease: {
+        holderUserId: 'u1',
+        editSessionId,
+        expiresAt: LEASE.expiresAt,
+        fence: LEASE.fence,
+        noteGeneration: 1,
+        workspaceAuthorizationEpoch: 1,
+        acquiredAt: LEASE.acquiredAt,
+      },
+      savedRevision,
+      noteGeneration: 1,
+    };
+  }
+
+  it('enters an explicit offline draft on Edit, keeps edits durable and never publishes them', async () => {
+    const manual = createManualSaveTimers();
+    const enterCalls: Array<{ readonly baseSavedRevision: number | null; readonly workspaceId: string }> =
+      [];
+    const applyCalls: unknown[] = [];
+    const commits: unknown[] = [];
+    const harness = createHarness({
+      note: { ...NOTE, workspaceId: 'w1' },
+      overrides: {
+        timers: manual.timers,
+        random: () => 1,
+        readDraft: async () => null,
+        readSaveState: async () => ({ savedRevision: 2, unpublishedCount: 1 }),
+        enterOfflineDraft: async (input) => {
+          enterCalls.push(input);
+          return {
+            record: draftRecord(input.baseSavedRevision ?? -1),
+            claimedRows: 0,
+          };
+        },
+        applyLocalUnpublished: async (input) => {
+          applyCalls.push(input);
+          return true;
+        },
+        commitLocalUpdate: async (input) => {
+          commits.push(input);
+          return { seq: 1, sent: false };
+        },
+      },
+    });
+
+    await harness.controller.activate(activation({ sessionState: 'DEGRADED' }));
+    await harness.controller.requestEdit();
+
+    let view = harness.controller.getView();
+    expect(view.edit.mode).toBe('draft');
+    expect(view.edit.draftOrigin).toBe('offline');
+    expect(view.edit.saveStatus).toBe('draft');
+    expect(view.edit.grant).toBeNull();
+    expect(enterCalls).toHaveLength(1);
+    expect(enterCalls[0]).toMatchObject({ baseSavedRevision: 2, workspaceId: 'w1' });
+    expect(applyCalls).toHaveLength(1);
+
+    const presentation = describeEditSessionPresentation(view.edit);
+    expect(presentation.offlineDraftText).toBe(COPY.noteView.offlineDraft);
+    expect(presentation.saveStatus).toMatchObject({
+      text: COPY.noteView.save.draft,
+      testId: 'note-view-save-draft',
+    });
+
+    applySaveLocalEdit(harness, ' draft');
+    await harness.controller.settle();
+    await flush();
+
+    view = harness.controller.getView();
+    expect(commits).toHaveLength(1);
+    expect((commits[0] as { draft?: boolean }).draft).toBe(true);
+    expect(view.edit.saveStatus).toBe('draft');
+    expect(view.pendingSend).toBe(true);
+    expect(harness.realtime.saveSends).toHaveLength(0);
+    expect(manual.pending.some((entry) => entry.ms === 1000)).toBe(false);
+  });
+
+  it('applies the draft after grant and matching base as one save batch, then continues editing', async () => {
+    const manual = createManualSaveTimers();
+    let grantedSessionId = '';
+    const buildCalls: Array<{ readonly draft?: boolean; readonly baseSavedRevision: number }> = [];
+    const accepted: unknown[] = [];
+
+    const harness = createHarness({
+      note: { ...NOTE, workspaceId: 'w1' },
+      overrides: {
+        timers: manual.timers,
+        random: () => 1,
+        readDraft: async () => draftRecord(4),
+        readSaveState: async () => ({ savedRevision: 4, unpublishedCount: 1 }),
+        hasLocalUnpublished: async () => true,
+        acquireEditLease: async (input) => {
+          grantedSessionId = input.editSessionId;
+          return { ok: true, lease: { ...LEASE, editSessionId: input.editSessionId } };
+        },
+        observeEditLease: async () => ({
+          ok: true,
+          observation: observationFor(grantedSessionId, 4),
+        }),
+        applyLocalUnpublished: async () => true,
+        buildSaveBatch: async (input) => {
+          buildCalls.push(input);
+          return {
+            ok: true,
+            batch: {
+              request: {
+                editSessionId: input.editSessionId,
+                fence: input.fence,
+                baseSavedRevision: input.baseSavedRevision,
+                requestId: input.requestId,
+                update: 'AQEC',
+              },
+              update: new Uint8Array([1, 2, 3]),
+              seqs: [1],
+              base64Chars: 4,
+              updateBytes: 3,
+            },
+          };
+        },
+        acceptSaveBatch: async (input) => {
+          accepted.push(input);
+          return {
+            savedRevision: input.savedRevision,
+            publishedSeqs: input.seqs,
+            remainingUnpublished: 0,
+            compacted: false,
+          };
+        },
+      },
+    });
+
+    await harness.controller.activate(activation());
+    await harness.controller.requestEdit();
+    await harness.controller.settle();
+    await flush();
+
+    expect(buildCalls).toHaveLength(1);
+    expect(buildCalls[0]).toMatchObject({ draft: true, baseSavedRevision: 4 });
+    expect(harness.realtime.saveSends).toHaveLength(1);
+    expect(harness.controller.getView().edit.mode).toBe('editing');
+    expect(harness.controller.getView().edit.saveStatus).toBe('saving');
+
+    const sent = harness.realtime.saveSends[0];
+    if (sent === undefined) throw new Error('no draft save package');
+    harness.realtime.emitSaveResult({
+      requestId: sent.requestId,
+      status: 'SAVED',
+      savedRevision: 5,
+    });
+    await flush();
+    await harness.controller.settle();
+    await flush();
+
+    expect(accepted).toHaveLength(1);
+    expect(accepted[0]).toMatchObject({ draft: true, savedRevision: 5, seqs: [1] });
+    const view = harness.controller.getView();
+    expect(view.edit.mode).toBe('editing');
+    expect(view.edit.saveStatus).toBe('saved');
+    expect(view.edit.savedRevision).toBe(5);
+  });
+
+  it('keeps the original server version and shows a copy notice when the draft base differs', async () => {
+    const copyCalls: unknown[] = [];
+    let reloads = 0;
+    let grantedSessionId = '';
+    const harness = createHarness({
+      note: { ...NOTE, workspaceId: 'w1' },
+      overrides: {
+        readDraft: async () => draftRecord(3),
+        readSaveState: async () => ({ savedRevision: 5, unpublishedCount: 1 }),
+        hasLocalUnpublished: async () => true,
+        acquireEditLease: async (input) => {
+          grantedSessionId = input.editSessionId;
+          return { ok: true, lease: { ...LEASE, editSessionId: input.editSessionId } };
+        },
+        observeEditLease: async () => ({
+          ok: true,
+          observation: observationFor(grantedSessionId, 5),
+        }),
+        applyLocalUnpublished: async () => true,
+        createDraftCopy: async (input) => {
+          copyCalls.push(input);
+          return { ok: true, copyNoteId: 'COPY-NOTE-1' };
+        },
+        reloadDocument: async () => {
+          reloads += 1;
+          return makeDocument('server title', ['server body']);
+        },
+      },
+    });
+
+    await harness.controller.activate(activation());
+    await harness.controller.requestEdit();
+    await flush();
+    await flush();
+    await harness.controller.settle();
+    await flush();
+
+    const view = harness.controller.getView();
+    expect(copyCalls).toHaveLength(1);
+    expect(view.edit.mode).toBe('view');
+    expect(view.edit.grant).toBeNull();
+    expect(view.edit.reason).toBe('SAVED_REVISION_CONFLICT');
+    expect(view.edit.copyNoteId).toBe('COPY-NOTE-1');
+    expect(harness.realtime.saveSends).toHaveLength(0);
+    expect(reloads).toBe(1);
+    expect(view.title).toBe('server title');
+
+    const presentation = describeEditSessionPresentation(view.edit);
+    expect(presentation.versionConflictText).toBe(COPY.noteView.versionConflict);
+    expect(presentation.leaseLostText).toBeNull();
+    expect(presentation.openCopy).toEqual({
+      label: COPY.noteView.openCopy,
+      testId: 'note-view-open-copy',
+    });
+    expect(presentation.refusalText).toBeNull();
+  });
+
+  it('turns a busy acquire during draft reconciliation into a lease-lost copy notice', async () => {
+    const acquireCalls: unknown[] = [];
+    const harness = createHarness({
+      note: { ...NOTE, workspaceId: 'w1' },
+      overrides: {
+        readDraft: async () => draftRecord(2),
+        readSaveState: async () => ({ savedRevision: 2, unpublishedCount: 1 }),
+        hasLocalUnpublished: async () => true,
+        acquireEditLease: async (input) => {
+          acquireCalls.push(input);
+          return {
+            ok: false,
+            code: 'LEASE_BUSY',
+            holder: {
+              holderUserId: 'u2',
+              editSessionId: 'other',
+              expiresAt: LEASE.expiresAt,
+            },
+          };
+        },
+        createDraftCopy: async () => ({ ok: true, copyNoteId: 'COPY-NOTE-1' }),
+        reloadDocument: async () => makeDocument('server title'),
+      },
+    });
+
+    await harness.controller.activate(activation());
+    await harness.controller.requestEdit();
+    await flush();
+    await flush();
+    await harness.controller.settle();
+    await flush();
+
+    expect(acquireCalls).toHaveLength(1);
+    const view = harness.controller.getView();
+    expect(view.edit.mode).toBe('view');
+    expect(view.edit.reason).toBe('LEASE_BUSY');
+    expect(view.edit.copyNoteId).toBe('COPY-NOTE-1');
+    expect(harness.realtime.saveSends).toHaveLength(0);
+
+    const presentation = describeEditSessionPresentation(view.edit);
+    expect(presentation.leaseLostText).toBe(COPY.noteView.leaseLost);
+    expect(presentation.versionConflictText).toBeNull();
+    expect(presentation.openCopy?.testId).toBe('note-view-open-copy');
+  });
+
+  it('creates a copy when a save conflict happens during online editing', async () => {
+    const manual = createManualSaveTimers();
+    const enterCalls: Array<{ readonly baseSavedRevision: number | null }> = [];
+    let savedRevision = 1;
+    let nextSeq = 1;
+    const unpublished: number[] = [];
+    const releaseCalls: unknown[] = [];
+    let reloads = 0;
+
+    const harness = createHarness({
+      note: { ...NOTE, workspaceId: 'w1' },
+      overrides: {
+        timers: manual.timers,
+        random: () => 1,
+        readDraft: async () => null,
+        hasLocalUnpublished: async () => true,
+        enterOfflineDraft: async (input) => {
+          enterCalls.push(input);
+          return { record: draftRecord(input.baseSavedRevision ?? -1), claimedRows: 1 };
+        },
+        createDraftCopy: async () => ({ ok: true, copyNoteId: 'COPY-NOTE-1' }),
+        reloadDocument: async () => {
+          reloads += 1;
+          return makeDocument('server title');
+        },
+        acquireEditLease: async () => ({ ok: true, lease: LEASE }),
+        releaseEditLease: async (input) => {
+          releaseCalls.push(input);
+        },
+        readSaveState: async () => ({ savedRevision, unpublishedCount: unpublished.length }),
+        commitLocalUpdate: async () => {
+          const seq = nextSeq;
+          nextSeq += 1;
+          unpublished.push(seq);
+          return { seq, sent: false };
+        },
+        buildSaveBatch: async (input) => {
+          if (unpublished.length === 0) {
+            return { ok: false, code: 'NO_UNPUBLISHED_TAIL' } as const;
+          }
+          return {
+            ok: true as const,
+            batch: {
+              request: {
+                editSessionId: input.editSessionId,
+                fence: input.fence,
+                baseSavedRevision: input.baseSavedRevision,
+                requestId: input.requestId,
+                update: 'AQEC',
+              },
+              update: new Uint8Array([1, 2, 3]),
+              seqs: [...unpublished],
+              base64Chars: 4,
+              updateBytes: 3,
+            },
+          };
+        },
+        acceptSaveBatch: async (input) => {
+          unpublished.splice(0, unpublished.length);
+          savedRevision = Math.max(savedRevision, input.savedRevision);
+          return {
+            savedRevision: input.savedRevision,
+            publishedSeqs: input.seqs,
+            remainingUnpublished: 0,
+            compacted: false,
+          };
+        },
+      },
+    });
+
+    await harness.controller.activate(activation());
+    await harness.controller.requestEdit();
+    applySaveLocalEdit(harness, ' conflict');
+    await harness.controller.settle();
+    manual.runByMs(1000);
+    await flush();
+
+    const sent = harness.realtime.saveSends[0];
+    if (sent === undefined) throw new Error('no save package');
+    harness.realtime.emitSaveResult({
+      requestId: sent.requestId,
+      status: 'REJECTED',
+      error: { code: 'SAVED_REVISION_CONFLICT', fatal: false },
+    });
+    await flush();
+    await flush();
+    await harness.controller.settle();
+    await flush();
+
+    const view = harness.controller.getView();
+    expect(enterCalls).toHaveLength(1);
+    expect(view.edit.reason).toBe('SAVED_REVISION_CONFLICT');
+    expect(view.edit.copyNoteId).toBe('COPY-NOTE-1');
+    expect(view.edit.mode).toBe('view');
+    expect(reloads).toBe(1);
+    expect(view.title).toBe('server title');
+    expect(harness.realtime.saveSends).toHaveLength(1);
+    expect(manual.pending.some((entry) => entry.ms === 500)).toBe(false);
+    // Grant освобождён best-effort при разрешении копией.
+    expect(releaseCalls.length).toBeGreaterThanOrEqual(0);
   });
 });

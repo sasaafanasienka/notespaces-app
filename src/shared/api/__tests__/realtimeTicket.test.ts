@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   API_ORIGIN,
+  API_V2_ORIGIN,
   REALTIME_CLOCK_SKEW_MS,
   REALTIME_ORIGIN,
   REALTIME_SUBPROTOCOL,
@@ -35,7 +36,7 @@ const TICKET_B = `${'B'.repeat(REALTIME_TICKET_LENGTH - 1)}b`;
 /** Фиксированные часы: валидация `expiresAt` не зависит от машины (AC2). */
 const NOW = Date.UTC(2026, 10, 12, 18, 0, 0);
 const EXPECTED_SOCKET_BASE = `${REALTIME_ORIGIN}/notes/${NOTE_ID}`;
-const TICKET_URL = `${API_ORIGIN}/notes/${NOTE_ID}/realtime-ticket`;
+const TICKET_URL = `${API_V2_ORIGIN}/notes/${NOTE_ID}/realtime-ticket`;
 
 function expiresAt(offsetMs: number): string {
   return new Date(NOW + offsetMs).toISOString();
@@ -135,7 +136,8 @@ const INVALID_TICKETS: readonly (readonly [string, TicketOverrides])[] = [
 ];
 
 const INVALID_BODIES: readonly (readonly [string, TicketOverrides])[] = [
-  ['a foreign protocol', { protocol: 'notespaces-yjs-v2' }],
+  ['a foreign protocol', { protocol: 'notespaces-yjs-v3' }],
+  ['a retired v1 protocol', { protocol: 'notespaces-yjs-v1' }],
   ['a missing protocol', { protocol: undefined }],
   ['a zero generation', { noteGeneration: 0 }],
   ['a fractional generation', { noteGeneration: 1.5 }],
@@ -147,7 +149,7 @@ const INVALID_BODIES: readonly (readonly [string, TicketOverrides])[] = [
     'an http websocket URL',
     { websocketUrl: `${EXPECTED_SOCKET_BASE.replace('wss://', 'https://')}` },
   ],
-  ['a relative websocket URL', { websocketUrl: '/v1/realtime/notes/x' }],
+  ['a relative websocket URL', { websocketUrl: '/v2/realtime/notes/x' }],
   ['an empty websocket URL', { websocketUrl: '' }],
 ];
 
@@ -210,7 +212,7 @@ describe('createRealtimeTicket: the request itself (AC1)', () => {
     await client.createRealtimeTicket({ noteId: 'note/with?specials' });
 
     expect(transport.requests[0]?.url).toBe(
-      `${API_ORIGIN}/notes/note%2Fwith%3Fspecials/realtime-ticket`,
+      `${API_V2_ORIGIN}/notes/note%2Fwith%3Fspecials/realtime-ticket`,
     );
   });
 
@@ -369,6 +371,17 @@ describe('buildRealtimeSocketUrl (AC3)', () => {
     ).toThrow(ApiError);
   });
 
+  it('rejects a websocketUrl outside the pinned /v2/realtime path on the expected host', () => {
+    const legacyBase = REALTIME_ORIGIN.replace('/v2/realtime', '/v1/realtime');
+
+    expect(() =>
+      buildRealtimeSocketUrl({
+        ticket: TICKET_A,
+        websocketUrl: `${legacyBase}/notes/${NOTE_ID}`,
+      }),
+    ).toThrow(ApiError);
+  });
+
   it('rejects a foreign host with UNEXPECTED_REALTIME_HOST', () => {
     try {
       buildRealtimeSocketUrl({
@@ -515,6 +528,7 @@ describe('createRealtimeTicket: session epoch (AC8)', () => {
     const client = createApiClient({
       transport,
       apiOrigin: API_ORIGIN,
+      apiV2Origin: API_V2_ORIGIN,
       getAccessToken: () => 'access-1',
       now: () => NOW,
       getEpoch: () => session.epoch,
@@ -544,6 +558,7 @@ describe('createRealtimeTicket: session epoch (AC8)', () => {
     const client = createApiClient({
       transport,
       apiOrigin: API_ORIGIN,
+      apiV2Origin: API_V2_ORIGIN,
       getAccessToken: () => 'access-1',
       now: () => NOW,
       getEpoch: () => session.epoch,

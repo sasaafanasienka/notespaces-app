@@ -9,9 +9,11 @@ import {
   createNoteInput,
   deleteNoteInput,
   deleteScheduleInput,
+  patchOccurrenceInput,
   putScheduleInput,
   readRows,
   restoreNoteInput,
+  TEST_OCCURRENCE_ID,
   TEST_WORKSPACE_ID,
   type RawOutboxRow,
 } from '../outbox/__tests__/support';
@@ -863,7 +865,87 @@ describe('расписание в push: ветка и каскад (E7-S3, AC5)'
 
     const result = await fixture.run();
     expect(result.outcome).toBe('sent');
-    expect(fixture.transport.requests[0]?.body).toBe(`{"commands":[${command.payloadJson}]}`);
+    expect(fixture.transport.requests[0]?.body).toBe(
+      `{"commands":[${command.payloadJson}],"editContexts":${JSON.stringify([
+        {
+          noteId: '01JNOTE-DELETE-SCHEDULE',
+          editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+          fence: 1,
+        },
+      ])}}`,
+    );
     expect(rowOf(await readRows(fixture.db), command.commandId).state).toBe('APPLIED');
+  });
+});
+
+describe('E11-S5: editContexts в sync push', () => {
+  it('sends editContexts alongside immutable command bytes for schedule commands', async () => {
+    fixture = await openPushFixture();
+    const noteId = '01JNOTE-EDIT-CONTEXT';
+    const command = await fixture.enqueue(putScheduleInput(noteId));
+    fixture.transport.push(pushResponse([appliedResult(command.commandId, noteId, 2)]));
+
+    const result = await fixture.run();
+    expect(result.outcome).toBe('sent');
+
+    const body = JSON.parse(fixture.transport.requests[0]?.body ?? '{}') as {
+      commands?: unknown[];
+      editContexts?: unknown[];
+    };
+    expect(body.commands).toEqual([JSON.parse(command.payloadJson)]);
+    expect(body.editContexts).toEqual([
+      {
+        noteId,
+        editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+        fence: 1,
+      },
+    ]);
+    // The command body itself stayed byte-identical.
+    expect(fixture.transport.requests[0]?.body).toContain(command.payloadJson);
+  });
+
+  it('does not send schedule commands without an active grant/fence', async () => {
+    fixture = await openPushFixture({ getEditContext: () => undefined });
+    const noteId = '01JNOTE-NO-CONTEXT';
+    const command = await fixture.enqueue(putScheduleInput(noteId));
+
+    const result = await fixture.run();
+
+    expect(result).toEqual({ outcome: 'empty' });
+    expect(fixture.transport.requests).toHaveLength(0);
+    expect(rowOf(await readRows(fixture.db), command.commandId).state).toBe('PENDING');
+  });
+
+  it('does not attach editContexts to occurrence commands (outside lease)', async () => {
+    fixture = await openPushFixture();
+    const command = await fixture.enqueue(patchOccurrenceInput(TEST_OCCURRENCE_ID));
+    fixture.transport.push(
+      pushResponse([appliedResult(command.commandId, TEST_OCCURRENCE_ID, 3)]),
+    );
+
+    const result = await fixture.run();
+    expect(result.outcome).toBe('sent');
+
+    const body = fixture.transport.requests[0]?.body ?? '';
+    expect(body).toBe(`{"commands":[${command.payloadJson}]}`);
+    expect(body).not.toContain('editContexts');
+    expect(rowOf(await readRows(fixture.db), command.commandId).state).toBe('APPLIED');
+  });
+
+  it('returns a lease-rejected schedule command to PENDING without cascading', async () => {
+    fixture = await openPushFixture();
+    const noteId = '01JNOTE-LEASE-REJECT';
+    const command = await fixture.enqueue(putScheduleInput(noteId));
+    fixture.transport.push(pushResponse([rejectedResult(command.commandId, 'LEASE_NOT_HELD')]));
+
+    const first = await fixture.run();
+    expect(first.outcome).toBe('sent');
+    expect(rowOf(await readRows(fixture.db), command.commandId).state).toBe('PENDING');
+
+    fixture.transport.push(pushResponse([appliedResult(command.commandId, noteId, 2)]));
+    const second = await fixture.run();
+    expect(second.outcome).toBe('sent');
+    expect(rowOf(await readRows(fixture.db), command.commandId).state).toBe('APPLIED');
+    expect(fixture.transport.requests[1]?.body).toBe(fixture.transport.requests[0]?.body);
   });
 });

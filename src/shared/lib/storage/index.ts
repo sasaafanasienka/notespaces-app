@@ -80,6 +80,13 @@ export {
   type WorkspaceDirectoryRecord,
   type WorkspaceDirectoryRow,
 } from './repositories/workspacesRepository';
+export {
+  readSavedRevision,
+  writeSavedRevision,
+  writeSavedRevisionInTransaction,
+  type SavedRevisionScope,
+  type WriteSavedRevisionInput,
+} from './repositories/savedRevisionsRepository';
 export { toNoteTypeValue } from './repositories/noteMapping';
 export {
   UNSUPPORTED,

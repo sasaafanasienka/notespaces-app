@@ -38,24 +38,23 @@
  */
 
 import { openAppDatabase, type Db } from '../../storage';
-import { readTail } from './tailRepository';
+import { listUnpublished } from './tailRepository';
 import type { TailUpdate } from './types';
 
-/** Что переотправить: пара `(noteId, generation)` и точка отправки (AC1). */
+/**
+ * Что переотправить: пара `(noteId, generation)` и точка отправки.
+ *
+ * Контракт 2.0.0 (AD-59): переотправка SYNC-апдейтов отключена. Поле `send`
+ * оставлено необязательным только для совместимости сигнатур до S4 и НЕ
+ * вызывается; хвост остаётся durable и ждёт save-пакета.
+ */
 export interface ResendPendingTailInput {
   /** Заметка, чей хвост читается (`yjs_updates.note_id`). */
   readonly noteId: string;
   /** Поколение открытого документа; строки другого поколения не читаются (AD-35). */
   readonly generation: number;
-  /**
-   * Отправка байтов строки; в приложении — `RealtimeHandle.sendUpdate`.
-   *
-   * `false` — кадр не ушёл (сокет закрыт, чужой `epoch`, отозванный доступ):
-   * проход останавливается, а оставшиеся строки ждут следующего соединения.
-   * Ничего не подтверждается: `true` здесь значит «сокет принял байты», а не
-   * «сервер применил и подтвердил» (AD-5).
-   */
-  readonly send: (update: Uint8Array) => boolean;
+  /** Игнорируется в 2.0.0: SYNC-запись удалена, остаётся только учёт хвоста. */
+  readonly send?: (update: Uint8Array) => boolean;
 }
 
 /** Зависимости: всё, что тесту нужно подменить. */
@@ -86,7 +85,7 @@ export type ResendPendingTailOutcome =
       readonly code: 'TAIL_READ_FAILED';
     };
 
-/** Строки, которые подлежат переотправке: не подтверждённые и не карантинные. */
+/** Строки, которые подлежат переотправке: неопубликованный локальный хвост. */
 function isSendable(row: TailUpdate): boolean {
   return !row.acked && !row.quarantined;
 }
@@ -109,7 +108,7 @@ export async function resendPendingTail(
 
   try {
     const db = await openDatabase();
-    rows = await readTail(db.driver, {
+    rows = await listUnpublished(db.driver, {
       noteId: input.noteId,
       generation: input.generation,
     });
@@ -120,15 +119,8 @@ export async function resendPendingTail(
   }
 
   const pending = rows.filter(isSendable).sort((left, right) => left.seq - right.seq);
-  let sent = 0;
 
-  for (const row of pending) {
-    if (!input.send(row.update)) {
-      return { ok: true, sent, remaining: pending.length - sent };
-    }
-
-    sent += 1;
-  }
-
-  return { ok: true, sent, remaining: 0 };
+  // В 2.0.0 локальный хвост не публикуется SYNC-кадрами: ни один байт не
+  // уходит в сокет и ничего не подтверждается. Возвращаем честный остаток.
+  return { ok: true, sent: 0, remaining: pending.length };
 }

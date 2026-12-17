@@ -32,7 +32,7 @@ import {
   type ProblemCodeValue,
 } from '../../api';
 import { CONTENT_MAX_BASE64_CHARS, CONTENT_MAX_NOTE_BYTES } from '../../config';
-import { openAppDatabase, type Db, type SqlDriver } from '../storage';
+import { openAppDatabase, writeSavedRevision, type Db, type SqlDriver } from '../storage';
 import { enforceContentBudgetInTransaction } from './budget/eviction';
 import { decodeBase64 } from './codec';
 import { applyNoteContent } from './document';
@@ -48,6 +48,7 @@ import {
   markContentUnavailable,
   type NoteContentUnavailableReason,
 } from './state';
+import { countUnpublished } from './tail/tailRepository';
 import { getTitleWriter, type TitleWriter } from './title/titleWriter';
 
 /**
@@ -230,6 +231,8 @@ export type NoteContentLoadResult =
       readonly preview?: string;
       /** Длина записанного `state` в байтах (AC5: `length(state) > 0`). */
       readonly stateBytes: number;
+      /** Серверная ревизия сохранённой версии из `NoteContent` 2.0.0. */
+      readonly savedRevision: number;
       /**
        * Длина скачанного `update` в байтах — тела ответа, а не base64 (AC3 E2-S5).
        *
@@ -345,6 +348,27 @@ export async function loadNoteContent(
     return { kind: 'unavailable', reason: fetched.reason, code: fetched.code };
   }
 
+  // E11-S4 AC7: bootstrap/prefetch never overwrites a note that still has an
+  // unpublished local tail. The tail stays durable and will be saved (or
+  // resolved as a conflict) under the lease; its base revision is not moved by
+  // a server version that has not been applied. Returning the existing local
+  // validator makes the prefetch window treat this as "no new content".
+  if (
+    (await countUnpublished(db.driver, {
+      noteId: input.noteId,
+      generation: input.noteGeneration,
+    })) > 0
+  ) {
+    return {
+      kind: 'not-modified',
+      etag: snapshotMeta?.etag ?? fetched.etag,
+      preview: await readLocalNotePreview(db.driver, {
+        noteId: input.noteId,
+        noteGeneration: input.noteGeneration,
+      }),
+    };
+  }
+
   const update = decodeNoteContentUpdate(fetched.body);
   const applied = applyNoteContent({
     update,
@@ -384,6 +408,12 @@ export async function loadNoteContent(
     },
   );
 
+  await writeSavedRevision(db.driver, {
+    noteId: input.noteId,
+    generation: input.noteGeneration,
+    savedRevision: fetched.body.savedRevision,
+  });
+
   clearContentUnavailable(input.noteId, input.noteGeneration);
   // Документ живёт дальше только в писателе заголовка: он прочитает из него
   // текст в момент срабатывания дебаунса, а не сейчас (AD-26).
@@ -395,6 +425,7 @@ export async function loadNoteContent(
     title: applied.title,
     preview: applied.preview,
     stateBytes: state.length,
+    savedRevision: fetched.body.savedRevision,
     updateBytes: update.length,
   };
 }

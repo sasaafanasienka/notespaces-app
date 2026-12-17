@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Общая оснастка тестов оркестратора сессии (E6-S7).
  *
  * Две фикстуры по двум разным вопросам, и ни одного утверждения:
@@ -176,6 +176,7 @@ export async function openSessionFixture(
   const client = createApiClient({
     transport,
     apiOrigin: TEST_API_ORIGIN,
+    apiV2Origin: 'https://api.test/v2',
     getAccessToken: () => TEST_ACCESS_TOKEN,
     sleep: async () => undefined,
     random: () => 0.5,

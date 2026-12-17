@@ -317,7 +317,7 @@ async function runScenarioOnce(): Promise<ScenarioNumbers> {
   for (const text of ITEM_TEXTS.slice(0, 3)) {
     const added = await note.editor().addItem();
 
-    expect(added).toMatchObject({ ok: true, itemCount: itemsAdded + 1, sent: true });
+    expect(added).toMatchObject({ ok: true, itemCount: itemsAdded + 1, sent: false });
     itemsAdded += 1;
 
     const rows = note.editor().state.rows;
@@ -363,7 +363,7 @@ async function runScenarioOnce(): Promise<ScenarioNumbers> {
   const checkedBefore = await s.tailRows(CHECKLIST_NOTE_ID);
   const marked = await note.editor().setItemChecked(checkedId, true);
 
-  expect(marked).toMatchObject({ ok: true, sent: true, itemCount: 3 });
+  expect(marked).toMatchObject({ ok: true, sent: false, itemCount: 3 });
 
   const afterCheck = readChecklistItemsWithChecked(doc);
 
@@ -500,34 +500,20 @@ async function runScenarioOnce(): Promise<ScenarioNumbers> {
   // Текст правки на месте: офлайн ничего не теряет (AD-5).
   expect(restarted.editor().state.rows.at(-1)?.text).toBe(ITEM_TEXTS[3]);
 
-  // --- Шаг 7: `connected` → переотправка теми же байтами в порядке `seq`
+  // --- Шаг 7: `connected` в 2.0.0 не переотправляет SYNC-хвост
   const sendsBefore = restarted.realtime.sends.length;
 
-  restarted.realtime.setSendResult(() => true);
   restarted.realtime.emitStatus('connected');
   await restarted.controller.settle();
 
   const resent = restarted.realtime.sends.slice(sendsBefore);
   const pendingAfter = await s.tailRows(CHECKLIST_NOTE_ID);
 
-  // Переотправляется **весь** неподтверждённый хвост: `acked = 0` — это «не
-  // подтверждено», а не «не отправлено» (AD-5), поэтому DS-строка тоже едет.
-  expect(resent).toHaveLength(pendingRows.length);
-  expect(resent.map((frame) => frame.noteId)).toEqual(
-    pendingRows.map(() => CHECKLIST_NOTE_ID),
-  );
-
-  for (const [index, frame] of resent.entries()) {
-    const row = pendingRows[index];
-
-    if (row === undefined) throw new Error('expected the pending row');
-
-    expect(sameBytes(frame.update, row.update)).toBe(true);
-  }
-
-  // `acked` не изменился и новых строк не появилось: отправка — не подтверждение.
+  // Контракт 2.0.0: локальный хвост публикуется только save-пакетом (S4),
+  // поэтому SYNC-переотправки нет; строки остаются durable.
+  expect(resent).toHaveLength(0);
   expect(pendingAfter).toEqual(pendingRows);
-  expect(restarted.controller.getView().pendingSend).toBe(false);
+  expect(restarted.controller.getView().pendingSend).toBe(true);
 
   // --- Шаг 8: сессия сводит входящий апдейт (чужой пункт)
   const liveDoc = restarted.doc();
@@ -673,6 +659,8 @@ async function runScenarioOnce(): Promise<ScenarioNumbers> {
     'schedules',
     'occurrences',
     'workspaces',
+    'note_saved_revisions',
+    'note_drafts',
   ]);
 
   // Ни одной команды чек-листа в outbox: единственная строка — occurrence-команда
@@ -795,7 +783,7 @@ describe('E9-S6 — чек-лист проживает полный путь о�
     expect(first.yjsUpdates).toBe(4);
     expect(first.deleteSetRows).toBe(1);
     expect(first.pendingAfterOffline).toBe(3);
-    expect(first.resends).toBe(3);
+    expect(first.resends).toBe(0);
     expect(first.sessions).toBe(3);
     expect(first.compactions).toBe(1);
     expect(first.compacted).toBe(1);
@@ -807,7 +795,7 @@ describe('E9-S6 — чек-лист проживает полный путь о�
     expect(first.requests).toEqual({ GET: first.pullPages + first.contentReads });
     expect(first.rows['outbox']).toBe(1);
     expect(first.rows['access_revocations']).toBe(0);
-    expect(first.schemaVersion).toBe(8);
+    expect(first.schemaVersion).toBe(10);
 
     // Строка замера не содержит контента (AD-39): проверяется по форме, а не на
     // глаз — ни `checklistState`, ни текста, ни base64, и ключи ровно ожидаемые.

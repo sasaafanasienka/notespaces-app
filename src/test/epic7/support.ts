@@ -501,6 +501,12 @@ export async function openEpicScenario(): Promise<EpicScenario> {
     driver: db.driver,
     client,
     getEpoch: () => 1,
+    // E11-S5: сценарий E7 пишет расписание от подтверждённого редактора.
+    getEditContext: (noteId) => ({
+      noteId,
+      editSessionId: '01K8E9J6DGNQ4X2ZH4T7W3C5Y1',
+      fence: 1,
+    }),
     random: () => 0.5,
     baseDelayMs: 500,
     sleep: async () => undefined,

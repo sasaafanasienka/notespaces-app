@@ -48,7 +48,7 @@ export const NOTE_COLUMNS = [
 
 const NOTE_TYPES: readonly string[] = ['TEXT', 'CHECKLIST'];
 
-const NOTE_LIFECYCLES: readonly string[] = ['READY', 'TOMBSTONED', 'PURGING', 'PURGED'];
+const NOTE_LIFECYCLES: readonly string[] = ['CREATING', 'READY', 'TOMBSTONED', 'PURGING', 'PURGED'];
 
 function isNoteType(value: string): value is NoteType {
   return NOTE_TYPES.includes(value);

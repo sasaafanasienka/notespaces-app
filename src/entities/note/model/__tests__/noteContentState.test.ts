@@ -111,7 +111,7 @@ describe('contentState: loading (AC7)', () => {
       load: async () => {
         state = 'loaded';
 
-        return { kind: 'applied', etag: '"ncb1"', title: 'Заголовок', stateBytes: 52, updateBytes: 48 };
+        return { kind: 'applied', etag: '"ncb1"', title: 'Заголовок', stateBytes: 52, savedRevision: 1, updateBytes: 48 };
       },
     });
 

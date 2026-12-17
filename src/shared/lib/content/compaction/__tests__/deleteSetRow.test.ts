@@ -450,7 +450,7 @@ describe('AC2: падение на записи DS-строки откатыва
 });
 
 describe('AC8: ни колонки-флага, ни миграции', () => {
-  it('keeps six columns in yjs_updates', async () => {
+  it('keeps the DS-flag-free columns in yjs_updates (E11-S4 adds only publication)', async () => {
     const database = await openDatabase();
     const columns = await database.driver.getAll<{ name: string }>(
       "PRAGMA table_info('yjs_updates')",
@@ -463,6 +463,11 @@ describe('AC8: ни колонки-флага, ни миграции', () => {
       'update',
       'acked',
       'quarantined',
+      // Publication state is not a delete-set proof or compaction ack; the
+      // DS row is still identified by its content, not by a flag column.
+      'published',
+      // E11-S7's explicit offline-draft flag is not a delete-set flag either.
+      'draft',
     ]);
   });
 
@@ -493,6 +498,8 @@ describe('AC8: ни колонки-флага, ни миграции', () => {
       '0006_schedules.ts',
       '0007_occurrences.ts',
       '0008_workspaces.ts',
+      '0009_saved_revisions.ts',
+      '0010_offline_drafts.ts',
       'index.ts',
       'migrate.ts',
     ]);
@@ -500,6 +507,10 @@ describe('AC8: ни колонки-флага, ни миграции', () => {
     // Ни одна новая миграция не касается tail'а и DS-строки: они добавляют
     // `schedules`/`occurrences`/`workspaces`, а не колонку или таблицу под
     // delete set.
+    // `0009_saved_revisions.ts` (E11-S4) adds durable savedRevision and the
+    // publication flag; it does not add a delete-set flag or delete set proof.
+    // It intentionally touches `yjs_updates` (publication column), so it is
+    // checked separately below instead of the "no yjs_updates" guard.
     for (const name of ['0006_schedules.ts', '0007_occurrences.ts', '0008_workspaces.ts']) {
       const source = readFileSync(
         new URL(`../../../storage/migrations/${name}`, import.meta.url),
@@ -509,6 +520,24 @@ describe('AC8: ни колонки-флага, ни миграции', () => {
       expect(source).not.toContain('yjs_updates');
       expect(source).not.toContain('yjs_snapshot');
     }
+
+    const savedRevisions = readFileSync(
+      new URL('../../../storage/migrations/0009_saved_revisions.ts', import.meta.url),
+      'utf8',
+    );
+    expect(savedRevisions).toContain('published');
+    expect(savedRevisions).not.toContain('delete_set');
+    expect(savedRevisions).not.toContain('ds_row');
+
+    // `0010_offline_drafts.ts` (E11-S7) adds the explicit offline-draft flag and
+    // metadata table; it does not introduce a delete-set flag or proof.
+    const offlineDrafts = readFileSync(
+      new URL('../../../storage/migrations/0010_offline_drafts.ts', import.meta.url),
+      'utf8',
+    );
+    expect(offlineDrafts).toContain('draft INTEGER');
+    expect(offlineDrafts).not.toContain('delete_set');
+    expect(offlineDrafts).not.toContain('ds_row');
   });
 
   it('carries no second rule that identifies a delete set row', () => {

@@ -301,6 +301,8 @@ export interface AppCalendarAutoloadInput {
   readonly client?: OccurrenceWindowClient;
   readonly transport?: HttpTransport;
   readonly apiOrigin?: string;
+  /** Note-scoped `/v2` база; для тестового транспорта и подмены среды. */
+  readonly apiV2Origin?: string;
 }
 
 /**
@@ -335,6 +337,7 @@ export function createAppCalendarAutoload(
       createApiClient({
         transport: input.transport ?? createFetchTransport(),
         apiOrigin: input.apiOrigin,
+        apiV2Origin: input.apiV2Origin,
         getAccessToken: () => input.auth.getAccessToken(),
         onUnauthorized: () => input.auth.refreshAccess(),
         // Поколение читается в момент ответа, а не при создании клиента (AD-36).

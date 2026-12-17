@@ -545,6 +545,11 @@ describe('AC5: «отправлено» не основание, таймера 
       'update',
       'acked',
       'quarantined',
+      // E11-S4 adds publication state, not a `sent` proof: `acked` still moves
+      // only by durable state vector / Q1 compaction.
+      'published',
+      // E11-S7 adds the explicit offline-draft flag (not a DS flag or sent proof).
+      'draft',
     ]);
     expect(noteColumns.map(({ name }) => name)).not.toContain('sent');
     // Строки появились от правок, но подтверждения не было: все `acked = 0`.

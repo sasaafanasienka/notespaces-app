@@ -63,15 +63,6 @@ export interface UseChecklistEditorOptions {
    */
   readonly pendingSend?: boolean;
   /**
-   * Сколько чужих клиентов видит сессия (E10-S3; AD-4).
-   *
-   * Берётся из снимка сессии (`NoteSessionView.checklistPeers`), а не из движка:
-   * экран и модель не знают awareness. `0` (и отсутствие поля) — поведение E9:
-   * перестановка доступна по позиции; `> 0` — `canMove*`/`canReorder` ложны, и
-   * причина приходит из словаря действий (AC2).
-   */
-  readonly peerCount?: number;
-  /**
    * Код коллизии входящего апдейта (E10-S4, AC4, AC5; AD-43).
    *
    * Берётся из снимка сессии (`NoteSessionView.checklistCollisionCode`), а не
@@ -79,6 +70,11 @@ export interface UseChecklistEditorOptions {
    * делает экран read-only (строки остаются видны), отсутствие — поведение E9.
    */
   readonly collisionCode?: string | null;
+  /**
+   * Явный режим 2.0.0 (E11-S2): `false` — продуктовый просмотр, действий нет.
+   * Необязателен и по умолчанию `true` (поведение E9 для старых вызовов).
+   */
+  readonly interactive?: boolean;
 }
 
 /** Результат хука: готовое состояние экрана и действия над пунктами (AC2–AC4). */
@@ -137,8 +133,8 @@ export function createChecklistEditor(
   noteType: string,
   checkMode: ChecklistCheckMode = 'document',
   pendingSend = false,
-  peerCount = 0,
   collisionCode: string | null = null,
+  interactive = true,
 ): ChecklistEditorResult {
   const state = resolveChecklistEditorState({
     noteType,
@@ -148,12 +144,10 @@ export function createChecklistEditor(
     checkMode,
     // «Ещё не передано» — готовый факт сессии, а не измерение модели (E9-S5).
     pendingSend,
-    // Число чужих клиентов — факт снимка сессии (E10-S3, AC2): модель умножает на
-    // него доступность перестановки, политику не переписывая.
-    peerCount,
     // Коллизия входящего апдейта (E10-S4, AC4): тот же способ — готовый факт
     // снимка, а не второй расчёт доступности.
     collisionCode,
+    interactive,
     read: document === null ? null : document.readItems(checkMode),
   });
 
@@ -208,12 +202,12 @@ export function useChecklistEditor(options: UseChecklistEditorOptions): Checklis
     noteType,
     checkMode = 'document',
     pendingSend = false,
-    peerCount = 0,
     collisionCode = null,
+    interactive = true,
   } = options;
 
   return useMemo(
-    () => createChecklistEditor(document, noteType, checkMode, pendingSend, peerCount, collisionCode),
-    [document, noteType, checkMode, pendingSend, peerCount, collisionCode],
+    () => createChecklistEditor(document, noteType, checkMode, pendingSend, collisionCode, interactive),
+    [document, noteType, checkMode, pendingSend, collisionCode, interactive],
   );
 }

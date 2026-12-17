@@ -1,0 +1,33 @@
+﻿E11-S2 gates evidence (no content, tokens or payloads)
+
+date: 2026-12-16
+story: E11-S2
+status: review (local implementation complete; device/emulator check not performed; S3-S8 pending)
+
+commands:
+- npx tsc --noEmit => exit 0
+- npx oxlint => 0 warnings, 0 errors
+- npx steiger ./src => No problems found
+- npx vitest run => 270 test files passed, 3753 tests passed
+- npm run ci => exit 0
+
+implemented:
+- API lease acquire/release on /v2 (POST) with LeaseGrantResult parsing; release requires 204.
+- useOpenNote wires lease ports; Problem.code -> EditReason mapping; currentHolder extraction.
+- noteSession edit state: view default, requestEdit -> requesting -> editing on grant; LEASE_BUSY race-lost
+  with server holder and no retry; typed refusal; finishEdit/release and close/deactivate best-effort
+  release; DEGRADED performs no lease operation; access revoke -> technical read-only.
+- Pure describeEditSessionPresentation; noteViewState consumes presentation (no RN import).
+- NoteViewPage view-first: editor only in editing; checklist controls only in editing; read-only checklist
+  rows; header action Edit/Done last; pending/busy/race-lost notices under header (live region); back/unmount
+  finish+release; schedule push does not finish session; date in header when no editor panel.
+- Checklist model/component explicit interactive mode; view has no controls.
+- COPY keys: edit, done, requestingEdit, busyBy, busyAnotherDevice, editUnavailableA11y, raceLost.
+- Tests: editLease API client; noteSession modes/race/refusal/release/DEGRADED; noteViewState presentation
+  and priorities; notePageComposition mode guards; copyEditMode exact texts.
+
+remaining / limitations:
+- Device/emulator manual checks (AC8) not performed in this environment.
+- AC1 saved-only view against local unpublished tail: until S4 the local yjs_updates tail is loaded into
+  the same Y.Doc; saved-version boundary is completed in S4. No second save path added in S2.
+- S3-S8 not implemented; no commits/pushes/deploy; backend and forbidden artifacts unchanged.

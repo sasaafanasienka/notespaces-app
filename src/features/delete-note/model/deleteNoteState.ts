@@ -183,6 +183,12 @@ export function describeLifecycleFailure(code: string | null): NoteLifecycleFail
         text: COPY.notes.noteDeletedOnServer,
         refreshVersion: false,
       };
+    case 'busy':
+      return {
+        kind: 'busy',
+        text: COPY.notes.deleteBlockedByEditing,
+        refreshVersion: false,
+      };
     case 'unsupported':
       return {
         kind: 'unsupported',

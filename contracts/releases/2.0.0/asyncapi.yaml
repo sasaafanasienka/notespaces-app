@@ -1,0 +1,438 @@
+asyncapi: 3.0.0
+info:
+  title: NoteSpaces Yjs Realtime API
+  version: 2.0.0
+  description: |-
+    Binary Yjs viewing and exclusive-editing protocol for one note per WebSocket (notespaces-yjs-v2).
+    Obtain a one-time ticket from POST /v2/notes/{noteId}/realtime-ticket before connecting.
+    The ticket authorizes one note and one upgrade, expires within 60 seconds and is never reused, and grants
+    view/protocol exchange only. Writing requires the note's current edit lease and fence (AD-56) supplied in an
+    explicit SAVE frame. Viewers receive only server-accepted saved versions and savedRevision (AD-57).
+    Durable content is committed before acknowledgement or broadcast; unsaved local edits stay client-side.
+    The notespaces-yjs-v1 collaborative write protocol is retired at the single cutover (AD-59).
+  tags:
+    - name: realtime
+    - name: yjs
+defaultContentType: application/octet-stream
+x-contract-fixtures: ./fixtures.yaml
+x-environment-manifest: ./environments.yaml
+servers:
+  staging:
+    host: notespaces-backend-staging.afanasienka.workers.dev
+    pathname: /v2/realtime
+    protocol: wss
+    description: Staging workers.dev
+    security:
+      - $ref: "#/components/securitySchemes/realtimeTicket"
+  production:
+    host: realtime.notespaces.example
+    pathname: /v2/realtime
+    protocol: wss
+    description: Production placeholder
+    security:
+      - $ref: "#/components/securitySchemes/realtimeTicket"
+channels:
+  noteSync:
+    address: /notes/{noteId}
+    description: |-
+      A room for exactly one note. Frames are binary and use the notespaces-yjs-v2 envelope.
+      Connections are rejected when noteId does not match the one-time ticket. The ticket/room is read-only;
+      writes require a SAVE frame carrying a current lease fence and base savedRevision.
+    parameters:
+      noteId:
+        description: Note ULID.
+    bindings:
+      ws:
+        method: GET
+        query:
+          type: object
+          additionalProperties: false
+          required:
+            - ticket
+          properties:
+            ticket:
+              type: string
+              minLength: 43
+              maxLength: 43
+        headers:
+          type: object
+          required:
+            - Sec-WebSocket-Protocol
+          properties:
+            Sec-WebSocket-Protocol:
+              const: notespaces-yjs-v2
+        bindingVersion: 0.1.0
+    messages:
+      clientFrame:
+        $ref: "#/components/messages/ClientFrame"
+      serverFrame:
+        $ref: "#/components/messages/ServerFrame"
+operations:
+  receiveClientFrame:
+    action: receive
+    channel:
+      $ref: "#/channels/noteSync"
+    summary: Server receives a binary frame from an authorized client.
+    messages:
+      - $ref: "#/channels/noteSync/messages/clientFrame"
+  sendServerFrame:
+    action: send
+    channel:
+      $ref: "#/channels/noteSync"
+    summary: Server sends persisted updates, sync responses, awareness or protocol errors.
+    messages:
+      - $ref: "#/channels/noteSync/messages/serverFrame"
+components:
+  securitySchemes:
+    realtimeTicket:
+      type: httpApiKey
+      name: ticket
+      in: query
+      description: |
+        256-bit random one-time nonce returned by REST. The server stores only its hash with
+        user, note, workspace authorization epoch, expiry and consumed state. Upgrade consumes it
+        atomically. Every logging/telemetry layer must redact the ticket query value.
+  messages:
+    ClientFrame:
+      name: ClientFrame
+      title: Client-to-server Yjs frame
+      summary: View sync step, awareness, ping or explicit save batch (SAVE).
+      contentType: application/octet-stream
+      payload:
+        $ref: "#/components/schemas/BinaryFrame"
+      x-directions:
+        - client-to-server
+      x-frame-types:
+        "0x00": SYNC
+        "0x01": AWARENESS
+        "0x03": PING
+        "0x04": SAVE
+    ServerFrame:
+      name: ServerFrame
+      title: Server-to-client Yjs frame
+      summary: Sync response, awareness, durable state vector, pong, save result, lease observation, saved update or protocol error.
+      contentType: application/octet-stream
+      payload:
+        $ref: "#/components/schemas/BinaryFrame"
+      x-directions:
+        - server-to-client
+      x-frame-types:
+        "0x00": SYNC
+        "0x01": AWARENESS
+        "0x02": DURABLE_STATE_VECTOR
+        "0x03": PONG
+        "0x05": SAVE_RESULT
+        "0x06": LEASE_STATE
+        "0x07": SAVED_UPDATE
+        "0x7f": ERROR
+  schemas:
+    BinaryFrame:
+      type: string
+      format: binary
+      description: |-
+        Every integer uses lib0 unsigned varUint encoding. The first varUint is frameType.
+
+        In notespaces-yjs-v2 the ticket and room authorize viewing and protocol exchange only; they are not write
+        authority. Writing requires the note's current edit lease/fence (AD-56).
+
+        SYNC (frameType 0): remaining bytes are exactly one y-protocols 1.0.7 sync-v1 message.
+        The server answers sync-step-1 with sync-step-2 of the saved canonical document and a
+        DURABLE_STATE_VECTOR. In v2 an unsolicited client sync UPDATE (or sync-step-2) is never a save: it is
+        rejected with a non-fatal WRITE_REQUIRES_SAVE error and changes nothing; the socket stays read-only.
+
+        AWARENESS (frameType 1): remaining bytes are exactly one y-protocols 1.0.7 awareness-v1 update.
+        It is ephemeral, may be dropped, never persisted, never authorization input, and must not contain
+        document content, access tokens or private user data.
+
+        DURABLE_STATE_VECTOR (frameType 2, server only): varUint byteLength followed by exactly byteLength
+        bytes from Y.encodeStateVector(serverDoc), emitted only after every represented saved update is committed
+        to Durable Object SQLite. A client may compact pending merged updates only when
+        Y.diffUpdate(pendingUpdate, durableStateVector) is empty.
+
+        PING/PONG (frameType 3): varUint byteLength followed by opaque bytes. Server echoes as PONG.
+
+        SAVE (frameType 4, client only): varUint byteLength followed by exactly byteLength UTF-8 bytes of
+        SaveBatchRequest JSON. The actor validates the installed lease/fence/expiry, note generation and
+        authorization, baseSavedRevision equality, schema and size, applies the whole batch to a clone,
+        commits durably, increments savedRevision, and only then acknowledges and broadcasts to viewers.
+
+        SAVE_RESULT (frameType 5, server only): varUint byteLength followed by UTF-8 SaveResultFrame JSON.
+        SAVED acknowledges the accepted save with the new savedRevision and durable state vector; REJECTED
+        carries a typed stable error code (LEASE_*, SAVED_REVISION_CONFLICT, DOCUMENT_SCHEMA_INVALID,
+        MESSAGE_TOO_LARGE, IDEMPOTENCY_KEY_REUSED) and is not automatically retried.
+
+        LEASE_STATE (frameType 6, server only): UTF-8 LeaseStateFrame JSON with free/busy, holder identity,
+        expiry, savedRevision and noteGeneration. Sent on connect and whenever the lease is installed,
+        renewed, released or revoked; observation is advisory UI state, never permission.
+
+        SAVED_UPDATE (frameType 7, server only): UTF-8 SavedUpdateFrame JSON broadcast to viewers only after
+        the save is durable and savedRevision advanced. Viewers never receive unpublished edits.
+
+        ERROR (frameType 127, server only): varUint byteLength followed by UTF-8 ProtocolError JSON. A fatal
+        error closes the socket; a non-fatal error (for example WRITE_REQUIRES_SAVE) keeps it open read-only.
+    ProtocolError:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+        - fatal
+      properties:
+        code:
+          type: string
+          enum:
+            - BAD_FRAME
+            - UNSUPPORTED_PROTOCOL
+            - UPGRADE_REQUIRED
+            - SCHEMA_VERSION_UNSUPPORTED
+            - DOCUMENT_SCHEMA_INVALID
+            - UNAUTHORIZED
+            - ACCESS_REVOKED
+            - NOTE_DELETED
+            - NOTE_GENERATION_STALE
+            - NOTE_NOT_READY
+            - LEASE_BUSY
+            - LEASE_NOT_HELD
+            - LEASE_EXPIRED
+            - LEASE_RELEASED
+            - LEASE_STALE_FENCE
+            - SAVED_REVISION_CONFLICT
+            - IDEMPOTENCY_KEY_REUSED
+            - WRITE_REQUIRES_SAVE
+            - MESSAGE_TOO_LARGE
+            - INTERNAL_ERROR
+        message:
+          type: string
+          maxLength: 512
+        fatal:
+          type: boolean
+    SaveBatchRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - editSessionId
+        - fence
+        - baseSavedRevision
+        - requestId
+        - update
+      properties:
+        editSessionId:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        fence:
+          type: integer
+          minimum: 1
+        baseSavedRevision:
+          type: integer
+          minimum: 0
+        requestId:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        update:
+          type: string
+          contentEncoding: base64
+          minLength: 4
+          maxLength: 699052
+    SaveResultFrame:
+      type: object
+      additionalProperties: false
+      required:
+        - requestId
+        - status
+      properties:
+        requestId:
+          type: string
+        status:
+          type: string
+          enum:
+            - SAVED
+            - REJECTED
+        savedRevision:
+          type: integer
+          minimum: 1
+        stateVector:
+          type: string
+        duplicate:
+          type: boolean
+        error:
+          type: object
+          additionalProperties: false
+          required:
+            - code
+            - fatal
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+              maxLength: 512
+            fatal:
+              type: boolean
+            details:
+              type: object
+              additionalProperties: true
+    LeaseStateFrame:
+      type: object
+      additionalProperties: false
+      required:
+        - noteId
+        - state
+        - lease
+        - savedRevision
+        - noteGeneration
+      properties:
+        noteId:
+          type: string
+        state:
+          type: string
+          enum:
+            - FREE
+            - BUSY
+        lease:
+          oneOf:
+            - type: object
+              additionalProperties: true
+              required:
+                - fence
+                - holderUserId
+                - editSessionId
+                - expiresAt
+                - noteGeneration
+                - workspaceAuthorizationEpoch
+            - type: "null"
+        savedRevision:
+          type: integer
+          minimum: 0
+        noteGeneration:
+          type: integer
+          minimum: 1
+    SavedUpdateFrame:
+      type: object
+      additionalProperties: false
+      required:
+        - noteId
+        - savedRevision
+        - update
+      properties:
+        noteId:
+          type: string
+        savedRevision:
+          type: integer
+          minimum: 1
+        update:
+          type: string
+x-notespaces-protocol:
+  subprotocol: notespaces-yjs-v2
+  yjs:
+    version: 13.6.33
+    yProtocolsVersion: 1.0.7
+    syncProtocol: y-protocols/sync-v1
+    awarenessProtocol: y-protocols/awareness-v1
+  documentSchema:
+    schemaVersion: 1
+    common:
+      meta:
+        constructor: doc.getMap("meta")
+        fields:
+          schemaVersion: number 1
+          noteType: string enum TEXT or CHECKLIST
+      title:
+        constructor: doc.getText("title")
+    text:
+      root:
+        constructor: doc.getXmlFragment("body")
+      allowedElements:
+        paragraph: no attributes
+        heading: integer attribute level equal to 1 or 2
+      textMarks:
+        encoding: Y.XmlText formatting attributes
+        attributes:
+          bold: boolean true or absent
+          italic: boolean true or absent
+          underline: boolean true or absent
+          strike: boolean true or absent
+    checklist:
+      root:
+        constructor: doc.getArray("items")
+      item:
+        constructor: new Y.Map()
+        fields:
+          id: immutable ULID string
+          text: Y.Text
+          checked: boolean
+        rule: Item IDs are never reused. Unknown fields are forbidden in schema v1.
+      recurringRule: |
+        With recurring schedule, checked is ignored; absent occurrence overlay values read false.
+        With no schedule or one-time schedule, checked is authoritative.
+    initialization:
+      owner: creator first saved version + server note actor
+      rule: A new note is CREATING and hidden. The creator's first saved version is validated and persisted in the note actor; only then does D1 atomically mark the note READY and grant the creator's edit lease/fence. No canonical empty placeholder is exposed for another participant to occupy.
+      fixtures: Binary empty TEXT/CHECKLIST updates and state vectors remain schema-agreement artifacts.
+    validation:
+      rule: |
+        Apply an update to a clone and atomically reject the whole update unless the post-update
+        document has the exact roots/types, unique immutable checklist ULIDs, and valid marks/nodes.
+      historicalItemIds: Persisted by the actor; an item ID may never be reused after deletion.
+  session:
+    ticketBinds:
+      - userId
+      - noteId
+      - noteGeneration
+      - workspaceAuthorizationEpoch
+    generationRule: Actor rejects frames when ticket noteGeneration differs from current generation; delete/restore fences old leases and quarantines old-generation drafts.
+    ticketPower: view-and-protocol-exchange-only; never write authority
+    leaseBinds:
+      - noteId
+      - fence
+      - holderUserId
+      - editSessionId
+      - noteGeneration
+      - workspaceAuthorizationEpoch
+      - expiresAt
+  limits:
+    maxInboundFrameBytes: 1048576
+    maxEncodedUpdateBytes: 921600
+    maxAwarenessBytes: 16384
+    maxEncodedDocumentBytes: 524288
+    snapshotChunkBytes: 524288
+    maxConnectionsPerUserPerNote: 5
+  closeCodes:
+    "1000": Normal closure
+    "1002": Malformed frame or unsupported subprotocol
+    "1008": Invalid/expired ticket, access revoked or note deleted
+    "1009": Frame exceeds the application limit
+    "1011": Unexpected server failure; reconnect with backoff
+    "1013": Note actor overloaded; reconnect with backoff
+    "4001": Ticket already consumed
+    "4002": Content schema version unsupported
+    "4003": Retired or unsupported protocol/upgrade (non-retryable; also returned as HTTP 426)
+  reconnect:
+    strategy: Exponential backoff with full jitter
+    initialDelayMs: 250
+    maximumDelayMs: 30000
+    ticketRule: Obtain a new realtime ticket for every upgrade attempt.
+    recovery: Obtain a fresh ticket and send Yjs sync-step-1 after every successful upgrade; acquire the edit lease explicitly before writing.
+  persistence:
+    durableBeforeStateVector: true
+    snapshotAndTail: true
+    awarenessPersisted: false
+  editLease:
+    ttlSeconds: 30
+    heartbeatSeconds: 10
+    serverTimeOnly: true
+    acquireEndpoint: POST /v2/notes/{noteId}/lease/acquire
+    renewEndpoint: POST /v2/notes/{noteId}/lease/renew
+    releaseEndpoint: POST /v2/notes/{noteId}/lease/release
+    observeEndpoint: GET /v2/notes/{noteId}/lease
+    fencing: Every new grant receives a strictly newer fence. D1 installs the grant/fence/expiry in the note actor durably before returning it; release, expiry or revocation fences the old grant before a new grant is usable.
+    invalidation: Membership removal, workspace lifecycle/epoch change, logout/auth-session revocation, note generation change and purge invalidate the lease. The workspace-authorization actor lease remains mandatory and fail-closed.
+  save:
+    frame: SAVE
+    resultFrame: SAVE_RESULT
+    viewedUpdateFrame: SAVED_UPDATE
+    leaseStateFrame: LEASE_STATE
+    baseRule: baseSavedRevision must equal the actor's current savedRevision; equality is the content concurrency rule, no merge, stale base returns SAVED_REVISION_CONFLICT.
+    atomicity: Validate lease/fence/expiry, note generation/authorization, base revision, schema and size; apply the whole batch to a clone; commit durably; increment savedRevision; acknowledge; then broadcast.
+    idempotency: Retry the same requestId with the same payload while its grant is current returns the original result. Reusing requestId with another payload returns IDEMPOTENCY_KEY_REUSED.
+    viewerWrites: Unsolicited SYNC updates and SAVE frames without the current lease/fence are rejected typed and never applied; viewers receive only saved versions.
+    retryRule: Retry only transport/retryable failures with the same save identity. Lease/fence/base/validation failures are typed and not automatically retried. An uncertain save after lease/fence loss is preserved as a client draft/copy.

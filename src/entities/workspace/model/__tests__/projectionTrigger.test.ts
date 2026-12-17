@@ -45,10 +45,11 @@ const WORKSPACE_B_ID = '01M77B2Z4Q6Y8K3N5P7R9S1T2V';
 const USER_ID = '01M75ZGGNQ9419TA45QD8SFEFF-user';
 const UPDATED_AT = '2026-11-11T12:00:00.000Z';
 const API_ORIGIN = 'https://api.test/v1';
+const API_V2_ORIGIN = 'https://api.test/v2';
 
 const workspacesUrl = `${API_ORIGIN}/workspaces?limit=100`;
-const notesUrl = `${API_ORIGIN}/workspaces/${WORKSPACE_ID}/notes?limit=100`;
-const notesBUrl = `${API_ORIGIN}/workspaces/${WORKSPACE_B_ID}/notes?limit=100`;
+const notesUrl = `${API_V2_ORIGIN}/workspaces/${WORKSPACE_ID}/notes?limit=100`;
+const notesBUrl = `${API_V2_ORIGIN}/workspaces/${WORKSPACE_B_ID}/notes?limit=100`;
 
 function personalWorkspace(): Workspace {
   return {
@@ -217,6 +218,7 @@ async function makeRefresher(
   const client = createApiClient({
     transport,
     apiOrigin: API_ORIGIN,
+    apiV2Origin: API_V2_ORIGIN,
     // Один проход без повторов: проверяется триггер, а не политика retry.
     maxAttempts: 1,
     sleep: async () => {},

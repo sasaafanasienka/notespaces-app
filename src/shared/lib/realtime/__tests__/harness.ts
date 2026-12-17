@@ -12,9 +12,11 @@
  * Отдельный тест включает флаг и проверяет типизированную диагностику.
  */
 
-import { Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness';
-import * as Y from 'yjs';
-
+import type {
+  LeaseStateFrameBody,
+  SaveResultFrameBody,
+  SavedUpdateFrameBody,
+} from '../../../../protocol/frames';
 import { FakeSyncServer } from '../../../../test/fakeServer';
 import { FakeWebSocket } from '../../../../test/webSocket';
 import {
@@ -227,6 +229,9 @@ export interface Harness {
   readonly stateVector: { value: Uint8Array };
   readonly accessRevoked: { count: number };
   readonly noteDeleted: { count: number };
+  readonly leaseStates: LeaseStateFrameBody[];
+  readonly saveResults: SaveResultFrameBody[];
+  readonly savedUpdates: SavedUpdateFrameBody[];
   readonly createSocket: CreateSocket;
   open(overrides?: Partial<OpenRealtimeInput>): RealtimeHandle;
   openAndConnect(overrides?: Partial<OpenRealtimeInput>): Promise<RealtimeHandle>;
@@ -256,6 +261,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const durable: RecordedDurableStateVector[] = [];
   const accessRevoked = { count: 0 };
   const noteDeleted = { count: 0 };
+  const leaseStates: LeaseStateFrameBody[] = [];
+  const saveResults: SaveResultFrameBody[] = [];
+  const savedUpdates: SavedUpdateFrameBody[] = [];
 
   const stateVector = { value: options.stateVector ?? new Uint8Array([0]) };
 
@@ -283,6 +291,15 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     onNoteDeleted: () => {
       noteDeleted.count += 1;
     },
+    onLeaseState: (observation) => {
+      leaseStates.push(observation);
+    },
+    onSaveResult: (result) => {
+      saveResults.push(result);
+    },
+    onSavedUpdate: (saved) => {
+      savedUpdates.push(saved);
+    },
     getEpoch: () => epoch.value,
     ticketProvider: tickets,
     createSocket,
@@ -307,6 +324,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     stateVector,
     accessRevoked,
     noteDeleted,
+    leaseStates,
+    saveResults,
+    savedUpdates,
     createSocket,
 
     open(overrides = {}) {
@@ -340,32 +360,4 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       }
     },
   };
-}
-
-
-
-/**
- * Awareness-update «чужого» клиента.
- *
- * `version` — сколько раз клиент выставлял состояние: первый `setLocalState`
- * даёт clock 0, и `applyAwarenessUpdate` такой update игнорирует, поэтому
- * минимальная версия — 2.
- */
-export function remoteAwarenessUpdate(
-  clientId: number,
-  state: Record<string, unknown>,
-  version = 2,
-): Uint8Array {
-  const doc = new Y.Doc();
-  const awareness = new Awareness(doc);
-  awareness.clientID = clientId;
-
-  for (let step = 0; step < version; step += 1) {
-    awareness.setLocalState(step === version - 1 ? state : {});
-  }
-
-  const update = encodeAwarenessUpdate(awareness, [clientId]);
-  awareness.destroy();
-  doc.destroy();
-  return update;
 }
