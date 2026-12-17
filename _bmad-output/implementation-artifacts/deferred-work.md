@@ -372,3 +372,7 @@ otes-list-workspace-missing.
 - source_spec: `_bmad-output/implementation-artifacts/spec-dev-android-emu-and-usb.md`
   summary: Цель `usb` = любой non-`emulator-*` serial, включая `adb connect`/Wi-Fi.
   evidence: Имя команды говорит USB; поведение шире. Закрывается переименованием или явной третьей целью `wifi`, если понадобится.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-calendar-notes-list-and-empty-state.md`
+  summary: Рендер страницы календаря (EmptyState только для ready-пустого окна, скелетоны при загрузке, отказ с Retry) проверяется только статическими подстроками `CalendarPage.tsx`; рендер-тест невозможен без компонентного harness.
+  evidence: Страж `occurrenceBoundary.test.ts` (LOADING_ERROR) читает исходник: перенос блока `EmptyState` в ветку error оставит все подстроки и `npm run ci` зелёным, хотя пустое ready-окно потеряет состояние; модельный тест покрывает только `emptyText`. Находка VG-2 ревью; закрывается компонентным/браузерным harness, когда он появится.

@@ -573,6 +573,20 @@ describe('календарь читает только проекцию (CAP-1, 
     expect(read(CALENDAR_PAGE + '/ui/CalendarPage.tsx')).toContain('useCalendarFeed');
   });
 
+  it('loading и error рисуют прежние состояния, а не пустое окно (LOADING_ERROR)', () => {
+    const page = read(join(CALENDAR_PAGE, 'ui', 'CalendarPage.tsx'));
+
+    // Скелетоны первой загрузки и отказ с повтором остаются на месте, а пустое
+    // состояние приходит только готовым текстом окна: отказ и загрузка не должны
+    // маскироваться под «заметок нет».
+    expect(page).toContain("view.kind === 'loading'");
+    expect(page).toContain('<Skeleton');
+    expect(page).toContain('testID={IDS.error}');
+    expect(page).toContain('testID={IDS.errorRetry}');
+    expect(page).toContain('view.emptyText === null ? null :');
+    expect(page).toContain('<EmptyState title={view.emptyText} testID={IDS.emptyState} />');
+  });
+
   it('не делает ни одного сетевого вызова', () => {
     const forbidden = [
       'createApiClient',
@@ -714,6 +728,20 @@ describe('календарь читает только проекцию (CAP-1, 
     expect(page).toContain('NOTE_ROUTE');
     expect(page).toMatch(/router\.push\(\{\s*pathname: NOTE_ROUTE, params: \{ noteId: note\.noteId \}/);
     expect(page).not.toContain('CALENDAR_NOTE_ROUTE');
+  });
+
+  it('красит выходной акцентом, а будний день — surface', () => {
+    const page = read(join(CALENDAR_PAGE, 'ui', 'CalendarPage.tsx'));
+
+    // Фон полосы: выходной — accent, будни — surface. Подпись дня и «Today»
+    // меняют тон вместе с фоном; иначе контраст на акценте не сохранить.
+    expect(page).toMatch(/background=\{day\.isWeekend \? 'accent' : 'surface'\}/);
+    expect(page).toMatch(
+      /variant="hint"\s+tone=\{day\.isWeekend \? 'on-accent' : 'default'\}\s+testID=\{day\.dateTestID\}/,
+    );
+    expect(page).toMatch(
+      /tone=\{day\.isWeekend \? 'on-accent' : 'accent'\}\s+testID=\{IDS\.dayToday\}/,
+    );
   });
 });
 

@@ -1,5 +1,5 @@
 /**
- * Экран календаря: лента дней и заметки в каждом дне (CAP-1, CAP-2, CAP-3, CAP-5;
+ * Экран календаря: полосы дней с заметками и пустое окно (CAP-1, CAP-3, CAP-5;
  * AD-24, AD-36, AD-40, AD-50, AD-52, AD-53).
  *
  * Композиция срезов живёт здесь, потому что только странице разрешено
@@ -10,11 +10,12 @@
  * - `shared/config` — адрес заметки и тексты;
  * - `shared/ui` — единственная дверь к разметке (AD-52).
  *
- * Что решает страница, а что — модель: подпись дня, пометка «сегодня», подпись
- * пустого дня, заголовок строки, текст состояния догрузки, доступность ссылок
- * роста и `testID` приходят из `calendarScreenState`. В JSX не остаётся ни одного
- * сравнения даты или состояния, а границы окна страница не сдвигает — это делает
- * модель окна.
+ * Что решает страница, а что — модель: фильтр дней с заметками, подпись дня,
+ * пометка «сегодня», признак выходного, заголовок строки, текст пустого окна,
+ * текст состояния догрузки, доступность ссылок роста и `testID` приходят из
+ * `calendarScreenState`. В JSX не остаётся ни одного сравнения даты или состояния,
+ * а границы окна страница не сдвигает — это делает модель окна. Пустой день
+ * отфильтрован моделью, поэтому полоса рисуется только для дня с заметками.
  *
  * Чего здесь нет:
  * - **сети** — ни запроса, ни клиента, ни `fetch`: догрузку делает сущность, а
@@ -38,6 +39,7 @@ import { NOTE_ROUTE, ROUTES } from '@/shared/config';
 import {
   Box,
   Button,
+  EmptyState,
   PageHeader,
   Screen,
   Skeleton,
@@ -175,34 +177,48 @@ export function CalendarPage() {
             </Box>
           ) : null}
 
+          {view.emptyText === null ? null : (
+            // Пустое окно — состояние, а не отказ и не загрузка (EMPTY_WINDOW):
+            // текст уже посчитан моделью по числу недель, а ссылки роста ниже
+            // остаются на месте — именно они дают выйти за границы окна.
+            <EmptyState title={view.emptyText} testID={IDS.emptyState} />
+          )}
+
           {view.days.length === 0 ? null : (
             <Box testID={IDS.list}>
-              {view.days.map((day: CalendarScreenDay, index) => (
-                <Box
-                  key={day.date}
-                  testID={day.testID}
-                  gap="xs"
-                  paddingX="md"
-                  paddingY="sm"
-                  className={index < view.days.length - 1 ? 'border-b border-border' : ''}
-                >
-                  <Box className="flex-row items-center" gap="sm">
-                    <Text variant="label" testID={day.dateTestID}>
-                      {day.label}
-                    </Text>
-                    {day.isToday ? (
-                      <Text variant="caption" tone="accent" testID={IDS.dayToday}>
-                        {TEXTS.today}
+              {view.days.map((day: CalendarScreenDay) => (
+                // Полоса даты — во всю ширину: у дня нет горизонтального отступа,
+                // он живёт внутри полосы. Выходной получает акцентный фон, будни —
+                // `surface`; `border-b` между днями больше нет. Список заметок
+                // лежит под полосой на фоне экрана, а не внутри её фона.
+                <Box key={day.date} testID={day.testID}>
+                  <Box
+                    background={day.isWeekend ? 'accent' : 'surface'}
+                    paddingX="md"
+                    paddingY="sm"
+                  >
+                    <Box className="flex-row items-center" gap="sm">
+                      <Text
+                        variant="hint"
+                        tone={day.isWeekend ? 'on-accent' : 'default'}
+                        testID={day.dateTestID}
+                      >
+                        {day.label}
                       </Text>
-                    ) : null}
+                      {day.isToday ? (
+                        <Text
+                          variant="caption"
+                          tone={day.isWeekend ? 'on-accent' : 'accent'}
+                          testID={IDS.dayToday}
+                        >
+                          {TEXTS.today}
+                        </Text>
+                      ) : null}
+                    </Box>
                   </Box>
 
-                  {day.isEmpty ? (
-                    <Text variant="caption" tone="muted" testID={day.emptyTestID}>
-                      {day.emptyText}
-                    </Text>
-                  ) : (
-                    day.notes.map((note) => (
+                  <Box gap="xs" paddingX="md" paddingY="sm">
+                    {day.notes.map((note) => (
                       <Pressable
                         key={note.noteId}
                         onPress={() => {
@@ -219,8 +235,8 @@ export function CalendarPage() {
                           {note.title}
                         </Text>
                       </Pressable>
-                    ))
-                  )}
+                    ))}
+                  </Box>
                 </Box>
               ))}
             </Box>

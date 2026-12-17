@@ -9,6 +9,11 @@ review_loop_iteration: 0
 context: []
 ---
 
+> **Надстроено:** пункт о пустом добавленном дне ниже (`No notes`, видимые пустые дни) заменён
+> [spec-calendar-notes-list-and-empty-state.md](spec-calendar-notes-list-and-empty-state.md):
+> экран показывает только дни с заметками, а пустое окно — состояние с текстом по числу недель.
+> Эта история сохранена как исходная; рост окна на неделю остаётся в силе.
+
 <frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
 
 ## Intent

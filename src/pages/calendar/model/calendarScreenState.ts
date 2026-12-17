@@ -1,24 +1,32 @@
 /**
- * Состояние экрана календаря (CAP-1, CAP-2, CAP-3, CAP-5; AD-24, AD-40, AD-50).
+ * Состояние экрана календаря (CAP-1, CAP-3, CAP-5; AD-24, AD-40, AD-50).
  *
  * Рендерера в закреплённом стеке нет, поэтому экран проверяется этой чистой
  * функцией и словарями `testID`/текстов. В JSX не остаётся ни одного решения:
- * подпись дня, пометка «сегодня», подпись пустого дня, текст отказа, состояние
- * (`loading`/`ready`/`error`) и доступность роста окна приходят отсюда.
+ * подпись дня, пометка «сегодня», признак выходного, текст пустого окна, текст
+ * отказа, состояние (`loading`/`ready`/`error`) и доступность роста окна приходят
+ * отсюда.
  *
  * Что здесь решается:
- * - **подпись дня** — «дата и день недели» (`dayLabel`), собранная словарём COPY по
- *   номеру дня недели из модели ленты: формат даты в разметке разошёлся бы с тем,
- *   что проверяет тест;
- * - **пустой день** — то же состояние экрана, а не отдельный экран: день остаётся
- *   в ленте, а его строки заменяет подпись «нет заметок» (CAP-2);
+ * - **фильтр дней** — лента отдаёт все дни окна, включая пустые (CAP-2 отменена),
+ *   а экран оставляет только дни с заметками; полоска дня без единой строки не
+ *   рисуется;
+ * - **подпись дня** — «день недели, число и месяц» (`Thu, 12 Dec`), собранная
+ *   словарём COPY по индексу дня недели из модели ленты и разобранной гражданской
+ *   дате: формат даты в разметке разошёлся бы с тем, что проверяет тест.
+ *   Невалидная дата остаётся как есть — подставлять «примерно эту» нельзя;
+ * - **выходной** — признак для страницы: выходные получают акцентный фон и
+ *   `on-accent`-текст, будни — `surface`;
  * - **заголовок строки** — `notes.title` как есть, а пустой/пробельный подменяется
  *   `COPY.calendar.untitledNote`: заголовок — производная контентного слоя
  *   (AD-26), и дыры вместо подписи быть не должно;
  * - **строка состояния догрузки** (CAP-5) — текст приходит из модели ленты, а тон
  *   (`muted`/`danger`) решается здесь, а не в разметке;
+ * - **пустое окно** — только при `ready`, известных границах окна и «сегодня», когда
+ *   после фильтра не осталось ни одного дня: текст считает число недель назад и
+ *   вперёд по `calendarSpanDays`, а не по догадке о длине окна;
  * - **рост окна** (CAP-3) — доступность ссылок «раньше/позже» решается по наличию
- *   границ окна: без окна растить нечего.
+ *   границ окна: без окна растить нечего, и пустое окно ссылки не убирает.
  *
  * Чего здесь нет: сети, запросов и арифметики дат — рост и догрузка живут в
  * сущности, а границы окна сдвигает модель окна. Экран показывает ровно то, что
@@ -27,10 +35,15 @@
 
 import { COPY } from '@/shared/config';
 
-import type { CalendarFeedNote, CalendarFeedView } from '@/entities/occurrence';
+import {
+  calendarSpanDays,
+  parseCivilDate,
+  type CalendarFeedNote,
+  type CalendarFeedView,
+} from '@/entities/occurrence';
 
 /**
- * `testID`-контракт разметки (CAP-1, CAP-2, CAP-3).
+ * `testID`-контракт разметки (CAP-1, CAP-3).
  *
  * Один словарь на страницу, тест и статический страж: второй список
  * идентификаторов разошёлся бы с разметкой молча.
@@ -38,16 +51,16 @@ import type { CalendarFeedNote, CalendarFeedView } from '@/entities/occurrence';
 export const CALENDAR_SCREEN_TEST_IDS = {
   /** Экран целиком. */
   screen: 'calendar-screen',
-  /** Контейнер ленты дней. */
+  /** Контейнер полос дней. */
   list: 'calendar-days',
-  /** День ленты: есть у каждого дня, в том числе пустого (CAP-2). */
+  /** Полоса дня с заметками. */
   day: 'calendar-day',
-  /** Подпись дня: дата и день недели. */
+  /** Подпись дня: день недели, число и месяц. */
   dayDate: 'calendar-day-date',
   /** Пометка «сегодня» у первого дня окна. */
   dayToday: 'calendar-day-today',
-  /** Подпись пустого дня «нет заметок». */
-  dayEmpty: 'calendar-day-empty',
+  /** Пустое окно: заметок нет ни в одном дне. */
+  emptyState: 'calendar-no-notes',
   /** Строка заметки в дне: тап открывает заметку. */
   noteRow: 'calendar-note-row',
   /** Заголовок строки (в том числе подставленный). */
@@ -76,13 +89,13 @@ export const CALENDAR_SCREEN_REQUIRED_TEST_IDS = [
   'calendar-day',
   'calendar-day-date',
   'calendar-day-today',
-  'calendar-day-empty',
   'calendar-note-row',
   'calendar-note-title',
   'calendar-error',
   'calendar-autoload',
   'calendar-load-earlier',
   'calendar-load-later',
+  'calendar-no-notes',
 ] as const;
 
 /**
@@ -91,12 +104,11 @@ export const CALENDAR_SCREEN_REQUIRED_TEST_IDS = [
  * Живут здесь, а не в JSX: их проверяет тест состояния, и они не должны меняться
  * от того, как разметка разложена. Ни содержимого заметок, ни адресов в текстах
  * нет (AD-39). Текст автодогрузки приходит из модели ленты, потому что причина
- * отказа известна только ей.
+ * отказа известна только ей; текст пустого окна — из `emptyText`.
  */
 export const CALENDAR_SCREEN_TEXTS = {
   title: COPY.calendar.title,
   tab: COPY.calendar.tab,
-  dayEmpty: COPY.calendar.dayEmpty,
   untitledNote: COPY.calendar.untitledNote,
   today: COPY.calendar.today,
   openNoteA11y: COPY.calendar.openNoteA11y,
@@ -120,31 +132,30 @@ export interface CalendarScreenNote {
   readonly accessibilityLabel: string;
 }
 
-/** День ленты, в терминах разметки. */
+/** День в ленте, в терминах разметки: только дни с заметками. */
 export interface CalendarScreenDay {
   /** `YYYY-MM-DD` как есть: календарный день устройства (AD-40). */
   readonly date: string;
-  /** Подпись «день недели, дата». */
+  /** Подпись «день недели, число и месяц»; невалидная дата — как есть. */
   readonly label: string;
+  /** Выходной (`weekdayIndex` 0 или 6): полоса получает акцент. */
+  readonly isWeekend: boolean;
   /** Первый день окна — сегодняшний. */
   readonly isToday: boolean;
-  /** Строки дня; пустой массив — день без заметок. */
+  /** Строки дня; пустого массива здесь не бывает — такие дни отфильтрованы. */
   readonly notes: readonly CalendarScreenNote[];
-  /** День без заметок остаётся в ленте (CAP-2). */
-  readonly isEmpty: boolean;
-  /** Подпись пустого дня; `null` — день не пуст. */
-  readonly emptyText: string | null;
   readonly testID: string;
   readonly dateTestID: string;
-  readonly emptyTestID: string;
 }
 
 /** Всё, что решает экран. */
 export interface CalendarScreenView {
   readonly kind: CalendarScreenKind;
   readonly title: string;
-  /** Дни в порядке возрастания даты: порядок задан моделью ленты. */
+  /** Дни с заметками в порядке возрастания даты: порядок задан моделью ленты. */
   readonly days: readonly CalendarScreenDay[];
+  /** Текст пустого окна; `null` — пустого состояния нет. */
+  readonly emptyText: string | null;
   /** Текст отказа чтения; `null` — отказа нет. */
   readonly errorText: string | null;
   /** Текст состояния автодогрузки; `null` — сказать нечего. */
@@ -183,30 +194,84 @@ function noteTitle(note: CalendarFeedNote): string {
   return title === '' ? CALENDAR_SCREEN_TEXTS.untitledNote : title;
 }
 
-/** Подпись дня: имя дня недели из COPY по индексу из модели ленты. */
-function dayLabel(weekdayIndex: number, date: string): string {
-  const weekday = COPY.calendar.weekdays[weekdayIndex];
-
-  // Номер дня недели приходит из модели окна и всегда в диапазоне 0…6. Пустая
-  // подпись здесь означала бы «неизвестный день недели», и склеивать её с датой
-  // нельзя: «, 2026-12-01» — не подпись. Тогда остаётся одна дата.
-  if (weekday === undefined) {
-    return date;
-  }
-
-  // Склейка «день недели, дата» объявлена в словаре COPY: страница не должна
-  // знать, из каких частей собирается подпись, иначе третий формат появился бы
-  // прямо в разметке.
-  return COPY.calendar.dayLabel(weekday, date);
+/** Выходной по номеру дня недели из модели ленты: 0 — воскресенье, 6 — суббота. */
+function isWeekend(weekdayIndex: number): boolean {
+  return weekdayIndex === 0 || weekdayIndex === 6;
 }
 
 /**
- * Собирает состояние экрана (CAP-1, CAP-2, CAP-3).
+ * Подпись дня: `Thu, 12 Dec`.
  *
- * Дни берутся из ленты как есть: модель ленты уже дала подряд идущие даты и
- * строки в порядке `noteId`. Экран добавляет только подписи, `testID` и признак
- * доступности роста — второй порядок или второй фильтр здесь разошёлся бы с
- * моделью.
+ * Индекс дня недели приходит из модели ленты и всегда в диапазоне 0…6. Месяц и
+ * число берутся из гражданской даты без `Date`: невалидная дата или неизвестный
+ * индекс остаются строкой как есть — «, NaN undefined» не подпись.
+ */
+function dayLabel(weekdayIndex: number, date: string): string {
+  const parsed = parseCivilDate(date);
+  const weekday = COPY.calendar.weekdays[weekdayIndex];
+
+  if (parsed === null || weekday === undefined) {
+    return date;
+  }
+
+  const month = COPY.calendar.months[parsed.month - 1];
+
+  if (month === undefined) {
+    return date;
+  }
+
+  // Склейка «день недели, число, месяц» объявлена в словаре COPY: страница не
+  // должна знать, из каких частей собирается подпись, иначе третий формат
+  // появился бы прямо в разметке.
+  return COPY.calendar.dayLabel(weekday, parsed.day, month);
+}
+
+/**
+ * Текст пустого окна по числу недель до и после «сегодня», или `null`.
+ *
+ * Пустое состояние — не ошибка и не загрузка: оно есть только когда проекция
+ * прочитана, окно и «сегодня» известны, а после фильтра не осталось ни одного
+ * дня. Число недель — из тех же границ и `calendarSpanDays`, что двигает рост
+ * окна: вторая арифметика окна разошлась бы с ростом при переходе месяца.
+ */
+function emptyTextOf(
+  feed: CalendarFeedView,
+  days: readonly CalendarScreenDay[],
+): string | null {
+  if (
+    feed.phase !== 'ready' ||
+    feed.window === null ||
+    feed.today === null ||
+    days.length > 0
+  ) {
+    return null;
+  }
+
+  const previousSpan = calendarSpanDays(feed.window.from, feed.today);
+  const nextSpan = calendarSpanDays(feed.today, feed.window.to);
+
+  // Невалидные или перевёрнутые границы окна: число недель не посчитать, и
+  // угадывать текст пустого окна нельзя — пусть экран молчит, а ссылки роста
+  // остаются единственным путём.
+  if (previousSpan === null || nextSpan === null) {
+    return null;
+  }
+
+  const previousWeeks = Math.floor((previousSpan - 1) / 7);
+  // «Сегодня» могло сдвинуться внутри сохранённого окна: впереди осталось меньше
+  // недели, но текст «0 weeks» недопустим — минимум одна неделя.
+  const nextWeeks = Math.max(1, Math.floor(nextSpan / 7));
+
+  return COPY.calendar.noNotesInWindow(previousWeeks, nextWeeks);
+}
+
+/**
+ * Собирает состояние экрана (CAP-1, CAP-3).
+ *
+ * Дни берутся из ленты в исходном порядке и фильтруются: лента отдаёт все дни
+ * окна, включая пустые, а экран рисует только дни с заметками. Второй порядок
+ * здесь не вводится — порядок задаёт модель ленты. Подписи, `testID`, признак
+ * выходного и текст пустого окна добавляются здесь.
  */
 export function calendarScreenState(input: CalendarScreenInput): CalendarScreenView {
   const { feed } = input;
@@ -216,38 +281,40 @@ export function calendarScreenState(input: CalendarScreenInput): CalendarScreenV
   // чтения окно не отменяет — из него рост как раз и выводит.
   const growthAvailable = feed.window !== null && feed.phase !== 'loading';
 
-  const days: readonly CalendarScreenDay[] = feed.days.map((day) => {
-    const notes = day.notes.map((note) => ({
-      noteId: note.noteId,
-      title: noteTitle(note),
-      testID: CALENDAR_SCREEN_TEST_IDS.noteRow,
-      accessibilityLabel: `${CALENDAR_SCREEN_TEXTS.openNoteA11y}: ${noteTitle(note)}`,
-    }));
+  const days: readonly CalendarScreenDay[] = feed.days
+    .filter((day) => day.notes.length > 0)
+    .map((day) => {
+      const notes = day.notes.map((note) => ({
+        noteId: note.noteId,
+        title: noteTitle(note),
+        testID: CALENDAR_SCREEN_TEST_IDS.noteRow,
+        accessibilityLabel: `${CALENDAR_SCREEN_TEXTS.openNoteA11y}: ${noteTitle(note)}`,
+      }));
 
-    return {
-      date: day.date,
-      label: dayLabel(day.weekdayIndex, day.date),
-      isToday: feed.today !== null && day.date === feed.today,
-      notes,
-      isEmpty: notes.length === 0,
-      emptyText: notes.length === 0 ? CALENDAR_SCREEN_TEXTS.dayEmpty : null,
-      testID: CALENDAR_SCREEN_TEST_IDS.day,
-      dateTestID: CALENDAR_SCREEN_TEST_IDS.dayDate,
-      emptyTestID: CALENDAR_SCREEN_TEST_IDS.dayEmpty,
-    };
-  });
+      return {
+        date: day.date,
+        label: dayLabel(day.weekdayIndex, day.date),
+        isWeekend: isWeekend(day.weekdayIndex),
+        isToday: feed.today !== null && day.date === feed.today,
+        notes,
+        testID: CALENDAR_SCREEN_TEST_IDS.day,
+        dateTestID: CALENDAR_SCREEN_TEST_IDS.dayDate,
+      };
+    });
 
   return {
     kind: feed.phase,
     title: CALENDAR_SCREEN_TEXTS.title,
     days,
+    emptyText: emptyTextOf(feed, days),
     errorText: feed.errorText,
     // Текст и причину догрузки знает модель ленты: страница не собирает
     // формулировок из фазы и не отличает «нет сети» от прочих отказов сама.
     autoloadText: feed.autoload.text,
     autoloadTone: feed.autoload.phase === 'error' ? 'danger' : 'muted',
     // Границы окна — единственный признак, что растить есть от чего: ссылки
-    // роста не должны появляться, когда окна нет вовсе (CAP-3).
+    // роста не должны появляться, когда окна нет вовсе (CAP-3). Пустое окно
+    // ссылки не убирает: именно они и дают возможность найти заметки дальше.
     canGrowEarlier: growthAvailable,
     canGrowLater: growthAvailable,
   };

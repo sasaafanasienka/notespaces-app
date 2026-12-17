@@ -212,17 +212,18 @@ export const COPY = {
   },
 
   /*
-   * Календарь — лента дней (CAP-1, CAP-2, CAP-3).
+   * Календарь — список дней с заметками и пустое окно (CAP-1, CAP-3).
    *
-   * Подпись дня собирается здесь, а не в разметке: «дата и день недели» — это
-   * правило показа, и второй формат в странице разошёлся бы с моделью. Дни
+   * Подпись дня собирается здесь, а не в разметке: «день недели, число и месяц» —
+   * это правило показа, и второй формат в странице разошёлся бы с моделью. Дни
    * недели — массив из семи имён в порядке «воскресенье первым»: индекс дня
-   * недели считает модель из гражданской даты, а не `Date`.
+   * недели считает модель из гражданской даты, а не `Date`. Месяцы — массив из
+   * двенадцати сокращённых имён в порядке «январь первым»: месяц берётся из
+   * разобранной гражданской даты.
    */
   calendar: {
     tab: 'Calendar',
     title: 'Calendar',
-    dayEmpty: 'No notes',
     untitledNote: 'Untitled note',
     readFailed: 'Could not read the calendar',
     dateUnavailable: 'Today’s date is unavailable on this device',
@@ -245,7 +246,37 @@ export const COPY = {
     autoloadOffline: 'No network — showing saved dates.',
     autoloadFailed: 'Could not refresh dates.',
     weekdays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const,
-    dayLabel: (weekday: string, date: string): string => `${weekday}, ${date}`,
+    months: [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ] as const,
+    dayLabel: (weekday: string, day: number, month: string): string =>
+      `${weekday}, ${day} ${month}`,
+    /*
+     * Текст пустого окна: число недель до «сегодня» и после него решает модель
+     * экрана по границам окна. Ноль предыдущих недель — окно начинается с
+     * сегодняшнего дня, поэтому «previous» не упоминается; иначе перечислены обе
+     * стороны и множественное число каждой недели сохранено.
+     */
+    noNotesInWindow: (previousWeeks: number, nextWeeks: number): string => {
+      const previous =
+        previousWeeks === 1 ? 'the previous week' : `the previous ${previousWeeks} weeks`;
+      const next = nextWeeks === 1 ? 'the next week' : `the next ${nextWeeks} weeks`;
+
+      return previousWeeks === 0
+        ? `No notes in ${next}`
+        : `No notes in ${previous} and ${next}`;
+    },
   },
 
   noteView: {
