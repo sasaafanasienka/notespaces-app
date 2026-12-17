@@ -2,7 +2,7 @@
   "expo": {
     "name": "NoteSpaces",
     "slug": "notespaces-app",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "notespaces",
@@ -19,7 +19,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.sasaafanasienka.notespacesapp",
-      "versionCode": 4
+      "versionCode": 5
     },
     "web": {
       "output": "server",
